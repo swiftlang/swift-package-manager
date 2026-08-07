@@ -44,6 +44,7 @@ extension ModulesGraph {
         // Base identities of the packages known to be multi-major; only these are keyed by `pkg@N` in this graph.
         multiMajorBases: Set<PackageIdentity> = [],
         treatWarningsAsErrors: Bool = false,
+        emitProductDeprecationDiagnostics: Bool = true,
     ) throws -> ModulesGraph {
         let observabilityScope = observabilityScope.makeChildScope(description: "Loading Package Graph")
 
@@ -219,6 +220,7 @@ extension ModulesGraph {
             modulesFilter: modulesFilter,
             multiMajorBases: multiMajorBases,
             treatWarningsAsErrors: treatWarningsAsErrors,
+            emitProductDeprecationDiagnostics: emitProductDeprecationDiagnostics,
         )
 
         let rootPackages = resolvedPackages.filter { root.manifests.values.contains($0.manifest) }
@@ -404,6 +406,7 @@ private func createResolvedPackages(
     modulesFilter: ((Module) -> Bool)?,
     multiMajorBases: Set<PackageIdentity>,
     treatWarningsAsErrors: Bool,
+    emitProductDeprecationDiagnostics: Bool,
 ) throws -> IdentifiableSet<ResolvedPackage> {
     // Create package builder objects from the input manifests.
     let packageBuilders: [ResolvedPackageBuilder] = nodes.compactMap { node in
@@ -826,7 +829,11 @@ private func createResolvedPackages(
                 moduleBuilder.dependencies.append(.product(product, conditions: conditions))
 
                 // Emit a diagnostic if the consumed product is deprecated.
-                if let deprecation = product.product.deprecation,
+                // Suppressed when the caller (e.g. `swift package report`) is
+                // producing its own structured deprecation report and wants
+                // the graph load to remain quiet.
+                if emitProductDeprecationDiagnostics,
+                   let deprecation = product.product.deprecation,
                    productsWarnedAboutDeprecationInThisModule.insert(ObjectIdentifier(product)).inserted {
                     let severity: Diagnostic.Severity = shouldEscalateProductDeprecationToError(
                         consumer: moduleBuilder.module,
