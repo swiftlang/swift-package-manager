@@ -1001,7 +1001,8 @@ extension Workspace {
         customXCTestMinimumDeploymentTargets: [PackageModel.Platform: PlatformVersion]? = .none,
         testEntryPointPath: AbsolutePath? = nil,
         expectedSigningEntities: [PackageIdentity: RegistryReleaseMetadata.SigningEntity] = [:],
-        observabilityScope: ObservabilityScope
+        observabilityScope: ObservabilityScope,
+        treatWarningsAsErrors: Bool = false,
     ) async throws -> ModulesGraph {
         let start = DispatchTime.now()
         self.delegate?.willLoadGraph()
@@ -1065,7 +1066,8 @@ extension Workspace {
             fileSystem: self.fileSystem,
             observabilityScope: observabilityScope,
             enabledTraitsMap: self.enabledTraitsMap,
-            multiMajorBases: multiMajorBases
+            multiMajorBases: multiMajorBases,
+            treatWarningsAsErrors: treatWarningsAsErrors,
         )
 
         try self.validateSignatures(
@@ -1455,7 +1457,7 @@ extension Workspace {
     public func updateConfiguration(with traitConfiguration: TraitConfiguration) -> Workspace {
         var newConfig = self.configuration
         newConfig.traitConfiguration = traitConfiguration
-        
+
         return Workspace(
             fileSystem: self.fileSystem,
             configuration: newConfig,

@@ -124,6 +124,7 @@ For the full `info.json` manifest schema an artifact bundle must provide, see <d
 
 - <doc:ResolvingPackageVersions>
 - <doc:PackageTraits>
+- <doc:DeprecatingProducts>
 - <doc:ResolvingDependencyFailures>
 - <doc:AddingSystemLibraryDependency>
 - <doc:ExampleSystemLibraryPkgConfig>
