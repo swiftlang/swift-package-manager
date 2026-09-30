@@ -8,6 +8,7 @@
 
 add_library(SourceControl
   GitRepository.swift
+  GitRepository+Export.swift
   Repository.swift
   RepositoryManager.swift)
 target_link_libraries(SourceControl PUBLIC

@@ -483,7 +483,6 @@ enum PackageArchiver {
             try await Self.populateFromGitHead(
                 packageDirectory: packageDirectory,
                 sourceDirectory: sourceDirectory,
-                workingDirectory: workingDirectory,
                 cancellator: cancellator
             )
         } else {
@@ -526,21 +525,11 @@ enum PackageArchiver {
     private static func populateFromGitHead(
         packageDirectory: AbsolutePath,
         sourceDirectory: AbsolutePath,
-        workingDirectory: AbsolutePath,
         cancellator: Cancellator?
     ) async throws {
-        let intermediateArchive = workingDirectory.appending("git-source.zip")
-        if localFileSystem.exists(intermediateArchive) {
-            try localFileSystem.removeFileTree(intermediateArchive)
-        }
-
         let repository = GitRepository(path: packageDirectory, cancellator: cancellator)
-        try repository.archive(to: intermediateArchive)
-
         let archiver = UniversalArchiver(localFileSystem, cancellator)
-        try await archiver.extract(from: intermediateArchive, to: sourceDirectory)
-        try localFileSystem.stripFirstLevel(of: sourceDirectory)
-        try localFileSystem.removeFileTree(intermediateArchive)
+        try await repository.export(to: sourceDirectory, archiver: archiver)
     }
 
     private static let ignoredDirectoryNames: Set<String> = [

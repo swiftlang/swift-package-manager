@@ -1051,6 +1051,107 @@ class GitRepositoryTests: XCTestCase {
         }
     }
 
+    func testExportIncludesSubmodules() async throws {
+        try XCTSkipOnWindows(because: "https://github.com/swiftlang/swift-package-manager/issues/8564", skipSelfHostedCI: true)
+        try await testWithTemporaryDirectory { path in
+            // Create repos: foo has bar as a submodule, and bar has baz as a
+            // nested submodule.
+            let fooPath = path.appending("foo-original")
+            let barPath = path.appending("bar-original")
+            let bazPath = path.appending("baz-original")
+            for repoPath in [fooPath, barPath, bazPath] {
+                try makeDirectories(repoPath)
+                initGitRepo(repoPath)
+            }
+            try localFileSystem.writeFileContents(fooPath.appending("main.swift"), bytes: "main")
+            try localFileSystem.writeFileContents(barPath.appending("lib.c"), bytes: "submodule")
+            try localFileSystem.writeFileContents(bazPath.appending("deep.c"), bytes: "nested")
+
+            let foo = GitRepository(path: fooPath)
+            let bar = GitRepository(path: barPath)
+            let baz = GitRepository(path: bazPath)
+            try baz.stageEverything()
+            try baz.commit()
+            try bar.stageEverything()
+            try bar.commit()
+            try await AsyncProcess.checkNonZeroExit(
+                args: Git.tool, "-C", barPath.pathString, "submodule", "add", bazPath.pathString, "baz",
+                environment: .init(Git.environmentBlock)
+            )
+            try bar.stageEverything()
+            try bar.commit()
+            try foo.stageEverything()
+            try foo.commit()
+            try await AsyncProcess.checkNonZeroExit(
+                args: Git.tool, "-C", fooPath.pathString, "submodule", "add", barPath.pathString, "bar",
+                environment: .init(Git.environmentBlock)
+            )
+            try foo.stageEverything()
+            try foo.commit()
+            // Adding bar does not initialize bar's own submodule.
+            try await AsyncProcess.checkNonZeroExit(
+                args: Git.tool, "-C", fooPath.pathString, "submodule", "update", "--init", "--recursive",
+                environment: .init(Git.environmentBlock)
+            )
+
+            // `git archive` on its own records submodules as empty
+            // directories, so the export has to fill them in, nested ones
+            // included.
+            let exportPath = path.appending("export")
+            try await foo.export(to: exportPath, archiver: UniversalArchiver(localFileSystem))
+
+            XCTAssertFileExists(exportPath.appending("main.swift"))
+            XCTAssertFileExists(exportPath.appending(components: "bar", "lib.c"))
+            XCTAssertFileExists(exportPath.appending(components: "bar", "baz", "deep.c"))
+        }
+    }
+
+    func testExportUninitializedSubmoduleThrows() async throws {
+        try XCTSkipOnWindows(because: "https://github.com/swiftlang/swift-package-manager/issues/8564", skipSelfHostedCI: true)
+        try await testWithTemporaryDirectory { path in
+            let fooPath = path.appending("foo-original")
+            let barPath = path.appending("bar-original")
+            for repoPath in [fooPath, barPath] {
+                try makeDirectories(repoPath)
+                initGitRepo(repoPath)
+            }
+            try localFileSystem.writeFileContents(fooPath.appending("main.swift"), bytes: "main")
+            try localFileSystem.writeFileContents(barPath.appending("lib.c"), bytes: "submodule")
+
+            let foo = GitRepository(path: fooPath)
+            let bar = GitRepository(path: barPath)
+            try bar.stageEverything()
+            try bar.commit()
+            try foo.stageEverything()
+            try foo.commit()
+            try await AsyncProcess.checkNonZeroExit(
+                args: Git.tool, "-C", fooPath.pathString, "submodule", "add", barPath.pathString, "bar",
+                environment: .init(Git.environmentBlock)
+            )
+            try foo.stageEverything()
+            try foo.commit()
+            try await AsyncProcess.checkNonZeroExit(
+                args: Git.tool, "-C", fooPath.pathString, "submodule", "deinit", "-f", "bar",
+                environment: .init(Git.environmentBlock)
+            )
+
+            // Exporting would silently omit the submodule contents, so it
+            // fails instead and says how to fix it.
+            do {
+                try await foo.export(
+                    to: path.appending("export"),
+                    archiver: UniversalArchiver(localFileSystem)
+                )
+                XCTFail("exporting a repository with an uninitialized submodule should throw")
+            } catch {
+                XCTAssertTrue(
+                    "\(error)".contains("has not been initialized"),
+                    "unexpected error: \(error)"
+                )
+            }
+        }
+    }
+
     func testAlternativeObjectStoreValidation() async throws {
         try XCTSkipOnWindows(because: "https://github.com/swiftlang/swift-package-manager/issues/8564", skipSelfHostedCI: true)
         try await testWithTemporaryDirectory { path in
