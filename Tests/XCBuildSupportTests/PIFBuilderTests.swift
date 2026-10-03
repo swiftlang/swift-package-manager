@@ -233,9 +233,10 @@ final class PIFBuilderTests: XCTestCase {
                         XCTAssertEqual(settings[.XROS_DEPLOYMENT_TARGET], "1.0")
 
                         let frameworksSearchPaths = ["$(inherited)", "$(PLATFORM_DIR)/Developer/Library/Frameworks"]
-                        for platform in [PIF.BuildSettings.Platform.macOS, .iOS, .tvOS] {
+                        for platform in [PIF.BuildSettings.Platform.macOS, .iOS, .tvOS, .watchOS, .visionOS] {
                             XCTAssertEqual(settings[.FRAMEWORK_SEARCH_PATHS, for: platform], frameworksSearchPaths)
                         }
+                        XCTAssertNil(settings[.FRAMEWORK_SEARCH_PATHS, for: .driverKit])
 
                         for platform in PIF.BuildSettings.Platform.allCases {
                             XCTAssertEqual(settings[.SPECIALIZATION_SDK_OPTIONS, for: platform], nil)
@@ -282,9 +283,10 @@ final class PIFBuilderTests: XCTestCase {
                         XCTAssertEqual(settings[.XROS_DEPLOYMENT_TARGET], "1.0")
 
                         let frameworksSearchPaths = ["$(inherited)", "$(PLATFORM_DIR)/Developer/Library/Frameworks"]
-                        for platform in [PIF.BuildSettings.Platform.macOS, .iOS, .tvOS] {
+                        for platform in [PIF.BuildSettings.Platform.macOS, .iOS, .tvOS, .watchOS, .visionOS] {
                             XCTAssertEqual(settings[.FRAMEWORK_SEARCH_PATHS, for: platform], frameworksSearchPaths)
                         }
+                        XCTAssertNil(settings[.FRAMEWORK_SEARCH_PATHS, for: .driverKit])
 
                         for platform in PIF.BuildSettings.Platform.allCases {
                             XCTAssertEqual(settings[.SPECIALIZATION_SDK_OPTIONS, for: platform], nil)
@@ -346,9 +348,10 @@ final class PIFBuilderTests: XCTestCase {
                         XCTAssertEqual(settings[.XROS_DEPLOYMENT_TARGET], "1.0")
 
                         let frameworksSearchPaths = ["$(inherited)", "$(PLATFORM_DIR)/Developer/Library/Frameworks"]
-                        for platform in [PIF.BuildSettings.Platform.macOS, .iOS, .tvOS] {
+                        for platform in [PIF.BuildSettings.Platform.macOS, .iOS, .tvOS, .watchOS, .visionOS] {
                             XCTAssertEqual(settings[.FRAMEWORK_SEARCH_PATHS, for: platform], frameworksSearchPaths)
                         }
+                        XCTAssertNil(settings[.FRAMEWORK_SEARCH_PATHS, for: .driverKit])
 
                         for platform in PIF.BuildSettings.Platform.allCases {
                             XCTAssertEqual(settings[.SPECIALIZATION_SDK_OPTIONS, for: platform], nil)
@@ -395,9 +398,10 @@ final class PIFBuilderTests: XCTestCase {
                         XCTAssertEqual(settings[.XROS_DEPLOYMENT_TARGET], "1.0")
 
                         let frameworksSearchPaths = ["$(inherited)", "$(PLATFORM_DIR)/Developer/Library/Frameworks"]
-                        for platform in [PIF.BuildSettings.Platform.macOS, .iOS, .tvOS] {
+                        for platform in [PIF.BuildSettings.Platform.macOS, .iOS, .tvOS, .watchOS, .visionOS] {
                             XCTAssertEqual(settings[.FRAMEWORK_SEARCH_PATHS, for: platform], frameworksSearchPaths)
                         }
+                        XCTAssertNil(settings[.FRAMEWORK_SEARCH_PATHS, for: .driverKit])
 
                         for platform in PIF.BuildSettings.Platform.allCases {
                             XCTAssertEqual(settings[.SPECIALIZATION_SDK_OPTIONS, for: platform], nil)
