@@ -384,9 +384,11 @@ extension PluginModule {
         // exits with an error but hasn't already emitted an error, we do so for it.
         let exitedCleanly = (exitCode == 0) && !runnerDelegate.exitEarly
         if !exitedCleanly && !runnerDelegate.hasReportedError {
-            delegate.pluginEmittedDiagnostic(
-                .error("Plugin ended with exit code \(exitCode)")
-            )
+            callbackQueue.sync {
+                delegate.pluginEmittedDiagnostic(
+                    .error("Plugin ended with exit code \(exitCode)")
+                )
+            }
         }
         return exitedCleanly
     }
@@ -466,23 +468,25 @@ extension PluginModule {
         }
         let duration = startTime.distance(to: .now())
 
-        var diagnostics = delegate.diagnostics
-        if let invocationError {
-            diagnostics.append(.error(invocationError))
-        }
+        return delegateQueue.sync {
+            var diagnostics = delegate.diagnostics
+            if let invocationError {
+                diagnostics.append(.error(invocationError))
+            }
 
-        return BuildToolPluginInvocationResult(
-            plugin: self,
-            pluginOutputDirectory: outputDirectory,
-            package: package,
-            target: module,
-            succeeded: success,
-            duration: duration,
-            diagnostics: diagnostics,
-            textOutput: String(decoding: delegate.outputData, as: UTF8.self),
-            buildCommands: delegate.buildCommands,
-            prebuildCommands: delegate.prebuildCommands
-        )
+            return BuildToolPluginInvocationResult(
+                plugin: self,
+                pluginOutputDirectory: outputDirectory,
+                package: package,
+                target: module,
+                succeeded: success,
+                duration: duration,
+                diagnostics: diagnostics,
+                textOutput: String(decoding: delegate.outputData, as: UTF8.self),
+                buildCommands: delegate.buildCommands,
+                prebuildCommands: delegate.prebuildCommands
+            )
+        }
     }
 }
 
