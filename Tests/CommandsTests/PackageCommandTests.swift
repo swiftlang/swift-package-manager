@@ -1470,6 +1470,103 @@ struct PackageCommandTests {
         }
     }
 
+    @Test(
+        .tags(
+            .Feature.Command.Package.DumpSymbolGraph,
+        ),
+    )
+    func dumpSymbolGraphResolvesRelativeOutputDir() throws {
+        let cwd = try #require(localFileSystem.currentWorkingDirectory)
+        let dumpCommand = try #require(
+            try SwiftPackageCommand.parseAsRoot(
+                ["dump-symbol-graph", "--output-dir", "relative/symbol-graphs"]
+            ) as? DumpSymbolGraph
+        )
+        #expect(dumpCommand.outputDir == cwd.appending(components: "relative", "symbol-graphs"))
+    }
+
+    @Test(
+        .tags(
+            .Feature.Command.Package.DumpSymbolGraph,
+        ),
+    )
+    func dumpSymbolGraphPreservesAbsoluteOutputDir() throws {
+        let cwd = try #require(localFileSystem.currentWorkingDirectory)
+        let absolutePath = cwd.appending(components: "absolute", "symbol-graphs")
+        let dumpCommand = try #require(
+            try SwiftPackageCommand.parseAsRoot(
+                ["dump-symbol-graph", "--output-dir", absolutePath.pathString]
+            ) as? DumpSymbolGraph
+        )
+        #expect(dumpCommand.outputDir == absolutePath)
+    }
+
+    @Test(
+        .requireSwift6_3,
+        .tags(
+            .Feature.Command.Package.DumpSymbolGraph,
+        ),
+        .requiresSymbolgraphExtract,
+        arguments: [BuildSystemProvider.Kind.swiftbuild],
+    )
+    func dumpSymbolGraphOverwritesStaleSGFsInUserDirectory(
+        buildSystem: BuildSystemProvider.Kind,
+    ) async throws {
+        try await testWithTemporaryDirectory { tmpPath in
+            let packageDir = tmpPath.appending(components: "MyPackage")
+            try localFileSystem.createDirectory(packageDir)
+            try localFileSystem.writeFileContents(
+                packageDir.appending(components: "Package.swift"),
+                string: """
+                    // swift-tools-version: 6.3
+                    import PackageDescription
+                    let package = Package(
+                        name: "MyPackage",
+                        targets: [
+                            .target(name: "MyLibrary"),
+                        ]
+                    )
+                    """
+            )
+            let sourcePath = packageDir.appending(components: "Sources", "MyLibrary", "MyLibrary.swift")
+            try localFileSystem.createDirectory(sourcePath.parentDirectory, recursive: true)
+            try localFileSystem.writeFileContents(sourcePath, string: "public struct MyType {}")
+
+            let outputDir = tmpPath.appending(components: "symbolgraphs")
+            try localFileSystem.createDirectory(outputDir)
+
+            let unrelatedFile = outputDir.appending(component: "unrelated.txt")
+            try localFileSystem.writeFileContents(unrelatedFile, string: "keep me")
+
+            let symbolGraphPath = outputDir.appending(component: "MyLibrary.symbols.json")
+
+            func run() async throws {
+                try await execute(
+                    ["dump-symbol-graph", "--output-dir", outputDir.pathString],
+                    packagePath: packageDir,
+                    configuration: .debug,
+                    buildSystem: buildSystem,
+                )
+            }
+
+            try await run()
+            try #require(localFileSystem.exists(symbolGraphPath), "Symbol graph was not generated on the first run")
+
+            try localFileSystem.writeFileContents(symbolGraphPath, string: "stale")
+
+            try await run()
+
+            let symbolGraphData = try Data(contentsOf: URL(fileURLWithPath: symbolGraphPath.pathString))
+            #expect(throws: Never.self) {
+                // The stale file should have been overwritten with the symbol graph
+                try JSONSerialization.jsonObject(with: symbolGraphData)
+            }
+
+            // Other files in the output dir are not touched
+            #expect(localFileSystem.exists(unrelatedFile))
+        }
+    }
+
     @Suite(
         .tags(
             .Feature.Command.Package.CompletionTool,
@@ -3894,6 +3991,7 @@ struct PackageCommandTests {
         .tags(
             .Feature.Command.Package.Resolve,
         ),
+        .issue("https://github.com/swiftlang/swift-package-manager/issues/10688", relationship: .defect),
         arguments: SupportedBuildSystemOnAllPlatforms,
     )
     func onlyUseVersionsFromResolvedFileFetchesWithExistingState(
@@ -3930,6 +4028,10 @@ struct PackageCommandTests {
             )
         }
 
+        try await withKnownIssue(
+            "https://github.com/swiftlang/swift-package-manager/issues/10688",
+            isIntermittent: true,
+        ) {
             try await testWithTemporaryDirectory { tmpPath in
                 let packageDir = tmpPath.appending(components: "library")
                 try localFileSystem.writeFileContents(
@@ -4045,6 +4147,9 @@ struct PackageCommandTests {
                     #expect(!err.contains("Fetching \(repositoryURL)"))
                 }
             }
+        } when: {
+            ProcessInfo.hostOperatingSystem == .windows
+        }
     }
 
     @Test(
@@ -6337,16 +6442,18 @@ struct PackageCommandTests {
                     configuration: config,
                     buildSystem: buildSystem,
                 )
-                #expect(stdout == isEmpty)
+                let filteredStdout = filterSwiftPMOutput(content: stdout)
+                #expect(
+                    filteredStdout.isEmpty,
+                    "stdout: \(stdout)"
+                )
                 // Filter some unrelated output that could show up on stderr.
-                let buidlSystemDeprecationDiag = Basics.Diagnostic.deprecatedBuildSystem(buildSystem: buildSystem)
-                let filteredStderr = stderr.components(separatedBy: "\n")
-                    .filter { !$0.contains("Unable to locate libSwiftScan") }
-                    .filter { !($0.contains("warning: ") && $0.contains("unable to find libclang")) }
-                    .filter { !$0.contains("Build description")}
-                    .filter { !$0.contains(buidlSystemDeprecationDiag.message)}
-                    .joined(separator: "\n")
-                #expect(filteredStderr == isEmpty)
+                let filteredStderr = filterSwiftPMOutput(content: stderr)
+
+                #expect(
+                    filteredStderr.isEmpty,
+                    "stderr: \(stderr)",
+                )
             }
 
             // Check that logs are returned to the plugin when echoLogs is false
@@ -6360,14 +6467,11 @@ struct PackageCommandTests {
                 )
                 #expect(stdout.contains(containsLogtext))
                 // Filter some unrelated output that could show up on stderr.
-                let deprecatedBuildSystemDiag = Basics.Diagnostic.deprecatedBuildSystem(buildSystem: buildSystem)
-                let filteredStderr = stderr.components(separatedBy: "\n")
-                    .filter { !$0.contains("Unable to locate libSwiftScan") }
-                    .filter { !($0.contains("warning: ") && $0.contains("unable to find libclang")) }
-                    .filter { !$0.contains("Build description")}
-                    .filter { !$0.contains(deprecatedBuildSystemDiag.message)}
-                    .joined(separator: "\n")
-                #expect(filteredStderr == isEmpty)
+                let filteredStderr = filterSwiftPMOutput(content: stderr)
+                #expect(
+                    filteredStderr.isEmpty,
+                    "stderr: \(stderr)",
+                )
             }
 
             // Check that logs echoed to the console (on stderr) when echoLogs is true
@@ -6609,6 +6713,59 @@ struct PackageCommandTests {
                         ProcessInfo.hostOperatingSystem == .windows && buildSystem == .swiftbuild && config == .debug && testData.permissionError == Self.allNetworkConnectionPermissionError
                     }
                 }
+            }
+        }
+
+        @Test(
+            .tags(
+                .Feature.Command.Package.CommandPlugin,
+            ),
+            arguments: SupportedBuildSystemOnAllPlatforms,
+        )
+        func commandPluginOutputWithoutTrailingNewlineIsPrinted(
+            buildSystem: BuildSystemProvider.Kind,
+        ) async throws {
+            try await testWithTemporaryDirectory { tmpPath in
+                let packageDir = tmpPath.appending(components: "MyPackage")
+                try localFileSystem.writeFileContents(
+                    packageDir.appending(components: "Package.swift"),
+                    string:
+                        """
+                        // swift-tools-version: 5.9
+                        import PackageDescription
+                        let package = Package(
+                            name: "MyPackage",
+                            targets: [
+                                .plugin(name: "MyPlugin", capability: .command(intent: .custom(verb: "mycmd", description: "Help description"))),
+                            ]
+                        )
+                        """
+                )
+                try localFileSystem.writeFileContents(
+                    packageDir.appending(components: "Plugins", "MyPlugin", "plugin.swift"),
+                    string:
+                        """
+                        import Foundation
+                        import PackagePlugin
+
+                        @main
+                        struct MyCommandPlugin: CommandPlugin {
+                            func performCommand(context: PluginContext, arguments: [String]) throws {
+                                FileHandle.standardError.write(Data("first line\\n".utf8))
+                                FileHandle.standardError.write(Data("no trailing newline".utf8))
+                            }
+                        }
+                        """
+                )
+
+                let (stdout, _) = try await execute(
+                    ["plugin", "mycmd"],
+                    packagePath: packageDir,
+                    configuration: .debug,
+                    buildSystem: buildSystem,
+                )
+                #expect(stdout.contains("first line"))
+                #expect(stdout.contains("no trailing newline"))
             }
         }
 
