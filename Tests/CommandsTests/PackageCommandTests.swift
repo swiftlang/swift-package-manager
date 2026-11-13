@@ -8834,4 +8834,378 @@ struct PackageCommandTests {
             }
         }
     }
+
+    @Suite(
+        .tags(
+            .Feature.Command.Package.Audit,
+        ),
+        .skipHostOS(
+            .windows,
+            because: "The fixtures build `file://` URLs and manifests from POSIX paths; not yet verified on Windows."
+        ),
+    )
+    struct AuditCommandTests {
+        private struct Outcome {
+            var status: Int32
+            var stdout: String
+            var stderr: String
+        }
+
+        /// Runs `swift package` and returns its exit status instead of throwing on a non-zero one.
+        ///
+        /// The shared configuration directory is placed next to the package unless the arguments pass one, so that
+        /// the developer's own configuration is never read.
+        private func run(_ args: [String], packagePath: AbsolutePath) async throws -> Outcome {
+            let configArgs = args.contains("--config-path")
+                ? []
+                : ["--config-path", packagePath.parentDirectory.appending("shared-config").pathString]
+            do {
+                let (stdout, stderr) = try await execute(
+                    configArgs + args,
+                    packagePath: packagePath,
+                    configuration: .debug,
+                    buildSystem: .swiftbuild,
+                )
+                return Outcome(status: 0, stdout: stdout, stderr: stderr)
+            } catch SwiftPMError.executionFailure(let error as NonZeroExitError, let stdout, let stderr) {
+                guard case .exited(let code) = error.terminationStatus else { throw error }
+                return Outcome(status: code, stdout: stdout, stderr: stderr)
+            }
+        }
+
+        /// Prepares the `Audit` fixture so that `Root` pins `Dep` at 1.0.0 while 1.0.1 is available,
+        /// and the OSV directory holds an advisory naming `Dep` that is fixed in 1.0.1.
+        ///
+        /// The body receives the root package path and the `file://` URL of the OSV directory.
+        private func withVulnerableFixture(
+            _ body: (AbsolutePath, String) async throws -> Void
+        ) async throws {
+            try await self.withDependencyFixture(
+                "Vulnerable",
+                osvDirectory: ["osv"],
+                release: { dep in try GitRepository(path: dep).tag(name: "1.0.1") },
+                body
+            )
+        }
+
+        /// Prepares the `<name>/Root` package of the `Audit` fixture so that it pins `<name>/Dep` at 1.0.0, then
+        /// calls `release` with the path of `Dep` to publish later versions, and substitutes the name of `Dep` into
+        /// the OSV records in `osvDirectory` (path components relative to the fixture).
+        ///
+        /// The body receives the root package path and the `file://` URL of the OSV directory.
+        fileprivate func withDependencyFixture(
+            _ name: String,
+            osvDirectory osvComponents: [String],
+            release: (AbsolutePath) throws -> Void,
+            _ body: (AbsolutePath, String) async throws -> Void
+        ) async throws {
+            try await fixture(name: "Audit") { fixturePath in
+                let root = fixturePath.appending(components: name, "Root")
+                let dep = fixturePath.appending(components: name, "Dep")
+                initGitRepo(dep, tags: ["1.0.0"])
+                try await execute(["resolve"], packagePath: root, configuration: .debug, buildSystem: .swiftbuild)
+                try release(dep)
+
+                // A local source control dependency is named by its absolute path without the leading `/`.
+                let resolved = try #require(
+                    try JSONSerialization.jsonObject(
+                        with: Data(localFileSystem.readFileContents(root.appending("Package.resolved")).contents)
+                    ) as? [String: Any]
+                )
+                let pins = try #require(resolved["pins"] as? [[String: Any]])
+                let location = try #require(pins.first?["location"] as? String)
+                let packageName = String(location.drop(while: { $0 == "/" }))
+
+                let osvDirectory = fixturePath.appending(components: osvComponents)
+                for file in try localFileSystem.getDirectoryContents(osvDirectory) where file.hasSuffix(".json") {
+                    let record = osvDirectory.appending(file)
+                    let template: String = try localFileSystem.readFileContents(record)
+                    try localFileSystem.writeFileContents(
+                        record,
+                        string: template.replacingOccurrences(of: "DEP_PACKAGE_NAME", with: packageName)
+                    )
+                }
+                try await body(root, osvDirectory.asURL.absoluteString)
+            }
+        }
+
+        @Test
+        func auditReportsFindingAndExits2() async throws {
+            try await withVulnerableFixture { root, osvURL in
+                let outcome = try await self.run(["audit", "--advisory-database", osvURL], packagePath: root)
+                #expect(outcome.status == 2, "stderr: \(outcome.stderr)")
+                #expect(outcome.stdout.contains("GHSA-test-0001"))
+                #expect(outcome.stdout.contains("Fixed in  1.0.1"))
+                #expect(outcome.stdout.contains("Run `swift package audit fix`"))
+            }
+        }
+
+        @Test
+        func auditJSON() async throws {
+            try await withVulnerableFixture { root, osvURL in
+                let outcome = try await self.run(
+                    ["audit", "--advisory-database", osvURL, "--format", "json"],
+                    packagePath: root
+                )
+                #expect(outcome.status == 2, "stderr: \(outcome.stderr)")
+                let object = try #require(
+                    try JSONSerialization.jsonObject(with: Data(outcome.stdout.utf8)) as? [String: Any]
+                )
+                let findings = try #require(object["findings"] as? [[String: Any]])
+                #expect(findings.count == 1)
+                let advisory = try #require(findings.first?["advisory"] as? [String: Any])
+                #expect(advisory["id"] as? String == "GHSA-test-0001")
+            }
+        }
+
+        @Test
+        func auditPrimaryIDCVE() async throws {
+            try await withVulnerableFixture { root, osvURL in
+                let text = try await self.run(
+                    ["audit", "--advisory-database", osvURL, "--primary-id", "cve"],
+                    packagePath: root
+                )
+                #expect(text.status == 2, "stderr: \(text.stderr)")
+                #expect(text.stdout.contains("CVE-2026-0001 (GHSA-test-0001)"))
+
+                let json = try await self.run(
+                    ["audit", "--advisory-database", osvURL, "--primary-id", "cve", "--format", "json"],
+                    packagePath: root
+                )
+                let object = try #require(
+                    try JSONSerialization.jsonObject(with: Data(json.stdout.utf8)) as? [String: Any]
+                )
+                let findings = try #require(object["findings"] as? [[String: Any]])
+                #expect(findings.first?["id"] as? String == "CVE-2026-0001")
+            }
+        }
+
+        @Test
+        func auditThresholdCritical() async throws {
+            try await withVulnerableFixture { root, osvURL in
+                let outcome = try await self.run(
+                    ["audit", "--advisory-database", osvURL, "--severity-threshold", "critical"],
+                    packagePath: root
+                )
+                #expect(outcome.status == 0, "stderr: \(outcome.stderr)")
+                #expect(outcome.stdout.contains("GHSA-test-0001"))
+            }
+        }
+
+        @Test
+        func auditIgnore() async throws {
+            try await withVulnerableFixture { root, osvURL in
+                let outcome = try await self.run(
+                    ["audit", "--advisory-database", osvURL, "--ignore", "GHSA-test-0001"],
+                    packagePath: root
+                )
+                #expect(outcome.status == 0, "stderr: \(outcome.stderr)")
+            }
+        }
+
+        @Test
+        func auditSeverityThresholdUnknownIsRejected() async throws {
+            try await withVulnerableFixture { root, osvURL in
+                let outcome = try await self.run(
+                    ["audit", "--advisory-database", osvURL, "--severity-threshold", "unknown"],
+                    packagePath: root
+                )
+                #expect(outcome.status == 64)
+                #expect(outcome.stderr.contains("--severity-threshold"))
+            }
+        }
+
+        @Test
+        func auditBothNoFlagsIsValidationError() async throws {
+            try await withVulnerableFixture { root, _ in
+                let outcome = try await self.run(
+                    ["audit", "--no-advisory-database", "--no-registry-advisories"],
+                    packagePath: root
+                )
+                #expect(outcome.status == 64)
+                #expect(outcome.stderr.contains("--no-advisory-database"))
+                #expect(outcome.stderr.contains("--no-registry-advisories"))
+            }
+        }
+
+        @Test
+        func auditSourceFailureExits1() async throws {
+            try await withVulnerableFixture { root, osvURL in
+                let missing = osvURL + "-does-not-exist"
+                let outcome = try await self.run(["audit", "--advisory-database", missing], packagePath: root)
+                #expect(outcome.status == 1, "stderr: \(outcome.stderr)")
+                #expect(!outcome.stdout.contains("GHSA-test-0001"))
+                #expect(!outcome.stdout.contains("could not be checked"))
+                #expect(outcome.stderr.contains("does-not-exist"))
+            }
+        }
+
+        /// Resolves the `TraitGated` fixture with its default traits, then audits it with `auditArgs` against a
+        /// database with an advisory for `Gated`, which `Root` only uses with its `Extra` trait.
+        /// Returns the audit outcome and the contents of `Package.resolved` afterwards.
+        private func auditTraitGatedFixture(auditArgs: [String]) async throws -> (Outcome, String) {
+            try await fixture(name: "Audit") { fixturePath in
+                let fixture = fixturePath.appending("TraitGated")
+                let root = fixture.appending("Root")
+                for name in ["Base", "Gated"] {
+                    initGitRepo(fixture.appending(name), tags: ["1.0.0"])
+                }
+                try await execute(["resolve"], packagePath: root, configuration: .debug, buildSystem: .swiftbuild)
+
+                // A local source control dependency is named by its absolute path without the leading `/`. `Gated`
+                // is not pinned yet, so its name is derived from the pin of `Base` next to it.
+                let resolvedFile = root.appending("Package.resolved")
+                let before: String = try localFileSystem.readFileContents(resolvedFile)
+                #expect(!before.contains("\"gated\""))
+                let resolved = try #require(
+                    try JSONSerialization.jsonObject(with: Data(before.utf8)) as? [String: Any]
+                )
+                let pins = try #require(resolved["pins"] as? [[String: Any]])
+                let baseLocation = try #require(pins.first?["location"] as? String)
+                let gatedName = String(baseLocation.dropLast("Base".count).drop(while: { $0 == "/" })) + "Gated"
+
+                let record = fixture.appending(components: "osv", "GHSA-test-0004.json")
+                let template: String = try localFileSystem.readFileContents(record)
+                try localFileSystem.writeFileContents(
+                    record,
+                    string: template.replacingOccurrences(of: "DEP_PACKAGE_NAME", with: gatedName)
+                )
+
+                let outcome = try await self.run(
+                    ["audit"] + auditArgs + ["--advisory-database", fixture.appending("osv").asURL.absoluteString],
+                    packagePath: root
+                )
+                let after: String = try localFileSystem.readFileContents(resolvedFile)
+                return (outcome, after)
+            }
+        }
+
+        @Test
+        func auditSkipsDependenciesOfTraitsThatAreNotEnabled() async throws {
+            let (outcome, resolved) = try await self.auditTraitGatedFixture(auditArgs: [])
+            #expect(outcome.status == 0, "stderr: \(outcome.stderr)")
+            #expect(!outcome.stdout.contains("GHSA-test-0004"))
+            #expect(!resolved.contains("\"gated\""))
+        }
+
+        @Test
+        func auditWithAllTraitsResolvesAndAuditsTheirDependencies() async throws {
+            let (outcome, resolved) = try await self.auditTraitGatedFixture(auditArgs: ["--enable-all-traits"])
+            #expect(outcome.status == 2, "stderr: \(outcome.stderr)")
+            #expect(outcome.stdout.contains("GHSA-test-0004"))
+            #expect(resolved.contains("\"gated\""))
+        }
+
+        @Test
+        func auditPrintsTheAdvisoryDatabaseItQueries() async throws {
+            try await withVulnerableFixture { root, osvURL in
+                let outcome = try await self.run(["audit", "--advisory-database", osvURL], packagePath: root)
+                #expect(outcome.status == 2, "stderr: \(outcome.stderr)")
+                #expect(outcome.stderr.contains(osvURL))
+            }
+        }
+
+        @Test
+        func auditDefaultDatabaseNeedsConsentWhenNotInteractive() async throws {
+            try await withVulnerableFixture { root, _ in
+                // The test's standard error is not a terminal, so the command cannot ask for consent.
+                let outcome = try await self.run(["audit"], packagePath: root)
+                #expect(outcome.status == 1, "stderr: \(outcome.stderr)")
+                #expect(outcome.stderr.contains("https://api.osv.dev"))
+                #expect(outcome.stderr.contains("set-advisory-database"))
+                #expect(!outcome.stdout.contains("could not be checked"))
+            }
+        }
+
+        @Test
+        func auditUncheckedLocal() async throws {
+            try await fixture(name: "Audit") { fixturePath in
+                let root = fixturePath.appending(components: "LocalDependency", "Root")
+                let osvURL = fixturePath.appending("osv").asURL.absoluteString
+
+                let lenient = try await self.run(["audit", "--advisory-database", osvURL], packagePath: root)
+                #expect(lenient.status == 0, "stderr: \(lenient.stderr)")
+                #expect(lenient.stdout.contains("1 package could not be checked"))
+
+                let strict = try await self.run(
+                    ["audit", "--advisory-database", osvURL, "--fail-on-unchecked"],
+                    packagePath: root
+                )
+                #expect(strict.status == 2, "stderr: \(strict.stderr)")
+            }
+        }
+
+        @Test
+        func auditUsesConfiguredAdvisoryDatabase() async throws {
+            try await withVulnerableFixture { root, osvURL in
+                try await execute(
+                    ["config", "set-advisory-database", osvURL],
+                    packagePath: root,
+                    configuration: .debug,
+                    buildSystem: .swiftbuild,
+                )
+                let outcome = try await self.run(["audit"], packagePath: root)
+                #expect(outcome.status == 2, "stderr: \(outcome.stderr)")
+                #expect(outcome.stdout.contains("GHSA-test-0001"))
+            }
+        }
+
+        @Test
+        func configAdvisoryDatabaseCommands() async throws {
+            try await fixture(name: "Audit") { fixturePath in
+                let root = fixturePath.appending(components: "LocalDependency", "Root")
+                let sharedConfig = fixturePath.appending("shared-config")
+                let configArgs = ["--config-path", sharedConfig.pathString]
+                let localFile = root.appending(components: ".swiftpm", "configuration", "audit.json")
+                let sharedFile = sharedConfig.appending("audit.json")
+
+                // Nothing configured: the default database.
+                var outcome = try await self.run(configArgs + ["config", "get-advisory-database"], packagePath: root)
+                #expect(outcome.stdout == "https://api.osv.dev\n")
+
+                outcome = try await self.run(
+                    configArgs + ["config", "set-advisory-database", "https://shared.example.com", "--global"],
+                    packagePath: root
+                )
+                #expect(outcome.status == 0, "stderr: \(outcome.stderr)")
+                #expect(localFileSystem.exists(sharedFile))
+                outcome = try await self.run(configArgs + ["config", "get-advisory-database"], packagePath: root)
+                #expect(outcome.stdout == "https://shared.example.com\n")
+
+                outcome = try await self.run(
+                    configArgs + ["config", "set-advisory-database", "file:///x"],
+                    packagePath: root
+                )
+                #expect(outcome.status == 0, "stderr: \(outcome.stderr)")
+                #expect(localFileSystem.exists(localFile))
+                outcome = try await self.run(configArgs + ["config", "get-advisory-database"], packagePath: root)
+                #expect(outcome.stdout == "file:///x\n")
+                outcome = try await self.run(
+                    configArgs + ["config", "get-advisory-database", "--global"],
+                    packagePath: root
+                )
+                #expect(outcome.stdout == "https://shared.example.com\n")
+
+                outcome = try await self.run(configArgs + ["config", "unset-advisory-database"], packagePath: root)
+                #expect(outcome.status == 0, "stderr: \(outcome.stderr)")
+                #expect(!localFileSystem.exists(localFile))
+                outcome = try await self.run(configArgs + ["config", "get-advisory-database"], packagePath: root)
+                #expect(outcome.stdout == "https://shared.example.com\n")
+
+                outcome = try await self.run(
+                    configArgs + ["config", "unset-advisory-database", "--global"],
+                    packagePath: root
+                )
+                #expect(outcome.status == 0, "stderr: \(outcome.stderr)")
+                #expect(!localFileSystem.exists(sharedFile))
+
+                outcome = try await self.run(
+                    configArgs + ["config", "set-advisory-database", "http://insecure.example.com"],
+                    packagePath: root
+                )
+                #expect(outcome.status != 0)
+                #expect(!localFileSystem.exists(localFile))
+            }
+        }
+    }
 }
