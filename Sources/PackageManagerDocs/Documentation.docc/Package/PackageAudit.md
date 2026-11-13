@@ -107,6 +107,60 @@ With `--global`, `set-advisory-database` and `unset-advisory-database` change th
 package's. `get-advisory-database` prints the database that `swift package audit` uses when no
 `--advisory-database` option is passed; with `--global`, the package's setting is not considered.
 
+### Fixing vulnerabilities
+
+`swift package audit fix` audits the package, then upgrades the vulnerable dependencies it can:
+
+```
+package audit fix [--dry-run]
+  [--allow-manifest-changes]
+  [--allow-major-upgrades]
+  [--verify]
+  [<options of swift package audit>]
+  [<package>...]
+```
+
+Each package with findings at or above the severity threshold is handled according to its fix classification. If
+packages are given by identity, only their findings are handled; naming a package that is not a dependency is an
+error.
+
+- Packages that can be fixed within the current requirements are updated, with the same semantics as
+  `swift package update <package>`, including the trait options. Only `Package.resolved` changes.
+- With `--allow-manifest-changes`, a requirement in the root `Package.swift` that excludes every patched version has
+  its lower bound raised to the lowest patched version, keeping the kind of requirement (`from:`,
+  `.upToNextMinor(from:)`, `exact:`, or a range). If the change crosses a major version, `--allow-major-upgrades` is
+  also required. A requirement that cannot be edited safely, for example because it is a branch or revision
+  requirement or is not written as a string literal, is reported and left unchanged.
+- Packages whose patched versions are excluded by another dependency, or that have no patched version, are reported
+  and left unchanged.
+
+The command prints the changes it made and the findings it could not fix. It exits with status 0 once the planned
+changes are applied, even if some findings could not be fixed, so that a CI job that fixes one package is not failed
+by the others. If updating the dependencies fails, `Package.swift` and `Package.resolved` are restored to their
+previous contents and the command fails with status 1.
+
+With `--verify`, the command then audits the package again, prints the remaining findings, and sets its exit status
+from them, as `swift package audit` does.
+
+With `--dry-run`, `Package.swift` and `Package.resolved` are not changed, not even a `Package.resolved` that resolving
+the dependencies to audit them would otherwise create or update; repository checkouts and caches may still be fetched.
+The command prints the planned changes and sets its exit status from the current findings.
+
+```
+$ swift package audit fix --dry-run
+Would update https://github.com/example/RegEx 1.4.2 -> 1.4.3 (Package.resolved)
+Cannot fix mona.NetKit 2.8.0: the patched version 3.0.0 is outside the requirement in Package.swift; re-run with --allow-manifest-changes --allow-major-upgrades to update it.
+```
+
+A newer version of a package can depend on packages that the pinned version did not, or no longer depend on some,
+even within the current requirements. The packages added to or removed from `Package.resolved` this way are listed as
+well (`Would add ...`, `Would remove ...`), and those added are audited with `--verify` or by the next
+`swift package audit`.
+
+With `--format json`, the planned and applied changes are written to standard error, so that standard output holds
+only a JSON report: of the remaining findings with `--verify`, and otherwise of the findings the changes were planned
+from.
+
 ## Options
 
 | Option | Description |
@@ -121,3 +175,14 @@ package's. `get-advisory-database` prints the database that `swift package audit
 | `--no-registry-advisories` | Do not query package registries for advisories. |
 
 `--no-advisory-database` and `--no-registry-advisories` cannot be used together.
+
+### Options of `swift package audit fix`
+
+`swift package audit fix` accepts all the options above, and:
+
+| Option | Description |
+| --- | --- |
+| `--dry-run` | Show the planned changes without applying them. |
+| `--allow-manifest-changes` | Allow changing dependency requirements in the root `Package.swift`. |
+| `--allow-major-upgrades` | With `--allow-manifest-changes`, allow requirement changes that cross a major version. |
+| `--verify` | Audit the package again after applying the changes, and exit according to the remaining findings. |
