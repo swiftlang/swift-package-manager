@@ -24,7 +24,13 @@ struct SwiftSDLGenPlugin: BuildToolPlugin {
         let headerFile = workDir.appending(path: "SDL.h")
         let bindingsFile = workDir.appending(path: "SwiftSDL.swift")
         let apinotesFile = workDir.appending(path: "SwiftSDL.apinotes")
-        let sdlIncludeDir = context.package.directoryURL.appending(components: "SDL", "include")
+
+        var sdlHeaderPath: [String] = []
+        for dependency in target.dependencies {
+            if case let .target(depTarget) = dependency, depTarget.name == "SDL3" {
+                sdlHeaderPath += ["--header-path", depTarget.directoryURL.appending(path: "include").path]
+            }
+        }
 
         var environment = ["HOME": ProcessInfo.processInfo.environment["HOME"]!]
         if let developerDir = ProcessInfo.processInfo.environment["DEVELOPER_DIR"] {
@@ -36,12 +42,15 @@ struct SwiftSDLGenPlugin: BuildToolPlugin {
                 displayName: "SDL API Generator",
                 executable: generator.url,
                 arguments: [
+                    "--triple", .triple,
+                    "--sdk", URL.sdkroot.path,
+                    "--clang-resource-dir", URL.clangResourceDir.path,
+                    "--swift-resource-dir", URL.swiftResourceDir.path,
                     "--modulemap-file", moduleMap.path,
                     "--header-file", headerFile.path,
                     "--bindings-file", bindingsFile.path,
                     "--apinotes-file", apinotesFile.path,
-                    "--header-path", sdlIncludeDir.path
-                ],
+                ] + sdlHeaderPath,
                 environment: environment,
                 outputFiles: [
                     moduleMap,

@@ -17,7 +17,7 @@ import System
 import SystemPackage
 #endif
 
-public class ASTNode: Codable {
+class ASTNode: Codable {
     var kind: String?
     var name: String?
     var tagUsed: String?
@@ -30,9 +30,9 @@ public class ASTNode: Codable {
 }
 
 // Utility to create a clang AST from the module's umbrella header file
-public func loadAST(headerPaths: [FilePath], headerFile: FilePath) async throws -> ASTNode {
+func loadAST(triple: Triple, headerPaths: [FilePath], headerFile: FilePath) async throws -> ASTNode {
     let clangArgs = [
-        "-Xclang", "-ast-dump=json", "-fsyntax-only",
+        "-Xclang", "-ast-dump=json", "-fsyntax-only", "-target", triple.description
     ] + headerPaths.flatMap { ["-I", $0.string ]} + [
         headerFile.string
     ]

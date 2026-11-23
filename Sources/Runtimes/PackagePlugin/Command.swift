@@ -51,14 +51,18 @@ public enum Command {
         arguments: [String],
         environment: [String: String] = [:],
         inputFiles: [URL] = [],
-        outputFiles: [URL] = []
+        outputFiles: [URL] = [],
+        alwaysOutOfDate: Bool = false,
+        condition: CommandCondition? = nil
     )
 
-    /// Returns a set of build settings to be applied to the target.
+    /// Adds settings and build products to the target.
     @available(_PackageDescription, introduced: 999.0)
-    case buildSettings(
+    case targetInfo(
         cSettings: [CSetting] = [],
-        cxxSettings: [CXXSetting] = []
+        cxxSettings: [CXXSetting] = [],
+        targetSettings: [TargetSetting] = [],
+        buildProducts: [BuildProduct] = []
     )
 
     /// Returns a command that runs unconditionally before every build.
@@ -96,6 +100,28 @@ public enum Command {
 }
 
 extension Command {
+    public static func buildCommand(
+        displayName: String?,
+        executable: URL,
+        arguments: [CustomStringConvertible],
+        environment: [String: CustomStringConvertible] = [:],
+        inputFiles: [URL] = [],
+        outputFiles: [URL] = [],
+        alwaysOutOfDate: Bool = false,
+        _ condition: CommandCondition? = nil
+    ) -> Command {
+        self.buildCommand(
+            displayName: displayName,
+            executable: executable,
+            arguments: arguments.map(\.description),
+            environment: environment.mapValues { $0.description },
+            inputFiles: inputFiles,
+            outputFiles: outputFiles,
+            alwaysOutOfDate: alwaysOutOfDate,
+            condition: condition
+        )
+    }
+
     /// Returns a command that runs when any of its output files are needed by
     /// the build and are out-of-date.
     ///
@@ -277,4 +303,38 @@ extension Command {
             outputFilesDirectory: URL(fileURLWithPath: outputFilesDirectory.stringValue)
         )
     }
+}
+
+/// Extensions to make it easier to use the available build variables
+
+public struct BuildVariable: CustomStringConvertible {
+    public let description: String
+
+    public static let configuration: BuildVariable = .init(description: "$(CONFIGURATION)")
+    public static let triple: BuildVariable = .init(description: "$(TRIPLE)")
+    public static let sdkroot: BuildVariable = .init(description: "$(SDKROOT)")
+    public static let sysroot: BuildVariable = .init(description: "$(SYSROOT)")
+    public static let clangResourceDir: BuildVariable = .init(description: "$(CLANG_RESOURCE_DIR)")
+    public static let swiftResourceDir: BuildVariable = .init(description: "$(SWIFT_RESOURCE_DIR)")
+    public static let buildProductsDir: BuildVariable = .init(description: "$(BUILD_PRODUCTS_DIR)")
+}
+
+extension String {
+    /// The build configuration.
+    public static let configuration: String = BuildVariable.configuration.description
+    /// The compiler triple.
+    public static let triple: String = BuildVariable.triple.description
+}
+
+extension URL {
+    /// The root directory of the SDK.
+    public static let sdkroot = URL(string: "file:///\(BuildVariable.sdkroot)")!
+    /// The root directory of the system headers, libraries, utilities and data.
+    public static let sysroot = URL(string: "file:///\(BuildVariable.sysroot)")!
+    /// The directory containing the clang compiler runtime.
+    public static let clangResourceDir = URL(string: "file:///\(BuildVariable.clangResourceDir)")!
+    /// The directory containing the Swift standard library.
+    public static let swiftResourceDir = URL(string: "file:///\(BuildVariable.swiftResourceDir)")!
+    /// The directory where the build system places build products.
+    public static let buildProductsDir = URL(string: "file:///\(BuildVariable.buildProductsDir)")!
 }

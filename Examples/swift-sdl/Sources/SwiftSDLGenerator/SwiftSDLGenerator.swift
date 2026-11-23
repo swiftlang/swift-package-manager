@@ -25,6 +25,18 @@ enum GenError: Error {
 
 @main
 struct SwiftSDLGenerator: AsyncParsableCommand {
+    @Option(help: "The SDK to use when running the Swift interface generator")
+    var sdk: FilePath
+
+    @Option(help: "The triple")
+    var triple: Triple
+
+    @Option(help: "swift resource dir")
+    var swiftResourceDir: FilePath
+
+    @Option(help: "clang resource dir")
+    var clangResourceDir: FilePath
+
     @Option(help: "Generated modulemap file")
     var modulemapFile: FilePath
 
@@ -63,7 +75,7 @@ struct SwiftSDLGenerator: AsyncParsableCommand {
         }
 
         // Exercize the AST code
-        let ast = try await loadAST(headerPaths: headerPath, headerFile: headerFile)
+        let ast = try await loadAST(triple: triple, headerPaths: headerPath, headerFile: headerFile)
         let encoder = JSONEncoder()
         encoder.outputFormatting = .prettyPrinted
         let astData = try encoder.encode(ast)
@@ -78,7 +90,7 @@ struct SwiftSDLGenerator: AsyncParsableCommand {
             else {
                 return nil
             }
-            
+
             let parameters: [String: String] = .init(item.inner?.compactMap({ param -> (String, String)? in
                 guard param.kind == "ParmVarDecl",
                     let name = param.name,
@@ -88,7 +100,7 @@ struct SwiftSDLGenerator: AsyncParsableCommand {
                 }
                 return (name, type)
             }) ?? [], uniquingKeysWith: { $1 })
-            
+
             return (name, ASTFunction(
                 returnType: String(match.1),
                 parameters: parameters
@@ -250,7 +262,7 @@ struct SwiftSDLGenerator: AsyncParsableCommand {
             )
         )
 
-        let wrappers = usedTypes.sorted().map { type in 
+        let wrappers = usedTypes.sorted().map { type in
             let wrapper = StructDeclSyntax(
                 modifiers: [DeclModifierSyntax(name: .keyword(.public), trailingTrivia: .space)],
                 name: .identifier(type, leadingTrivia: .space, trailingTrivia: .space),

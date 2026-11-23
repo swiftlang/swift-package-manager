@@ -188,7 +188,10 @@ internal struct PluginContextSerializer {
                 kind: artifactKind,
                 origin: artifactOrigin,
                 artifactId: try serialize(path: target.artifactPath))
-            
+
+        case _ as CustomTarget:
+            targetInfo = .customTargetInfo
+
         default:
             // It's not a type of target that we pass through to the plugin.
             return nil
@@ -204,12 +207,69 @@ internal struct PluginContextSerializer {
             }
         }
 
+        let targetSettings: [PluginMessage.Setting] = target.underlying.targetSettings.map {
+            .init(
+                name: $0.name,
+                value: $0.value,
+                condition: .init(conditions: $0.conditions)
+            )
+        }
+
+        let buildProducts: [PluginMessage.BuildProduct] = target.underlying.buildProducts.map {
+            .init(
+                url: $0.path.asURL,
+                subDir: $0.subDir?.pathString,
+                condition: .init(conditions: $0.conditions)
+            )
+        }
+
+        let cSettings: [PluginMessage.BuildSetting] = (target.underlying.buildSettings.assignments[.HEADER_SEARCH_PATHS] ?? []).map {
+            .init(
+                name: "headerSearchPath",
+                value: $0.values,
+                usage: $0.usage.map { .init($0) },
+                condition: .init(conditions: $0.conditions)
+            )
+        }
+
+        let cxxSettings: [PluginMessage.BuildSetting] = (target.underlying.buildSettings.assignments[.HEADER_SEARCH_PATHS] ?? []).map {
+            .init(
+                name: "headerSearchPath",
+                value: $0.values,
+                usage: $0.usage.map { .init($0) },
+                condition: .init(conditions: $0.conditions)
+            )
+        }
+
+        let linkerMap: [BuildSettings.Declaration: String] = [
+            .LINK_LIBRARIES: "linkLibrary",
+            .LIBRARY_SEARCH_PATHS: "librarySearchPath",
+            .LINK_FRAMEWORKS: "linkFramework",
+            .FRAMEWORK_SEARCH_PATHS: "frameworkSearchPath"
+        ]
+        let linkerSettings: [PluginMessage.BuildSetting] = linkerMap.flatMap { setting in
+            (target.underlying.buildSettings.assignments[setting.key] ?? []).map {
+                .init(
+                    name: setting.value,
+                    value: $0.values,
+                    usage: $0.usage.map { .init($0) },
+                    condition: .init(conditions: $0.conditions)
+                )
+            }
+        }
+
+
         // Finally assign the next wire ID to the target, and append a serialized Target record.
         let id = targets.count
         targets.append(.init(
             name: target.name,
             directoryId: try serialize(path: target.sources.root),
             dependencies: dependencies,
+            targetSettings: targetSettings,
+            buildProducts: buildProducts,
+            cSettings: cSettings,
+            cxxSettings: cxxSettings,
+            linkerSettings: linkerSettings,
             info: targetInfo))
         targetsToWireIDs[target.id] = id
         return id
@@ -366,7 +426,7 @@ fileprivate extension WireInput.Target.TargetInfo.SourceModuleKind {
             self = .test
         case .macro:
             self = .macro
-        case .binary, .plugin, .systemModule, .prebuilt:
+        case .binary, .plugin, .systemModule, .prebuilt, .custom:
             throw StringError("unexpected target kind \(kind) for source module")
         }
     }

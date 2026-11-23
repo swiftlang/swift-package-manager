@@ -34,7 +34,7 @@ import Build
     let buildDir: Basics.AbsolutePath = "/MyPkg/.build"
     var pluginRootDir: Basics.AbsolutePath { buildDir.appending("plugins") }
     var pluginOutputDir: Basics.AbsolutePath {
-        pluginRootDir.appending("outputs", "mypkg", "MyModule", "destination", "MyPlugin")
+        pluginRootDir.appending("outputs", "mypkg", "MyModule", "MyPlugin")
     }
     var pluginIncludeDir: Basics.AbsolutePath { pluginOutputDir.appending("include") }
     var pluginModuleMapFile: Basics.AbsolutePath { pluginIncludeDir.appending("module.modulemap") }

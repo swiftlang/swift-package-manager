@@ -87,6 +87,11 @@ internal struct PluginContextDeserializer {
             }
         }
         let directory = try self.url(for: wireTarget.directoryId)
+        let targetSettings: [TargetSetting] = wireTarget.targetSettings.map { .init($0) }
+        let buildProducts: [BuildProduct] = wireTarget.buildProducts.map { .init($0) }
+        let cSettings: [CSetting] = wireTarget.cSettings.map { .init($0) }
+        let cxxSettings: [CXXSetting] = wireTarget.cxxSettings.map { .init($0) }
+
         let target: Target
         switch wireTarget.info {
         
@@ -113,6 +118,10 @@ internal struct PluginContextDeserializer {
                 directory: Path(url: directory),
                 directoryURL: directory,
                 dependencies: dependencies,
+                targetSettings: targetSettings,
+                buildProducts: buildProducts,
+                cSettings: cSettings,
+                cxxSettings: cxxSettings,
                 moduleName: moduleName,
                 sourceFiles: sourceFiles,
                 compilationConditions: compilationConditions,
@@ -146,6 +155,10 @@ internal struct PluginContextDeserializer {
                 directory: Path(url: directory),
                 directoryURL: directory,
                 dependencies: dependencies,
+                targetSettings: targetSettings,
+                buildProducts: buildProducts,
+                cSettings: cSettings,
+                cxxSettings: cxxSettings,
                 moduleName: moduleName,
                 sourceFiles: sourceFiles,
                 preprocessorDefinitions: preprocessorDefinitions,
@@ -182,6 +195,10 @@ internal struct PluginContextDeserializer {
                 directory: Path(url: directory),
                 directoryURL: directory,
                 dependencies: dependencies,
+                targetSettings: targetSettings,
+                buildProducts: buildProducts,
+                cSettings: cSettings,
+                cxxSettings: cxxSettings,
                 moduleName: moduleName,
                 sourceFiles: sourceFiles,
                 swiftCompilationConditions: compilationConditions,
@@ -216,6 +233,10 @@ internal struct PluginContextDeserializer {
                 directory: Path(url: directory),
                 directoryURL: directory,
                 dependencies: dependencies,
+                targetSettings: targetSettings,
+                buildProducts: buildProducts,
+                cSettings: cSettings,
+                cxxSettings: cxxSettings,
                 kind: artifactKind,
                 origin: artifactOrigin,
                 artifact: Path(url: artifact),
@@ -228,11 +249,28 @@ internal struct PluginContextDeserializer {
                 directory: Path(url: directory),
                 directoryURL: directory,
                 dependencies: dependencies,
+                targetSettings: targetSettings,
+                buildProducts: buildProducts,
+                cSettings: cSettings,
+                cxxSettings: cxxSettings,
                 pkgConfig: pkgConfig,
                 compilerFlags: compilerFlags,
                 linkerFlags: linkerFlags)
+
+        case .customTargetInfo:
+            target = try CustomTarget(
+                id: String(id),
+                name: wireTarget.name,
+                directory: Path(url: directory),
+                directoryURL: directory,
+                dependencies: dependencies,
+                targetSettings: targetSettings,
+                buildProducts: buildProducts,
+                cSettings: cSettings,
+                cxxSettings: cxxSettings
+            )
         }
-        
+
         targetsById[id] = target
         return target
     }
@@ -420,5 +458,75 @@ fileprivate extension ModuleKind {
         case .macro:
             self = .macro
         }
+    }
+}
+
+fileprivate extension BuildSettingCondition {
+    init(_ condition: PluginMessage.BuildSettingCondition) {
+        self.init(
+            platforms: condition.platforms?.map { .init(name: $0.name) },
+            config: condition.config.map { .init($0.config) }
+        )
+    }
+}
+
+private extension BuildSettingUsage {
+    init(_ usage: PluginMessage.BuildSettingUsage) {
+        self = switch usage {
+        case .public:
+            .public
+        case .private:
+            .private
+        case .interface:
+            .interface
+        }
+    }
+}
+
+fileprivate extension TargetSetting {
+    init(_ setting: PluginMessage.Setting) {
+        self.init(
+            name: setting.name,
+            value: setting.value,
+            condition: setting.condition.map { .init($0) }
+        )
+    }
+}
+
+fileprivate extension CSetting {
+    init(_ setting: PluginMessage.BuildSetting) {
+        self.init(
+            name: setting.name,
+            value: setting.value,
+            usage: setting.usage.map { .init($0) },
+            condition: setting.condition.map { .init($0) }
+        )
+    }
+}
+
+fileprivate extension CXXSetting {
+    init(_ setting: PluginMessage.BuildSetting) {
+        self.init(
+            name: setting.name,
+            value: setting.value,
+            usage: setting.usage.map { .init($0) },
+            condition: setting.condition.map { .init($0) }
+        )
+    }
+}
+
+fileprivate extension BuildProduct {
+    init(_ product: PluginMessage.BuildProduct) {
+        self.init(
+            product.url,
+            subDir: product.subDir,
+            product.condition.map {
+                .init(
+                    platforms: $0.platforms?.map { .init(name: $0.name) },
+                    config: $0.config.map { .init($0.config) }
+                )
+            }
+        )
+
     }
 }

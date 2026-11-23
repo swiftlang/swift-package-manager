@@ -441,7 +441,7 @@ struct PluginTests {
 
         try await testWithTemporaryDirectory { tmpPath in
             let packageDir = tmpPath.appending(components: "MyPackage")
-            let pathOfGeneratedFile = packageDir.appending(components: [".build", "plugins", "outputs", "mypackage", "SomeTarget", "destination", "Plugin", "best.txt"])
+            let pathOfGeneratedFile = packageDir.appending(components: [".build", "plugins", "outputs", "mypackage", "SomeTarget", "Plugin", "best.txt"])
 
             try await withKnownIssue {
                 try createPackageUnderTest(packageDir: packageDir, toolsVersion: .v5_9)

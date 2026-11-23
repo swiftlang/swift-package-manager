@@ -26,26 +26,40 @@ extension SwiftSDLGenerator {
         moduleDir: FilePath,
         moduleName: String
     ) async throws -> SourceFileSyntax {
-        guard let sdkPath = try await Subprocess.run(
-            .name("xcrun"),
-            arguments: ["--show-sdk-path"],
-            output: .string(limit: .max),
-            error: .currentStandardError
-        ).standardOutput?.trimmingCharacters(in: .whitespacesAndNewlines) else {
-            fatalError("No SDK path")
-        }
-
-        let args = [
-            "swift-synthesize-interface",
+        var synthArgs = [
             "-I", moduleDir.string,
             "-module-name", moduleName,
-            "-target", "arm64-apple-macosx15.0",
-            "-sdk", sdkPath
+            "-target", triple.description,
         ] + headerPaths.flatMap { ["-I", $0.string] }
 
+        #if os(macOS)
+        // Use xcrun to find it for the current toolchain
+        let executable: Executable = .name("xcrun")
+        synthArgs = ["swift-synthesize-interface"] + synthArgs
+        #else
+        // Assume the toolchain is in the PATH
+        let executable: Executable = .name("swift-synthesize-interface")
+        #endif
+
+        if sdk.string != "/none" {
+            synthArgs += ["-sdk", sdk.string]
+        }
+
+        if clangResourceDir.string != "/none" {
+            synthArgs += ["-Xcc", "-resource-dir", "-Xcc", clangResourceDir.string]
+        }
+
+        if swiftResourceDir.string != "/none" {
+            synthArgs += ["-resource-dir", swiftResourceDir.string]
+        }
+
+        for headerPath in headerPaths {
+            synthArgs += ["-I", headerPath.string]
+        }
+
         guard let interface = try await Subprocess.run(
-            .name("xcrun"),
-            arguments: .init(args),
+            executable,
+            arguments: .init(synthArgs),
             output: .string(limit: .max),
             error: .currentStandardError
         ).standardOutput else {
