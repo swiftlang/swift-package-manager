@@ -415,7 +415,7 @@ public class BuildPlan: SPMBuildCore.BuildPlan {
                         toolsVersion: package.manifest.toolsVersion,
                         fileSystem: fileSystem
                     ))
-                case is SystemLibraryModule, is BinaryModule, is PrebuiltTarget:
+                case is SystemLibraryModule, is BinaryModule, is PrebuiltTarget, is CustomTarget:
                     break
                 default:
                     throw InternalError("unhandled \(module.underlying)")
@@ -821,6 +821,7 @@ extension BuildPlan {
                 action: .createBuildToolCommands(
                     package: package,
                     target: module,
+                    pluginSettings: module.pluginSettings[plugin.id] ?? [],
                     pluginGeneratedSources: pluginDerivedSources.paths,
                     pluginGeneratedResources: pluginDerivedResources.map(\.path)
                 ),

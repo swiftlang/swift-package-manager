@@ -437,7 +437,7 @@ struct PackagePIFProjectBuilder {
             // Process all the paths of derived output paths using the same rules as for source.
             for command in pluginResult.buildCommands {
                 let files = self.process(
-                    pluginGeneratedFilePaths: command.absoluteOutputPaths,
+                    pluginGeneratedFilePaths: command.outputPaths,
                     forModule: module,
                     toolsVersion: self.package.manifest.toolsVersion
                 )
@@ -462,7 +462,7 @@ struct PackagePIFProjectBuilder {
         sourceModuleTargetKeyPath: WritableKeyPath<ProjectModel.Project, ProjectModel.Target>,
         resourceBundleTargetKeyPath: WritableKeyPath<ProjectModel.Project, ProjectModel.Target>,
         sourceFilePaths: [AbsolutePath],
-        resourceFilePaths: [String]
+        resourceFilePaths: [AbsolutePath]
     ) {
         guard let pluginResults = pifBuilder.buildToolPluginResultsByTargetName[module.name] else {
             return
@@ -508,22 +508,53 @@ struct PackagePIFProjectBuilder {
         _ command: PackagePIFBuilder.CustomBuildCommand,
         to targetKeyPath: WritableKeyPath<ProjectModel.Project, ProjectModel.Target>
     ) {
-        var commandLine = [command.executable] + command.arguments
+        self.project[keyPath: targetKeyPath].customTasks.append(
+            makeBuildToolCommand(command)
+        )
+    }
+
+    /// Adds a single plugin-created build command to a PIF target.
+    mutating func addBuildToolCommand(
+        _ command: PackagePIFBuilder.CustomBuildCommand,
+        to targetKeyPath: WritableKeyPath<ProjectModel.Project, ProjectModel.AggregateTarget>
+    ) {
+        self.project[keyPath: targetKeyPath].customTasks.append(
+            makeBuildToolCommand(command)
+        )
+    }
+
+    private func makeBuildToolCommand(_ command: PackagePIFBuilder.CustomBuildCommand) -> ProjectModel.CustomTask {
+        var commandLine = [command.executable] + command.arguments.map { resolveBuildToolVariables($0) }
         if let sandbox = command.sandboxProfile, !pifBuilder.delegate.isPluginExecutionSandboxingDisabled {
             commandLine = try! sandbox.apply(to: commandLine, fileSystem: self.pifBuilder.fileSystem)
         }
 
-        self.project[keyPath: targetKeyPath].customTasks.append(
-            ProjectModel.CustomTask(
-                commandLine: commandLine,
-                environment: command.environment.map { Pair($0, $1) }.sorted(by: <),
-                workingDirectory: command.workingDir?.pathString,
-                executionDescription: command.displayName ?? "Performing build tool plugin command",
-                inputFilePaths: [command.executable] + command.inputPaths.map(\.pathString),
-                outputFilePaths: command.outputPaths,
-                enableSandboxing: false,
-                preparesForIndexing: true
-            )
+        let workingDir: String?
+        if let dir = command.workingDir {
+            workingDir = resolveBuildToolVariables(dir.pathString)
+        } else {
+            workingDir = nil
+        }
+
+        let inputPaths = command.inputPaths.map(\.pathString).map {
+            resolveBuildToolVariables($0)
+        }
+
+        let outputPaths = command.outputPaths.map {
+            resolveBuildToolVariables($0.pathString)
+        }
+
+        return ProjectModel.CustomTask(
+            commandLine: commandLine,
+            environment: command.environment.map { Pair($0, resolveBuildToolVariables($1)) }.sorted(by: <),
+            workingDirectory: workingDir,
+            executionDescription: command.displayName ?? "Performing build tool plugin command",
+            inputFilePaths: inputPaths,
+            outputFilePaths: outputPaths,
+            enableSandboxing: false,
+            preparesForIndexing: true,
+            alwaysOutOfDate: command.alwaysOutOfDate,
+            platformFilters: command.platformFilters
         )
     }
 

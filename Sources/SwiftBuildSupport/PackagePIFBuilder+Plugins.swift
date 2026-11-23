@@ -16,6 +16,7 @@ import protocol TSCBasic.FileSystem
 
 import enum Basics.Sandbox
 import struct Basics.AbsolutePath
+import struct Basics.RelativePath
 import struct Basics.SourceControlURL
 
 import enum SwiftBuild.ProjectModel
@@ -38,7 +39,7 @@ extension PackagePIFBuilder {
         /// This includes the outputs of any prebuild commands as well as all the outputs referenced in all the build
         /// commands.
         public var allDerivedOutputPaths: [AbsolutePath] {
-            self.prebuildCommandOutputPaths + self.buildCommands.flatMap(\.absoluteOutputPaths)
+            self.prebuildCommandOutputPaths + self.buildCommands.flatMap(\.outputPaths)
         }
 
         public init(
@@ -61,12 +62,9 @@ extension PackagePIFBuilder {
         public var environment: [String: String]
         public var workingDir: AbsolutePath?
         public var inputPaths: [AbsolutePath] = []
-
-        /// Output paths can contain references with un-resolved paths (e.g. "$(DERIVED_FILE_DIR)/myOutput.txt")
-        public var outputPaths: [String] = []
-        public var absoluteOutputPaths: [AbsolutePath] {
-            self.outputPaths.compactMap { try? AbsolutePath(validating: $0) }
-        }
+        public var outputPaths: [AbsolutePath] = []
+        public var alwaysOutOfDate: Bool
+        public var platformFilters: Set<ProjectModel.PlatformFilter>
 
         public var pluginOutputDir: AbsolutePath
 
@@ -79,7 +77,9 @@ extension PackagePIFBuilder {
             environment: [String: String],
             workingDir: AbsolutePath?,
             inputPaths: [AbsolutePath],
-            outputPaths: [String],
+            outputPaths: [AbsolutePath],
+            alwaysOutOfDate: Bool,
+            platformFilters: Set<ProjectModel.PlatformFilter>,
             pluginOutputDir: AbsolutePath,
             sandboxProfile: SandboxProfile?
         ) {
@@ -90,6 +90,8 @@ extension PackagePIFBuilder {
             self.workingDir = workingDir
             self.inputPaths = inputPaths
             self.outputPaths = outputPaths
+            self.alwaysOutOfDate = alwaysOutOfDate
+            self.platformFilters = platformFilters
             self.pluginOutputDir = pluginOutputDir
             self.sandboxProfile = sandboxProfile
         }
@@ -135,6 +137,31 @@ extension PackagePIFBuilder {
                 readOnlyDirectories: self.readOnlyDirectories
             )
         }
+    }
+}
+
+func resolveBuildToolVariables(_ input: String) -> String {
+    let variables = [
+        "CONFIGURATION": "$(CONFIGURATION)",
+        "PLATFORM": "$(EFFECTIVE_PLATFORM_NAME)",
+        "TRIPLE": "$(TARGET_TRIPLES)",
+        "TOOLCHAIN": "$(TOOLCHAIN_DIR)",
+        "SDKROOT": "$(SDKROOT:default=none)",
+        "SYSROOT": "$(SYSROOT:default=none)",
+        "CLANG_RESOURCE_DIR": "$(CLANG_RESOURCE_DIR:default=none)",
+        "SWIFT_RESOURCE_DIR": "$(SWIFT_RESOURCE_DIR:default=none)",
+        "PRODUCTS_DIR": "$(BUILT_PRODUCTS_DIR)",
+    ]
+
+    // Clean up leading backslash that was added for Windows.
+    let input = input.hasPrefix("\\$(") ? String(input.dropFirst()) : input
+
+    // A variable reference is '$(' followed by a name, terminated by the first ')'.
+    let variableReference = #/\$\(([^)]*)\)/#
+
+    // Replace variable occurences with their value or an empty string if not found.
+    return input.replacing(variableReference) { match in
+        variables[String(match.output.1)] ?? ""
     }
 }
 

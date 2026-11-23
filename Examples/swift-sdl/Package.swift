@@ -12,6 +12,16 @@
 //===----------------------------------------------------------------------===//
 import PackageDescription
 import CompilerPluginSupport
+import Foundation
+
+// When targeting Android, hook for the SDK and NDK in the environment
+var cmakeAndroidSettings: [Target.PluginSetting] = []
+if let androidHome = ProcessInfo.processInfo.environment["ANDROID_HOME"] {
+    cmakeAndroidSettings.append(.setting(name: "cmakeArg", value: "-DSDL_ANDROID_HOME=\(androidHome)", .when(platforms: [.android])))
+}
+if let androidNdkHome = ProcessInfo.processInfo.environment["ANDROID_NDK_HOME"] {
+    cmakeAndroidSettings.append(.setting(name: "androidNdkHome", value: androidNdkHome, .when(platforms: [.android])))
+}
 
 let package = Package(
     name: "swift-sdl",
@@ -19,14 +29,14 @@ let package = Package(
         .macOS(.v26), .iOS(.v26)
     ],
     products: [
-        .library(
-            name: "MyAppCore",
-            targets: ["MyAppCore"]
+        .executable(
+            name: "MyAppExe",
+            targets: ["MyAppExe"]
         ),
         .library(
-            name: "MyAppAndroid",
+            name: "MyAppSharedLib",
             type: .dynamic,
-            targets: ["MyAppCore"]
+            targets: ["MyApp"]
         )
     ],
     dependencies: [
@@ -36,42 +46,14 @@ let package = Package(
         .package(url: "https://github.com/apple/swift-system", from: "1.5.0"),
     ],
     targets: [
-        .plugin(
-            name: "SwiftSDLGenPlugin",
-            capability: .buildTool,
-            dependencies: ["SwiftSDLGenerator"]
-        ),
-        .executableTarget(
-            name: "SwiftSDLGenerator",
-            dependencies: [
-                .product(name: "ArgumentParser", package: "swift-argument-parser"),
-                .product(name: "Subprocess", package: "swift-subprocess"),
-                .product(name: "SystemPackage", package: "swift-system"),
-                .product(name: "SwiftSyntax", package: "swift-syntax"),
-                .product(name: "SwiftParser", package: "swift-syntax"),
-            ]
-        ),
-        .macro(
-            name: "SwiftSDLMacros",
-            dependencies: [
-                .product(name: "SwiftSyntaxMacros", package: "swift-syntax"),
-                .product(name: "SwiftSyntaxBuilder", package: "swift-syntax"),
-                .product(name: "SwiftCompilerPlugin", package: "swift-syntax"),
-            ]
-        ),
-        .target(
-            name: "SwiftSDL",
-            dependencies: [
-                "SwiftSDLMacros",
-            ],
-            cSettings: [
-                .headerSearchPath("../../SDL/include", usage: .public),
-            ],
+
+        // The SDL libraries built with the CMakeBuilder
+
+        .custom(
+            name: "SDL3",
+            path: "SDL",
             linkerSettings: [
                 .linkedLibrary("SDL3"),
-                .librarySearchPath("../../SDL/build-macos", .when(platforms: [.macOS])),
-                .librarySearchPath("../../SDL/build-ios", .when(platforms: [.iOS])),
-                .librarySearchPath("../../SDL/build-android", .when(platforms: [.android])),
 
                 .linkedFramework("CoreMedia", .when(platforms: [.macOS, .iOS])),
                 .linkedFramework("CoreVideo", .when(platforms: [.macOS, .iOS])),
@@ -123,16 +105,118 @@ let package = Package(
                 .linkedLibrary("dinput8", .when(platforms: [.windows])),
             ],
             plugins: [
-                "SwiftSDLGenPlugin",
+                .plugin(name: "CMakeBuilderPlugin", settings: [
+                    .setting(name: "cmakeArg", value: "-DSDL_TESTS=OFF"),
+                    .setting(name: "cmakeArg", value: "-DSDL_TEST_LIBRARY=OFF"),
+                    .setting(name: "cmakeArg", value: "-DSDL_EXAMPLES=OFF"),
+                    .setting(name: "output", value: "libSDL3.dylib", .when(platforms: [.macOS])),
+                    .setting(name: "output", value: "libSDL3.so", .when(platforms: [.android])),
+                    .setting(name: "output", values: ["SDL3.lib", "SDL3.dll"], .when(platforms: [.windows])),
+                    .setting(name: "output", value: "SDL3-3.4.18.jar", .when(platforms: [.android])),
+                    .setting(name: "product", value: "lib/libSDL3.0.dylib", .when(platforms: [.macOS])),
+                    .setting(name: "product", value: "lib/libSDL3.dylib", .when(platforms: [.macOS])),
+                    .setting(name: "product", value: "lib/libSDL3.so", .when(platforms: [.android])),
+                    .setting(name: "product", values: ["lib/SDL3.lib", "lib/SDL3.dll"], .when(platforms: [.windows])),
+                    .setting(name: "product", value: "share/java/SDL3/SDL3-3.4.18.jar", .when(platforms: [.android])),
+                ] + cmakeAndroidSettings),
+            ]
+        ),
+        .custom(
+            name: "SDL3_image",
+            dependencies: [
+                "SDL3"
+            ],
+            path: "SDL_image",
+            linkerSettings: [
+                .linkedLibrary("SDL3_image"),
+            ],
+            plugins: [
+                .plugin(name: "CMakeBuilderPlugin", settings: [
+                    .setting(name: "cmakeArg", value: "-DSDLIMAGE_VENDORED=ON"),
+                    .setting(name: "output", value: "libSDL3_image.so", .when(platforms: [.macOS, .android])),
+                    .setting(name: "output", values: ["SDL3_image.lib", "SDL3_image.dll"], .when(platforms: [.windows])),
+                    .setting(name: "product", value: "lib/libSDL3_image.dylib", .when(platforms: [.macOS])),
+                    .setting(name: "product", value: "lib/libSDL3_image.0.dylib", .when(platforms: [.macOS])),
+                    .setting(name: "product", value: "lib/libSDL3_image.0.4.8.dylib", .when(platforms: [.macOS])),
+                    .setting(name: "product", value: "lib/libSDL3_image.so", .when(platforms: [.android])),
+                    .setting(name: "output", values: ["SDL3_image.lib", "SDL3_image.dll"], .when(platforms: [.windows])),
+                ])
+            ]
+        ),
+
+        // Swift bindings for SDL3
+
+        .macro(
+            name: "SwiftSDLMacros",
+            dependencies: [
+                .product(name: "SwiftSyntaxMacros", package: "swift-syntax"),
+                .product(name: "SwiftSyntaxBuilder", package: "swift-syntax"),
+                .product(name: "SwiftCompilerPlugin", package: "swift-syntax"),
             ]
         ),
         .target(
-            name: "MyAppCore",
-            dependencies: ["SwiftSDL"],
+            name: "SwiftSDL",
+            dependencies: [
+                "SwiftSDLMacros",
+                "SDL3",
+            ],
+            plugins: [
+                "SwiftSDLGenPlugin",
+            ]
         ),
+
+        // the app which can then be packaged in multiple ways
+        .target(
+            name: "MyApp",
+            dependencies: [
+                "SwiftSDL",
+                "SDL3_image",
+            ],
+        ),
+
+        // executable form of the app
         .executableTarget(
             name: "MyAppExe",
-            dependencies: ["MyAppCore"],
+            dependencies: ["MyApp"],
+        ),
+
+        // the collection of plugins and plugin tools.
+
+        .plugin(
+            name: "CMakeBuilderPlugin",
+            capability: .buildTool,
+            dependencies: ["CMakeToolchainGen"]
+        ),
+        .executableTarget(
+            name: "CMakeBuilder",
+            dependencies: [
+                .product(name: "ArgumentParser", package: "swift-argument-parser"),
+                .product(name: "Subprocess", package: "swift-subprocess"),
+                .product(name: "SystemPackage", package: "swift-system"),
+            ]
+        ),
+        .executableTarget(
+            name: "CMakeToolchainGen",
+            dependencies: [
+                .product(name: "ArgumentParser", package: "swift-argument-parser"),
+                .product(name: "Subprocess", package: "swift-subprocess"),
+                .product(name: "SystemPackage", package: "swift-system"),
+            ]
+        ),
+        .plugin(
+            name: "SwiftSDLGenPlugin",
+            capability: .buildTool,
+            dependencies: ["SwiftSDLGenerator"]
+        ),
+        .executableTarget(
+            name: "SwiftSDLGenerator",
+            dependencies: [
+                .product(name: "ArgumentParser", package: "swift-argument-parser"),
+                .product(name: "Subprocess", package: "swift-subprocess"),
+                .product(name: "SystemPackage", package: "swift-system"),
+                .product(name: "SwiftSyntax", package: "swift-syntax"),
+                .product(name: "SwiftParser", package: "swift-syntax"),
+            ]
         ),
     ]
 )

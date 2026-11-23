@@ -25,6 +25,21 @@ enum GenError: Error {
 
 @main
 struct SwiftSDLGenerator: AsyncParsableCommand {
+    @Option(help: "The SDK to use when running the Swift interface generator")
+    var sdk: FilePath
+
+    @Option(help: "The triple")
+    var triple: Triple
+
+    @Option(help: "toolchain")
+    var toolchain: FilePath
+
+    @Option(help: "swift resource dir")
+    var swiftResourceDir: FilePath
+
+    @Option(help: "clang resource dir")
+    var clangResourceDir: FilePath
+
     @Option(help: "Generated modulemap file")
     var modulemapFile: FilePath
 

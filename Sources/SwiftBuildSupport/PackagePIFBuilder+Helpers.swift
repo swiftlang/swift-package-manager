@@ -258,7 +258,7 @@ extension PackageModel.Module {
         switch self.type {
         case .executable, .snippet:
             true
-        case .library, .test, .macro, .systemModule, .plugin, .binary, .prebuilt:
+        case .library, .test, .macro, .systemModule, .plugin, .binary, .prebuilt, .custom:
             false
         }
     }
@@ -267,7 +267,7 @@ extension PackageModel.Module {
         switch self.type {
         case .binary:
             true
-        case .library, .executable, .snippet, .test, .plugin, .macro, .systemModule, .prebuilt:
+        case .library, .executable, .snippet, .test, .plugin, .macro, .systemModule, .prebuilt, .custom:
             false
         }
     }
@@ -277,7 +277,7 @@ extension PackageModel.Module {
         switch self.type {
         case .library, .executable, .snippet, .test, .macro:
             true
-        case .systemModule, .plugin, .binary, .prebuilt:
+        case .systemModule, .plugin, .binary, .prebuilt, .custom:
             false
         }
     }
@@ -383,11 +383,12 @@ extension PackageModel.BuildSettings.Declaration {
             false
 
         // C family.
-        case .GCC_PREPROCESSOR_DEFINITIONS, .HEADER_SEARCH_PATHS, .OTHER_CFLAGS, .OTHER_CPLUSPLUSFLAGS:
+        case .GCC_PREPROCESSOR_DEFINITIONS, .HEADER_SEARCH_PATHS, .ABSOLUTE_HEADER_SEARCH_PATHS, .OTHER_CFLAGS, .OTHER_CPLUSPLUSFLAGS:
             true
 
         // Linker.
-        case .OTHER_LDFLAGS, .LINK_LIBRARIES, .LINK_FRAMEWORKS, .LIBRARY_SEARCH_PATH, .FRAMEWORK_SEARCH_PATH:
+        case .OTHER_LDFLAGS, .LINK_LIBRARIES, .LINK_FRAMEWORKS, .LIBRARY_SEARCH_PATHS, .ABSOLUTE_LIBRARY_SEARCH_PATHS,
+                .FRAMEWORK_SEARCH_PATHS, .ABSOLUTE_FRAMEWORK_SEARCH_PATHS:
             true
 
         default:
@@ -745,14 +746,22 @@ extension PackageGraph.ResolvedModule {
                     singleValueSetting = nil
                     multipleValueSetting = .OTHER_LDFLAGS
                     values = settingAssignment.values.map { "-l\($0)" }
-                case .LIBRARY_SEARCH_PATH:
+                case .LIBRARY_SEARCH_PATHS:
                     singleValueSetting = nil
                     multipleValueSetting = .OTHER_LDFLAGS
                     values = try settingAssignment.values.flatMap { ["-L", try self.sourceDirAbsolutePath.appending(.init(validating: $0)).pathString] }
-                case .FRAMEWORK_SEARCH_PATH:
+                case .ABSOLUTE_LIBRARY_SEARCH_PATHS:
+                    singleValueSetting = nil
+                    multipleValueSetting = .OTHER_LDFLAGS
+                    values = settingAssignment.values.flatMap { ["-L", $0] }
+                case .FRAMEWORK_SEARCH_PATHS:
                     singleValueSetting = nil
                     multipleValueSetting = .OTHER_LDFLAGS
                     values = try settingAssignment.values.flatMap { ["-F", try self.sourceDirAbsolutePath.appending(.init(validating: $0)).pathString] }
+                case .ABSOLUTE_FRAMEWORK_SEARCH_PATHS:
+                    singleValueSetting = nil
+                    multipleValueSetting = .OTHER_LDFLAGS
+                    values = settingAssignment.values.flatMap { ["-F", $0] }
                 case .HEADER_SEARCH_PATHS:
                     singleValueSetting = nil
                     multipleValueSetting = .HEADER_SEARCH_PATHS
@@ -800,6 +809,8 @@ extension PackageGraph.ResolvedModule {
                     values = settingAssignment.values
                 }
 
+                let resolvedValues = values.map { resolveBuildToolVariables($0) }
+
                 let (platforms, configurations) = settingAssignment.conditions.splitIntoConcreteConditions
 
                 for platform in platforms {
@@ -819,16 +830,16 @@ extension PackageGraph.ResolvedModule {
                         if let usage = settingAssignment.usage {
                             if usage == .private || usage == .public {
                                 if let multipleValueSetting {
-                                    allSettings.targetMultipleValueSettings[configuration, default: [:]][pifPlatform, default: [:]][multipleValueSetting, default: []].append(contentsOf: values)
-                                } else if let singleValueSetting, let singleValue = values.only {
+                                    allSettings.targetMultipleValueSettings[configuration, default: [:]][pifPlatform, default: [:]][multipleValueSetting, default: []].append(contentsOf: resolvedValues)
+                                } else if let singleValueSetting, let singleValue = resolvedValues.only {
                                     allSettings.targetSingleValueSettings[configuration, default: [:]][pifPlatform, default: [:]][singleValueSetting] = singleValue
                                 }
                             }
 
                             if usage == .interface || usage == .public {
                                 if let multipleValueSetting {
-                                    allSettings.impartedMultipleValueSettings[configuration, default: [:]][pifPlatform, default: [:]][multipleValueSetting, default: []].append(contentsOf: values)
-                                } else if let singleValueSetting, let singleValue = values.only {
+                                    allSettings.impartedMultipleValueSettings[configuration, default: [:]][pifPlatform, default: [:]][multipleValueSetting, default: []].append(contentsOf: resolvedValues)
+                                } else if let singleValueSetting, let singleValue = resolvedValues.only {
                                     allSettings.impartedSingleValueSettings[configuration, default: [:]][pifPlatform, default: [:]][singleValueSetting] = singleValue
                                 }
                             }
@@ -840,13 +851,13 @@ extension PackageGraph.ResolvedModule {
                         // TODO: Do we realy need to impart OTHER_LDFLAGS?
                         // TODO: Doing that for the PREBUILT_LIBRARIES was causing duplicate library warnings.
                         if let multipleValueSetting = multipleValueSetting, multipleValueSetting == .OTHER_LDFLAGS {
-                            allSettings.impartedMultipleValueSettings[configuration, default: [:]][pifPlatform, default: [:]][multipleValueSetting, default: []].append(contentsOf: values)
+                            allSettings.impartedMultipleValueSettings[configuration, default: [:]][pifPlatform, default: [:]][multipleValueSetting, default: []].append(contentsOf: resolvedValues)
                         }
 
                         if let multipleValueSetting = multipleValueSetting {
                             // Handle multiple value settings
-                            allSettings.targetMultipleValueSettings[configuration, default: [:]][pifPlatform, default: [:]][multipleValueSetting, default: []].append(contentsOf: values)
-                        } else if let singleValueSetting = singleValueSetting, let singleValue = values.only {
+                            allSettings.targetMultipleValueSettings[configuration, default: [:]][pifPlatform, default: [:]][multipleValueSetting, default: []].append(contentsOf: resolvedValues)
+                        } else if let singleValueSetting = singleValueSetting, let singleValue = resolvedValues.only {
                             // Handle single value settings
                             allSettings.targetSingleValueSettings[configuration, default: [:]][pifPlatform, default: [:]][singleValueSetting] = singleValue
                         }
