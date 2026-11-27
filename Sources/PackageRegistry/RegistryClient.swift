@@ -1281,6 +1281,53 @@ public final class RegistryClient: AsyncCancellable {
         }
     }
 
+    public func requestPublishToken(
+        registryURL: URL,
+        packageIdentity: PackageIdentity,
+        oidcToken: String,
+        timeout: DispatchTimeInterval? = .none,
+        observabilityScope: ObservabilityScope
+    ) async throws -> String {
+        guard let registryIdentity = packageIdentity.registry else {
+            throw RegistryError.invalidPackageIdentity(packageIdentity)
+        }
+        let url = try registryURL.appendingRegistryPath(
+            registryIdentity.scope.description,
+            registryIdentity.name.description,
+            "oidc",
+            "publish-token"
+        )
+
+        var request = HTTPClient.Request(
+            method: .post,
+            url: url,
+            headers: [
+                "Accept": self.acceptHeader(mediaType: .json),
+                "Authorization": "Bearer \(oidcToken)",
+            ]
+        )
+        // Registries may reject a replayed OIDC token, so never retry
+        request.options.retryStrategy = .never
+        let response = try await self.send(
+            request,
+            intent: "requesting a publish token for \(packageIdentity)",
+            timeout: timeout,
+            observabilityScope: observabilityScope,
+            wrappingErrorsWith: RegistryError.failedRequestingPublishToken
+        )
+
+        guard response.statusCode == 201 else {
+            throw RegistryError.failedRequestingPublishToken(
+                self.unexpectedStatusError(response, expectedStatus: [201])
+            )
+        }
+
+        return try response.parseJSON(
+            Serialization.PublishTokenResponse.self,
+            decoder: self.jsonDecoder
+        ).publishToken
+    }
+
     @available(*, deprecated, message: "Use the async alternative")
     func checkAvailability(
         registry: Registry,
@@ -1516,6 +1563,7 @@ public enum RegistryError: Error, CustomStringConvertible {
     case failedLoadingPackageArchive(AbsolutePath)
     case failedLoadingPackageMetadata(AbsolutePath)
     case failedPublishing(Error)
+    case failedRequestingPublishToken(Error)
     case missingPublishingLocation
     case serverError(code: Int, details: String)
     case clientError(code: Int, details: String)
@@ -1615,6 +1663,8 @@ public enum RegistryError: Error, CustomStringConvertible {
             return "failed loading package metadata at '\(path)' for publishing"
         case .failedPublishing(let error):
             return "failed publishing: \(error.interpolationDescription)"
+        case .failedRequestingPublishToken(let error):
+            return "failed requesting a publish token: \(error.interpolationDescription)"
         case .missingPublishingLocation:
             return "response missing registry source archive"
         case .serverError(let code, let details):
@@ -2261,6 +2311,10 @@ extension RegistryClient {
                 self.offset = offset
                 self.limit = limit
             }
+        }
+
+        struct PublishTokenResponse: Decodable {
+            let publishToken: String
         }
 
         public struct SearchResult: Codable {
