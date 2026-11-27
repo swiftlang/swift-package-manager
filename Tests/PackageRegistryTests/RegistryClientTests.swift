@@ -35,7 +35,7 @@ fileprivate var manifestURL = URL("\(registryURL)/\(identity.registry!.scope)/\(
 fileprivate var downloadURL = URL("\(registryURL)/\(identity.registry!.scope)/\(identity.registry!.name)/\(version).zip")
 fileprivate var identifiersURL = URL("\(registryURL)/identifiers?url=\(packageURL.absoluteString)")
 fileprivate var publishURL = URL("\(registryURL)/\(identity.registry!.scope)/\(identity.registry!.name)/\(version)")
-fileprivate var publishTokenURL = URL("\(registryURL)/\(identity.registry!.scope)/\(identity.registry!.name)/oidc/publish-token")
+fileprivate var publishTokenURL = URL("\(registryURL)/\(identity.registry!.scope)/\(identity.registry!.name)/\(version)/oidc/publish-token")
 fileprivate var availabilityURL = URL("\(registryURL)/availability")
 fileprivate var searchURL = URL("\(registryURL)/search?q=foo&limit=20&offset=0")
 
@@ -4614,6 +4614,7 @@ fileprivate var searchURL = URL("\(registryURL)/search?q=foo&limit=20&offset=0")
         let received = try await registryClient.requestPublishToken(
             registryURL: registryURL,
             packageIdentity: identity,
+            packageVersion: version,
             oidcToken: oidcToken,
             observabilityScope: ObservabilitySystem.NOOP
         )
@@ -4640,6 +4641,7 @@ fileprivate var searchURL = URL("\(registryURL)/search?q=foo&limit=20&offset=0")
             try await registryClient.requestPublishToken(
                 registryURL: registryURL,
                 packageIdentity: identity,
+                packageVersion: version,
                 oidcToken: "oidc",
                 observabilityScope: ObservabilitySystem.NOOP
             )
@@ -4671,6 +4673,7 @@ fileprivate var searchURL = URL("\(registryURL)/search?q=foo&limit=20&offset=0")
             try await registryClient.requestPublishToken(
                 registryURL: registryURL,
                 packageIdentity: identity,
+                packageVersion: version,
                 oidcToken: "oidc",
                 observabilityScope: ObservabilitySystem.NOOP
             )

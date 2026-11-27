@@ -260,6 +260,7 @@ extension PackageRegistryCommand {
             let publishToken = try await registryClient.requestPublishToken(
                 registryURL: registryURL,
                 packageIdentity: self.packageIdentity,
+                packageVersion: self.packageVersion,
                 oidcToken: oidcToken,
                 observabilityScope: observabilityScope
             )

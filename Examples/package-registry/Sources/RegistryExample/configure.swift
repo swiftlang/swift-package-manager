@@ -25,7 +25,11 @@ import NIOSSL
 ///     Authentication is on by default so the registry is secure by default;
 ///     pass `authEnabled: false` (the server's `--disable-auth` flag) to open
 ///     publishing to unauthenticated clients, e.g. for a quick local demo.
-public func configure(_ app: Application, authEnabled: Bool = true) async throws {
+public func configure(
+    _ app: Application,
+    authEnabled: Bool = true,
+    trustedPublishing: TrustedPublishingConfiguration = .default
+) async throws {
     app.middleware = Middlewares()
     app.middleware.use(ProblemErrorMiddleware())
     app.middleware.use(ContentVersionMiddleware())
@@ -46,6 +50,11 @@ public func configure(_ app: Application, authEnabled: Bool = true) async throws
         : app
     PublishRoutes(publisher: ReleasePublisher(store: store)).register(publishRouter)
     TrustedPublisherRoutes(store: app.trustedPublisherStore, releases: store).register(publishRouter)
+    PublishTokenRoutes(exchange: PublishTokenExchange(
+        trustedPublishers: app.trustedPublisherStore,
+        publishTokens: app.publishTokenStore,
+        configuration: trustedPublishing
+    )).register(app)
     MetadataRoutes(store: store).register(app)
     SearchRoutes(store: store).register(app)
     UserRoutes(registrar: UserRegistrar(store: userStore)).register(app)

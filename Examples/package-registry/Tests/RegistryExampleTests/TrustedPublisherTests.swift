@@ -54,3 +54,75 @@ struct TrustedPublisherTests {
         #expect(first.id != second.id)
     }
 }
+
+@Suite("TrustedPublisher authorization")
+struct TrustedPublisherAuthorizationTests {
+    private let issuer = "https://token.actions.githubusercontent.com"
+
+    private func publisher(_ claims: [String: String]) throws -> TrustedPublisher {
+        try TrustedPublisher(issuer: issuer, claims: claims)
+    }
+
+    @Test func `matching issuer and claims authorize`() throws {
+        let publisher = try publisher(["sub": "job:release", "repository": "mona/LinkedList"])
+        #expect(publisher.authorizes(
+            issuer: issuer,
+            claims: ["sub": "job:release", "repository": "mona/LinkedList"],
+            version: try PackageVersion("1.0.0")
+        ))
+    }
+
+    @Test func `the version placeholder is replaced with the requested version`() throws {
+        let publisher = try publisher(["sub": "repo:mona/LinkedList:ref:refs/tags/{version}"])
+        #expect(publisher.authorizes(
+            issuer: issuer,
+            claims: ["sub": "repo:mona/LinkedList:ref:refs/tags/1.2.3"],
+            version: try PackageVersion("1.2.3")
+        ))
+    }
+
+    @Test func `a tag for another version does not authorize`() throws {
+        let publisher = try publisher(["sub": "repo:mona/LinkedList:ref:refs/tags/{version}"])
+        #expect(!publisher.authorizes(
+            issuer: issuer,
+            claims: ["sub": "repo:mona/LinkedList:ref:refs/tags/1.2.3"],
+            version: try PackageVersion("2.0.0")
+        ))
+    }
+
+    @Test func `a branch named like a tag does not authorize`() throws {
+        let publisher = try publisher(["sub": "repo:mona/LinkedList:ref:refs/tags/{version}"])
+        #expect(!publisher.authorizes(
+            issuer: issuer,
+            claims: ["sub": "repo:mona/LinkedList:ref:refs/heads/x:ref:refs/tags/1.0.0"],
+            version: try PackageVersion("1.0.0")
+        ))
+    }
+
+    @Test func `another issuer does not authorize`() throws {
+        let publisher = try publisher(["sub": "job:release"])
+        #expect(!publisher.authorizes(
+            issuer: "https://gitlab.com",
+            claims: ["sub": "job:release"],
+            version: try PackageVersion("1.0.0")
+        ))
+    }
+
+    @Test func `a missing required claim does not authorize`() throws {
+        let publisher = try publisher(["sub": "job:release", "environment": "production"])
+        #expect(!publisher.authorizes(
+            issuer: issuer,
+            claims: ["sub": "job:release"],
+            version: try PackageVersion("1.0.0")
+        ))
+    }
+
+    @Test func `extra token claims are ignored`() throws {
+        let publisher = try publisher(["sub": "job:release"])
+        #expect(publisher.authorizes(
+            issuer: issuer,
+            claims: ["sub": "job:release", "actor": "mona"],
+            version: try PackageVersion("1.0.0")
+        ))
+    }
+}

@@ -1284,6 +1284,7 @@ public final class RegistryClient: AsyncCancellable {
     public func requestPublishToken(
         registryURL: URL,
         packageIdentity: PackageIdentity,
+        packageVersion: Version,
         oidcToken: String,
         timeout: DispatchTimeInterval? = .none,
         observabilityScope: ObservabilityScope
@@ -1294,6 +1295,7 @@ public final class RegistryClient: AsyncCancellable {
         let url = try registryURL.appendingRegistryPath(
             registryIdentity.scope.description,
             registryIdentity.name.description,
+            packageVersion.description,
             "oidc",
             "publish-token"
         )

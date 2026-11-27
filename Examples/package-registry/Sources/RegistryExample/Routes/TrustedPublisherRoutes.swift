@@ -28,7 +28,7 @@ public struct TrustedPublisherRoutes: Sendable {
 
     @Sendable
     func create(req: Request) async throws -> Response {
-        let package = try parseIdentifier(scope: req.parameters.require("scope"), name: req.parameters.require("name"))
+        let package = try req.packageIdentifier()
         guard await releases.list(package) != nil else {
             throw ProblemDetails.notFound("package not found")
         }
@@ -39,16 +39,6 @@ public struct TrustedPublisherRoutes: Sendable {
         let response = Response(status: .created, body: .init(data: try JSONEncoder.registry.encode(payload)))
         response.headers.replaceOrAdd(name: .contentType, value: "application/json")
         return response
-    }
-
-    private func parseIdentifier(scope: String, name: String) throws -> PackageIdentifier {
-        do {
-            return try PackageIdentifier(scope: scope, name: name)
-        } catch PackageIdentifierError.invalidScope {
-            throw ProblemDetails.badRequest("invalid package scope")
-        } catch PackageIdentifierError.invalidName {
-            throw ProblemDetails.badRequest("invalid package name")
-        }
     }
 
     private func decodeBody(_ req: Request) throws -> CreateTrustedPublisherRequest {

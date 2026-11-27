@@ -34,6 +34,14 @@ public struct TrustedPublisher: Sendable, Equatable {
         self.claims = claims
     }
 
+    // Checks if the given claims match this publisher's claims
+    // Claims are often specific to a version, so this check substitutes {version} with the semver that is being published
+    public func authorizes(issuer: String, claims tokenClaims: [String: String], version: PackageVersion) -> Bool {
+        issuer == self.issuer && claims.allSatisfy { name, expected in
+            tokenClaims[name] == expected.replacingOccurrences(of: "{version}", with: version.description)
+        }
+    }
+
     private static func isHTTPSURL(_ string: String) -> Bool {
         guard let url = URL(string: string) else { return false }
         return url.scheme == "https" && url.host?.isEmpty == false
