@@ -45,6 +45,7 @@ public func configure(_ app: Application, authEnabled: Bool = true) async throws
         ? authGroup.grouped(AuthenticatedUser.guardMiddleware())
         : app
     PublishRoutes(publisher: ReleasePublisher(store: store)).register(publishRouter)
+    TrustedPublisherRoutes(store: app.trustedPublisherStore, releases: store).register(publishRouter)
     MetadataRoutes(store: store).register(app)
     SearchRoutes(store: store).register(app)
     UserRoutes(registrar: UserRegistrar(store: userStore)).register(app)

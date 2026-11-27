@@ -1,0 +1,41 @@
+//===----------------------------------------------------------------------===//
+//
+// This source file is part of the Swift open source project
+//
+// Copyright (c) 2026 Apple Inc. and the Swift project authors
+// Licensed under Apache License v2.0 with Runtime Library Exception
+//
+// See http://swift.org/LICENSE.txt for license information
+// See http://swift.org/CONTRIBUTORS.txt for the list of Swift project authors
+//
+//===----------------------------------------------------------------------===//
+
+import Foundation
+
+public enum TrustedPublisherError: Error, Equatable, Sendable {
+    case invalidIssuer
+    case missingSubject
+}
+
+public struct TrustedPublisher: Sendable, Equatable {
+    public let id: UUID
+    public let issuer: String
+    public let claims: [String: String]
+
+    public init(issuer: String, claims: [String: String]) throws {
+        guard Self.isHTTPSURL(issuer) else {
+            throw TrustedPublisherError.invalidIssuer
+        }
+        guard claims["sub"]?.isEmpty == false else {
+            throw TrustedPublisherError.missingSubject
+        }
+        self.id = UUID()
+        self.issuer = issuer
+        self.claims = claims
+    }
+
+    private static func isHTTPSURL(_ string: String) -> Bool {
+        guard let url = URL(string: string) else { return false }
+        return url.scheme == "https" && url.host?.isEmpty == false
+    }
+}
