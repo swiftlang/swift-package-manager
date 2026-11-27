@@ -18,10 +18,10 @@ import NIOSSL
 ///
 /// - Parameters:
 ///   - app: The application to configure.
-///   - authEnabled: When `true` (the default), the publish endpoint is gated
-///     behind ``UserAuthenticator`` (an `AsyncRequestAuthenticator`
-///     middleware) plus `AuthenticatedUser.guardMiddleware()`, together
-///     re-verifying the credentials presented on every publish request.
+///   - authEnabled: When `true` (the default), the publish endpoint accepts
+///     either a user credential (``UserAuthenticator``) or a publish token
+///     (``PublishTokenAuthenticator``) scoped to the package and version being
+///     published. Creating trusted publishers accepts user credentials only.
 ///     Authentication is on by default so the registry is secure by default;
 ///     pass `authEnabled: false` (the server's `--disable-auth` flag) to open
 ///     publishing to unauthenticated clients, e.g. for a quick local demo.
@@ -45,11 +45,17 @@ public func configure(
 
     AvailabilityRoutes().register(app)
     IdentifiersRoutes(store: store).register(app)
-    let publishRouter: any RoutesBuilder = authEnabled
+    let accountRouter: any RoutesBuilder = authEnabled
         ? authGroup.grouped(AuthenticatedUser.guardMiddleware())
         : app
+    let publishRouter: any RoutesBuilder = authEnabled
+        ? authGroup.grouped(
+            PublishTokenAuthenticator(store: app.publishTokenStore, now: trustedPublishing.now),
+            PublishAuthorizationMiddleware()
+        )
+        : app
     PublishRoutes(publisher: ReleasePublisher(store: store)).register(publishRouter)
-    TrustedPublisherRoutes(store: app.trustedPublisherStore, releases: store).register(publishRouter)
+    TrustedPublisherRoutes(store: app.trustedPublisherStore, releases: store).register(accountRouter)
     PublishTokenRoutes(exchange: PublishTokenExchange(
         trustedPublishers: app.trustedPublisherStore,
         publishTokens: app.publishTokenStore,
