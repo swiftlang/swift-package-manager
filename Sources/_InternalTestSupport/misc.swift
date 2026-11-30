@@ -18,9 +18,9 @@ import class Foundation.Bundle
 #endif
 import OrderedCollections
 #if canImport(System)
-import System
+public import System
 #else
-import SystemPackage
+public import SystemPackage
 #endif
 
 @_spi(DontAdoptOutsideOfSwiftPMExposedForBenchmarksAndTestsOnly)
