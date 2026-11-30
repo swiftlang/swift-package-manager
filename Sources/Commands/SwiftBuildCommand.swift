@@ -10,13 +10,13 @@
 //
 //===----------------------------------------------------------------------===//
 
-import ArgumentParser
+public import ArgumentParser
 import Basics
 
 import Build
 
 @_spi(SwiftPMInternal)
-import CoreCommands
+public import CoreCommands
 
 import PackageGraph
 
@@ -24,7 +24,6 @@ import SPMBuildCore
 import XCBuildSupport
 import SwiftBuildSupport
 
-import class Basics.AsyncProcess
 import var TSCBasic.stdoutStream
 
 import enum TSCUtility.Diagnostics

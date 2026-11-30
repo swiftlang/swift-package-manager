@@ -10,12 +10,12 @@
 //
 //===----------------------------------------------------------------------===//
 
-import Basics
+public import Basics
 import Foundation
 import TSCUtility
-import enum TSCBasic.JSON
+public import enum TSCBasic.JSON
 
-import class Basics.AsyncProcess
+public import class Basics.AsyncProcess
 
 #if os(Windows)
 private let hostExecutableSuffix = ".exe"
@@ -53,6 +53,13 @@ public final class UserToolchain: Toolchain {
             }
             return (try? Self.computeRuntimeLibraryPaths(targetInfo: targetInfo)) ?? []
         }
+    }
+
+    package var runtimeResourcePath: AbsolutePath? {
+        guard let path: String = try? self.targetInfo?.get("paths").get("runtimeResourcePath") else {
+            return nil
+        }
+        return try? AbsolutePath(validating: path)
     }
 
     /// Path containing Swift resources for dynamic linking.

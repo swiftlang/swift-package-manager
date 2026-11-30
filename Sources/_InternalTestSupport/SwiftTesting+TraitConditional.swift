@@ -16,8 +16,8 @@ import class PackageLoading.ManifestLoader
 import class PackageModel.UserToolchain
 import struct PackageModel.ToolsVersion
 import DriverSupport
-import Basics
-import Testing
+public import Basics
+public import Testing
 import TSCclibc  // for SPM_posix_spawn_file_actions_addchdir_np_supported
 
 extension Trait where Self == Testing.ConditionTrait {
@@ -75,6 +75,12 @@ extension Trait where Self == Testing.ConditionTrait {
     public static var requiresSymbolgraphExtract: Self {
         disabled("skipping test because the `swift-symbolgraph-extract` tools isn't available") {
             try (try? UserToolchain.default)?.getSymbolGraphExtract() == nil
+        }
+    }
+
+    public static var requiresFuzzerSanitizerSupport: Self {
+        enabled("skipping because the toolchain does not ship the libFuzzer runtime") {
+            (try? UserToolchain.default)?.supportsFuzzerSanitizer() ?? false
         }
     }
 

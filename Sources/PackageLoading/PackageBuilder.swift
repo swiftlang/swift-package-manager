@@ -10,16 +10,16 @@
 //
 //===----------------------------------------------------------------------===//
 
-import Basics
+public import Basics
 import Dispatch
 import OrderedCollections
-import PackageModel
+public import PackageModel
 import Foundation
 import TSCUtility
 
-import func TSCBasic.findCycle
-import struct TSCBasic.KeyedPair
-import func TSCBasic.topologicalSort
+public import func TSCBasic.findCycle
+public import struct TSCBasic.KeyedPair
+public import func TSCBasic.topologicalSort
 
 /// An error in the structure or layout of a package.
 public enum ModuleError: Swift.Error {
@@ -1504,14 +1504,8 @@ public final class PackageBuilder {
             conditions.append(.init(configuration: config))
         }
 
-        if let platforms = condition?.platformNames.map({
-            if let platform = platformRegistry.platformByName[$0] {
-                platform
-            } else {
-                PackageModel.Platform.custom(name: $0, oldestSupportedVersion: .unknown)
-            }
-        }), !platforms.isEmpty {
-            conditions.append(.init(platforms: platforms))
+        if let platforms = condition?.platformNames.flatMap({ platformRegistry.platforms(named: $0) }), !platforms.isEmpty {
+            conditions.append(.init(platforms: OrderedSet(platforms).elements))
         }
 
         if let traits = condition?.traits {

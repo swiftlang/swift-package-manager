@@ -10,13 +10,13 @@
 //
 //===----------------------------------------------------------------------===//
 
-import Basics
+package import Basics
 import Foundation
-import PackageModel
+public import PackageModel
 import Workspace
 
 import struct TSCBasic.ByteString
-import class Basics.AsyncProcess
+package import class Basics.AsyncProcess
 import struct TSCBasic.StringError
 import struct TSCUtility.SerializedDiagnostics
 
@@ -126,6 +126,26 @@ extension UserToolchain {
         } catch {
             return false
         }
+    }
+
+    public func supportsFuzzerSanitizer() -> Bool {
+        guard let resourcePath = self.runtimeResourcePath else {
+            return false
+        }
+        let triple = self.targetTriple
+        let clangLibPath: AbsolutePath
+        let runtimeName: String
+        if triple.isDarwin(), let platform = triple.darwinPlatform {
+            clangLibPath = resourcePath.appending(components: "clang", "lib", "darwin")
+            runtimeName = "libclang_rt.fuzzer_\(platform.libraryNameSuffix).a"
+        } else if triple.isLinux() {
+            let environment = triple.environment == .android ? "-android" : ""
+            clangLibPath = resourcePath.appending(components: "clang", "lib", "linux")
+            runtimeName = "libclang_rt.fuzzer-\(triple.archName)\(environment).a"
+        } else {
+            return false
+        }
+        return localFileSystem.exists(clangLibPath.appending(runtimeName))
     }
 
     /// Helper function to determine whether we should run SDK-dependent tests.

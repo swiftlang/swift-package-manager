@@ -140,6 +140,76 @@ struct BuildCommandTestCases {
     }
 
     @Test(
+        .tags(
+            .Feature.TargetType.Executable,
+        ),
+        arguments: SupportedBuildSystemOnAllPlatforms,
+    )
+    func testabilityIsEnabledByDefaultForDebug(
+        buildSystem: BuildSystemProvider.Kind,
+    ) async throws {
+        try await fixture(name: "Miscellaneous/TestableExe") { fixturePath in
+            let result = try await execute(
+                ["--vv"],
+                packagePath: fixturePath,
+                configuration: .debug,
+                buildSystem: buildSystem,
+            )
+            let output = result.stdout + result.stderr
+            #expect(output.contains("-enable-testing"), "got: \(output)")
+        }
+    }
+
+    @Test(
+        .tags(
+            .Feature.TargetType.Executable,
+        ),
+        arguments: SupportedBuildSystemOnAllPlatforms,
+    )
+    func disableTestabilityOmitsEnableTesting(
+        buildSystem: BuildSystemProvider.Kind,
+    ) async throws {
+        try await fixture(name: "Miscellaneous/TestableExe") { fixturePath in
+            let result = try await execute(
+                ["--disable-testability", "--vv"],
+                packagePath: fixturePath,
+                configuration: .debug,
+                buildSystem: buildSystem,
+            )
+            let output = result.stdout + result.stderr
+            let compileLines = output.split(separator: "\n").filter {
+                $0.contains("-module-name") && !$0.contains("Package.swift")
+            }
+            #expect(!compileLines.isEmpty, "expected module compile commands in the --vv output, got: \(output)")
+            #expect(
+                compileLines.allSatisfy { !$0.contains("-enable-testing") },
+                "got: \(output)"
+            )
+        }
+    }
+
+    @Test(
+        .tags(
+            .Feature.TargetType.Executable,
+        ),
+        arguments: SupportedBuildSystemOnAllPlatforms,
+    )
+    func enableTestabilityAddsEnableTestingForRelease(
+        buildSystem: BuildSystemProvider.Kind,
+    ) async throws {
+        try await fixture(name: "Miscellaneous/TestableExe") { fixturePath in
+            let result = try await execute(
+                ["--enable-testability", "--vv"],
+                packagePath: fixturePath,
+                configuration: .release,
+                buildSystem: buildSystem,
+            )
+            let output = result.stdout + result.stderr
+            #expect(output.contains("-enable-testing"), "got: \(output)")
+        }
+    }
+
+    @Test(
         arguments: [
             BuildData(buildSystem: .swiftbuild, config: .release),
         ], ["enable", "disable"],
@@ -1234,6 +1304,87 @@ struct BuildCommandTestCases {
             let coldAgainOutput = try await buildWithCaching()
             #expect(coldAgainOutput.contains("cache miss"))
             #expect(coldAgainOutput.contains("(0%)"))
+        }
+    }
+
+    @Test(
+        .tags(
+            .Feature.CommandLineArguments.BuildSystem,
+        ),
+    )
+    func buildCacheKeysInTraceEvents() async throws {
+        let config = BuildConfiguration.debug
+        let buildSystem = BuildSystemProvider.Kind.swiftbuild
+        let fs = localFileSystem
+
+        try await testWithTemporaryDirectory { tmpDir in
+            let packageRoot = tmpDir.appending("CacheApp")
+            let casPath = tmpDir.appending("build-cache")
+
+            try fs.createDirectory(packageRoot.appending(components: "Sources", "CApp", "include"), recursive: true)
+            try fs.createDirectory(packageRoot.appending(components: "Sources", "App"), recursive: true)
+            try fs.writeFileContents(
+                packageRoot.appending("Package.swift"),
+                string: """
+                // swift-tools-version:5.9
+                import PackageDescription
+                let package = Package(
+                    name: "CacheApp",
+                    targets: [
+                        .executableTarget(name: "App", dependencies: ["CApp"]),
+                        .target(name: "CApp"),
+                    ]
+                )
+                """
+            )
+            try fs.writeFileContents(
+                packageRoot.appending(components: "Sources", "CApp", "add.c"),
+                string: """
+                #include "add.h"
+                int add(int a, int b) { return a + b; }
+                """
+            )
+            try fs.writeFileContents(
+                packageRoot.appending(components: "Sources", "CApp", "include", "add.h"),
+                string: "int add(int a, int b);\n"
+            )
+            try fs.writeFileContents(
+                packageRoot.appending(components: "Sources", "App", "main.swift"),
+                string: """
+                import CApp
+                print(add(2, 3))
+                """
+            )
+
+            func cacheKeysInTrace(diagnosticRemarks: Bool) async throws -> [[String: Any]] {
+                let traceFile = tmpDir.appending("trace.json")
+                try await execute(
+                    [
+                        "--enable-build-caching",
+                        diagnosticRemarks ? "--enable-build-cache-diagnostic-remarks" : "--disable-build-cache-diagnostic-remarks",
+                        "--build-cache-path", casPath.pathString,
+                        "--trace-events-file", traceFile.pathString,
+                    ],
+                    packagePath: packageRoot,
+                    configuration: config,
+                    buildSystem: buildSystem,
+                )
+                let data: Data = try fs.readFileContents(traceFile)
+                let events = try #require(try JSONSerialization.jsonObject(with: data) as? [[String: Any]])
+                return events.flatMap { event -> [[String: Any]] in
+                    let args = event["args"] as? [String: Any]
+                    return args?["cacheKeys"] as? [[String: Any]] ?? []
+                }
+            }
+
+            #expect(try await cacheKeysInTrace(diagnosticRemarks: false).isEmpty)
+
+            try await executeSwiftPackage(packageRoot, extraArgs: ["clean"], buildSystem: buildSystem)
+
+            let cacheKeys = try await cacheKeysInTrace(diagnosticRemarks: true)
+            let sources = Set(cacheKeys.compactMap { $0["source"] as? String })
+            #expect(sources.contains("swift"))
+            #expect(sources.contains("clang"))
         }
     }
 
@@ -2875,6 +3026,49 @@ struct BuildSBOMCommandTests {
 
             // Compare normalized content
             #expect(normalized1 == normalized2, "SBOMs should be identical after normalizing timestamps and UUIDs")
+        }
+    }
+
+    @Test(
+        arguments: SupportedBuildSystemOnAllPlatforms, ["cyclonedx", "spdx"]
+    )
+    func sbomReproducibilityWithSourceDateEpoch(
+        buildSystem: BuildSystemProvider.Kind,
+        sbomSpec: String
+    ) async throws {
+        try await fixture(name: "DependencyResolution/Internal/Simple") { fixturePath in
+            let customSBOMDir = fixturePath.appending("reproducibility-epoch-\(sbomSpec)")
+
+            // Generate first SBOM with SOURCE_DATE_EPOCH
+            let (_, _) = try await executeSwiftBuild(
+                fixturePath,
+                extraArgs: ["--sbom-spec", sbomSpec, "--sbom-output-dir", customSBOMDir.pathString],
+                env: ["SOURCE_DATE_EPOCH": "1730337918"],
+                buildSystem: buildSystem
+            )
+
+            let sbomFiles1 = try getSBOMFiles(in: customSBOMDir)
+            #expect(sbomFiles1.count == 1, "Expected exactly 1 SBOM file after first generation")
+            let content1 = try readSBOMContent(at: sbomFiles1[0])
+
+            // Small delay to ensure timestamp would have differed without SOURCE_DATE_EPOCH
+            try await Task.sleep(for: .seconds(1))
+
+            // Generate second SBOM with same SOURCE_DATE_EPOCH
+            let (_, _) = try await executeSwiftBuild(
+                fixturePath,
+                extraArgs: ["--sbom-spec", sbomSpec, "--sbom-output-dir", customSBOMDir.pathString],
+                env: ["SOURCE_DATE_EPOCH": "1730337918"],
+                buildSystem: buildSystem
+            )
+
+            // When SOURCE_DATE_EPOCH is set, the filename timestamp is pinned, so the second run writes the same filename
+            let sbomFiles2 = try getSBOMFiles(in: customSBOMDir)
+            #expect(sbomFiles2.count == 1, "Expected exactly 1 SBOM file because filename timestamp is pinned by SOURCE_DATE_EPOCH")
+            let content2 = try readSBOMContent(at: sbomFiles2[0])
+
+            // Byte-for-byte identical content without normalization
+            #expect(content1 == content2, "SBOMs must be byte-for-byte identical when SOURCE_DATE_EPOCH is set")
         }
     }
 
