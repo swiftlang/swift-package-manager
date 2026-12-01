@@ -63,7 +63,7 @@ public struct TargetSourcesBuilder {
 
     /// Create a new target builder.
     public init(
-        packageIdentity: PURL,
+        packageIdentity: PackageIdentity,
         packageKind: PackageReference.Kind,
         packagePath: Basics.AbsolutePath,
         target: TargetDescription,

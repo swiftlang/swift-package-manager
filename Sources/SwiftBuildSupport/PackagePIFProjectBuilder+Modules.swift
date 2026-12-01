@@ -576,7 +576,7 @@ extension PackagePIFProjectBuilder {
                 product: nil,
                 productName: sourceModule.name,
                 targetName: sourceModule.name,
-                packageIdentity: package.identity.packageIdentity,
+                packageIdentity: package.identity,
                 packageName: sourceModule.packageName,
                 createDylibForDynamicProducts: pifBuilder.createDylibForDynamicProducts,
                 installPath: "/usr/local/lib",

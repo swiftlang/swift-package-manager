@@ -152,8 +152,7 @@ public struct ResolvedModule {
         self.underlying.sources
     }
 
-//    package let packageIdentity: PackageIdentity
-    package let packageIdentity: PURL
+    package let packageIdentity: PackageIdentity
 
     /// The underlying module represented in this resolved module.
     public let underlying: Module
@@ -197,7 +196,7 @@ public struct ResolvedModule {
 
     /// Create a resolved module instance.
     public init(
-        packageIdentity: PURL,
+        packageIdentity: PackageIdentity,
         underlying: Module,
         dependencies: [ResolvedModule.Dependency],
         defaultLocalization: String? = nil,
@@ -256,7 +255,7 @@ extension ResolvedModule.Dependency: Identifiable {
         }
 
         let kind: Kind
-        let packageIdentity: PURL
+        let packageIdentity: PackageIdentity
         let name: String
     }
 
@@ -301,7 +300,7 @@ extension ResolvedModule: Identifiable {
         public var targetName: String { self.moduleName }
 
         public let moduleName: String
-        let packageIdentity: PURL
+        let packageIdentity: PackageIdentity
     }
 
     public var id: ID {

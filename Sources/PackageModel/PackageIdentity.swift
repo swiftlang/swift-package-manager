@@ -14,116 +14,412 @@ import Basics
 import Foundation
 import TSCBasic
 
-/// The canonical identifier for a package, based on its source location.
-public struct PackageIdentity: CustomStringConvertible, Sendable {
-    /// A textual representation of this instance.
-    public let description: String
+// MARK: - PackageIdentity
 
-    /// Creates a package identity from a string.
-    /// - Parameter value: A string used to identify a package.
-    init(_ value: String) {
-        self.description = value
+public typealias PackageIdentity = PURL
+
+// MARK: PURL
+
+public struct PURL: Codable, Equatable, Hashable, CustomStringConvertible, Sendable {
+    // MARK: Spec fields
+
+    public let scheme: String
+    public let type: String
+    public let namespace: String?
+    public let name: String
+    public let version: String?
+    public let qualifiers: [String: String]?
+    public let subpath: String?
+
+    // tbd
+    struct Metadata {
+        var vcs_url: String?
+        var repository_url: String?
+        var registry_url: String?
     }
 
+    // MARK: Initializers
+
+    public init(
+        scheme: String,
+        type: String,
+        namespace: String? = nil,
+        name: String,
+        version: String? = nil,
+        qualifiers: [String: String]? = nil,
+        subpath: String? = nil
+    ) {
+        self.scheme = scheme
+        self.type = type
+        self.namespace = namespace
+        self.name = name
+        self.version = version
+        self.qualifiers = qualifiers?.isEmpty == true ? nil : qualifiers
+        self.subpath = subpath
+    }
+
+    // MARK: Equatable & Hashable
+
+    // Equality and hashing are case-insensitive on `scheme`, `type`, `namespace` and `name`, matching the
+    // legacy `PackageIdentity` (package names/scopes are case-insensitive: `mona` ≍ `MONA`). The original
+    // casing is still stored and shown in `description`/`purlString`. `version`, `qualifiers` and
+    // `subpath` remain case-sensitive.
+    public static func == (lhs: PURL, rhs: PURL) -> Bool {
+        lhs.scheme.lowercased() == rhs.scheme.lowercased()
+            && lhs.type.lowercased() == rhs.type.lowercased()
+            && lhs.namespace?.lowercased() == rhs.namespace?.lowercased()
+            && lhs.name.lowercased() == rhs.name.lowercased()
+            && lhs.version == rhs.version
+            && lhs.qualifiers == rhs.qualifiers
+            && lhs.subpath == rhs.subpath
+    }
+
+    public func hash(into hasher: inout Hasher) {
+        hasher.combine(self.scheme.lowercased())
+        hasher.combine(self.type.lowercased())
+        hasher.combine(self.namespace?.lowercased())
+        hasher.combine(self.name.lowercased())
+        hasher.combine(self.version)
+        hasher.combine(self.qualifiers)
+        hasher.combine(self.subpath)
+    }
+
+    // MARK: Parsing
+
+    public struct ParsingError: Error, Equatable, CustomStringConvertible {
+        public let description: String
+    }
+
+    /// Parses a PURL string of the form `scheme:type/namespace/name@version?qualifiers#subpath`.
+    public init(purlString: String) throws {
+        var remainder = Substring(purlString)
+
+        // subpath: everything after the first '#'
+        var subpath: String?
+        if let idx = remainder.firstIndex(of: "#") {
+            let raw = remainder[remainder.index(after: idx)...]
+            let joined = raw.split(separator: "/")
+                .filter { $0 != "." && $0 != ".." }
+                .compactMap { $0.removingPercentEncoding }
+                .joined(separator: "/")
+            subpath = joined.isEmpty ? nil : joined
+            remainder = remainder[..<idx]
+        }
+
+        // qualifiers: everything after the first '?', as key=value pairs split on '&'
+        var qualifiers: [String: String]?
+        if let idx = remainder.firstIndex(of: "?") {
+            var pairs = [String: String]()
+            for pair in remainder[remainder.index(after: idx)...].split(separator: "&") {
+                let kv = pair.split(separator: "=", maxSplits: 1, omittingEmptySubsequences: false)
+                // Per spec, qualifiers with empty values are dropped.
+                guard kv.count == 2, !kv[1].isEmpty, let value = kv[1].removingPercentEncoding else {
+                    continue
+                }
+                // Per spec, qualifier keys are case-insensitive.
+                pairs[kv[0].lowercased()] = value
+            }
+            qualifiers = pairs.isEmpty ? nil : pairs
+            remainder = remainder[..<idx]
+        }
+
+        // scheme
+        guard let colon = remainder.firstIndex(of: ":") else {
+            throw ParsingError(description: "missing scheme in '\(purlString)'")
+        }
+        let scheme = remainder[..<colon].lowercased()
+        guard scheme == PURL.swiftPackageScheme else {
+            throw ParsingError(description: "invalid scheme '\(scheme)', expected '\(PURL.swiftPackageScheme)'")
+        }
+        remainder = remainder[remainder.index(after: colon)...]
+        // Per spec, redundant leading slashes (e.g. `pkg://type/...`) are allowed.
+        remainder = remainder.drop(while: { $0 == "/" })
+
+        // type
+        guard let slash = remainder.firstIndex(of: "/") else {
+            throw ParsingError(description: "missing type or name in '\(purlString)'")
+        }
+        let type = remainder[..<slash].lowercased()
+        guard !type.isEmpty else {
+            throw ParsingError(description: "empty type in '\(purlString)'")
+        }
+        remainder = remainder[remainder.index(after: slash)...]
+
+        // version: everything after the last '@'
+        var version: String?
+        if let at = remainder.lastIndex(of: "@") {
+            version = remainder[remainder.index(after: at)...].removingPercentEncoding
+            remainder = remainder[..<at]
+        }
+
+        // name is the last path segment, namespace is whatever precedes it
+        var segments = remainder.split(separator: "/", omittingEmptySubsequences: true)
+        guard let rawName = segments.popLast(), let name = rawName.removingPercentEncoding else {
+            throw ParsingError(description: "missing name in '\(purlString)'")
+        }
+        let namespace = segments.isEmpty
+            ? nil
+            : segments.compactMap { $0.removingPercentEncoding }.joined(separator: "/")
+
+        self.init(
+            scheme: scheme,
+            type: type,
+            namespace: namespace,
+            name: name,
+            version: version,
+            qualifiers: qualifiers,
+            subpath: subpath
+        )
+    }
+
+    // MARK: String representations
+
+    /// The legacy package-identity description: `scope.name` for registry packages, otherwise the
+    /// lowercased default package name (e.g. `swift-nio`). This is what `PackageIdentity.description`
+    /// has always produced, so diagnostics, on-disk paths and persisted formats are unchanged.
+    /// Use `purlString` for the full package URL string.
+    public var description: String {
+        self.shortDescription
+    }
+
+    /// The full package URL string, e.g. `pkg:swift/github.com/apple/swift-nio@1.0.0`.
+    public var purlString: String {
+        var result = "\(scheme):\(type)"
+        if let namespace {
+            result += "/\(namespace)"
+        }
+        result += "/\(self.name)"
+        if let version, version != "unknown" {
+            result += "@\(version)"
+        }
+        if let qualifiers, !qualifiers.isEmpty {
+            let qualifierPairs = qualifiers.map { "\($0.key)=\($0.value)" }.sorted()
+            result += "?" + qualifierPairs.joined(separator: "&")
+        }
+        if let subpath {
+            result += "#\(subpath)"
+        }
+        return result
+    }
+
+    /// Retained for source compatibility: a `PURL` *is* the package identity now, so this is `self`.
+    /// Use `shortDescription` (same as `description`) where the old short identity string is needed.
+    public var packageIdentity: PackageIdentity {
+        self
+    }
+
+    /// The short, human-readable form that the legacy `PackageIdentity.description` produced:
+    /// `scope.name` for registry packages, otherwise just the (lowercased) default package name,
+    /// e.g. `swift-nio` for `pkg:swift/github.com/apple/swift-nio`.
+    public var shortDescription: String {
+        if let namespace, self.registry != nil {
+            return "\(namespace).\(self.name)"
+        }
+        return self.name
+    }
+}
+
+// MARK: Creating package identities
+
+extension PURL {
+    // MARK: Constants
+
+    public static let swiftPackageScheme = "pkg"
+    public static let swiftPackageType = "swift" // tbd
+
+    // MARK: Plain names
+
+    /// Creates an identity from a plain name, as the legacy `PackageIdentity.plain(_:)` did.
+    /// A `scope.name` string is split into a namespace and name (a registry identity); anything else
+    /// becomes a bare name. The original casing is preserved (equality and hashing are case-insensitive).
+    public static func from(name: String) -> PURL {
+        let components = name.split(separator: ".", maxSplits: 1, omittingEmptySubsequences: true)
+        if components.count == 2,
+           let scope = components.first.map(String.init),
+           let name = components.last.map(String.init) {
+            return PURL(scheme: swiftPackageScheme, type: swiftPackageType, namespace: scope, name: name)
+        }
+        return PURL(scheme: swiftPackageScheme, type: swiftPackageType, name: name)
+    }
+
+    public static func plain(_ id: String) -> PURL {
+        .from(name: id)
+    }
+
+    // MARK: Locations
+
+    /// Creates a PURL identity from a repository URL, e.g.
+    /// `https://github.com/apple/swift-nio.git` -> `pkg:swift/swift-nio`.
+    ///
+    /// The identity is intentionally namespace-free so it unifies with bare-name lookups
+    /// (`.plain("swift-nio")`, `.product(package:)`, CLI package names) exactly as the legacy
+    /// `PackageIdentity` did. `namespace(fromRepositoryLocation:)` is kept for when the namespace
+    /// becomes part of the identity key (todo bp).
+    public static func fromURL(_ url: SourceControlURL) -> PackageIdentity {
+        let location = url.absoluteString
+        return PackageIdentity(
+            scheme: swiftPackageScheme,
+            type: swiftPackageType,
+            // namespace: namespace(fromRepositoryLocation: location),  // todo bp: re-enable with namespace-aware keys
+            // The default name is lowercased, matching the legacy identity's case-insensitive comparison.
+            name: defaultName(fromLocation: location).lowercased()
+        )
+    }
+
+    /// Creates a metadata-free PURL from a local file system path (no namespace).
+    public static func fromPath(_ path: Basics.AbsolutePath) -> PackageIdentity {
+        PackageIdentity(
+            scheme: swiftPackageScheme,
+            type: swiftPackageType,
+            name: defaultName(fromPath: path).lowercased()
+        )
+    }
+
+    // Legacy `PackageIdentity` initializers, kept so existing call sites continue to work.
+
     /// Creates a package identity from a URL.
-    /// - Parameter url: The package's URL.
     public init(url: SourceControlURL) {
-        self.init(urlString: url.absoluteString)
+        self = .fromURL(url)
     }
 
-    /// Creates a package identity from a URL.
-    /// - Parameter urlString: The package's URL.
+    /// Creates a package identity from a URL string.
     // FIXME: deprecate this
     public init(urlString: String) {
-        self.description = PackageIdentityParser(urlString).description
+        self = .fromURL(SourceControlURL(urlString))
     }
 
     /// Creates a package identity from a file path.
-    /// - Parameter path: An absolute path to the package.
     public init(path: Basics.AbsolutePath) {
-        self.description = PackageIdentityParser(path.pathString).description
+        self = .fromPath(path)
     }
 
-    /// Creates a plain package identity for a root package
-    /// - Parameter value: A string used to identify a package, will be used unmodified
-    public static func plain(_ value: String) -> PackageIdentity {
-        PackageIdentity(value)
+    // MARK: Default package name
+
+    /// Computes the default name of a package given its URL. The case is preserved.
+    public static func defaultName(fromURL url: SourceControlURL) -> String {
+        defaultName(fromLocation: url.absoluteString)
     }
 
-    @available(*, deprecated, message: "use .registry instead")
-    public var scopeAndName: (scope: Scope, name: Name)? {
-        self.registry.flatMap { (scope: $0.scope, name: $0.name) }
+    /// Computes the default name of a package given its path. The case is preserved.
+    public static func defaultName(fromPath path: Basics.AbsolutePath) -> String {
+        defaultName(fromLocation: path.pathString)
     }
 
-    public var registry: RegistryIdentity? {
-        let components = self.description.split(separator: ".", maxSplits: 1, omittingEmptySubsequences: true)
-        guard components.count == 2,
-              let scope = Scope(components.first),
-              let name = Name(components.last)
-        else {
+    /// Computes the default name of a package given its location: the last path component, ignoring a
+    /// trailing separator and a `.git` suffix. The case is preserved; `fromURL`/`fromPath` lowercase it
+    /// for identities, while target dependency name lookups need the original case.
+    public static func defaultName(fromLocation url: String) -> String {
+        #if os(Windows)
+        let isSeparator: (Character) -> Bool = { $0 == "/" || $0 == "\\" }
+        #else
+        let isSeparator: (Character) -> Bool = { $0 == "/" }
+        #endif
+
+        // Get the last path component of the URL.
+        // Drop the last character in case it's a trailing slash.
+        var endIndex = url.endIndex
+        if let lastCharacter = url.last, isSeparator(lastCharacter) {
+            endIndex = url.index(before: endIndex)
+        }
+
+        let separatorIndex = url[..<endIndex].lastIndex(where: isSeparator)
+        let startIndex = separatorIndex.map { url.index(after: $0) } ?? url.startIndex
+        var lastComponent = url[startIndex ..< endIndex]
+
+        // Strip `.git` suffix if present.
+        if lastComponent.hasSuffix(".git") {
+            lastComponent = lastComponent.dropLast(4)
+        }
+
+        return String(lastComponent)
+    }
+
+    // MARK: Namespace derivation
+
+    /// Derives a namespace from a package's repository location. This mirrors the heuristics
+    /// used by the SBOM extractor so that SBOM output stays the same.
+    public static func namespace(fromRepositoryLocation location: String) -> String? {
+        // Local absolute file system paths: no namespace.
+        if location.hasPrefix("/") {
+            return nil
+        }
+        // SSH URLs (git@host:org/repo.git or git@host:org/repo)
+        let sshPattern = #"^[^@]+@([^:]+):([^/]+)(?:/.*)?$"#
+        if let regex = try? NSRegularExpression(pattern: sshPattern, options: []),
+           let match = regex.firstMatch(in: location, options: [], range: NSRange(location.startIndex..., in: location)),
+           match.numberOfRanges == 3,
+           let hostRange = Range(match.range(at: 1), in: location),
+           let orgRange = Range(match.range(at: 2), in: location)
+        {
+            return "\(location[hostRange])/\(location[orgRange])"
+        }
+        // HTTP/HTTPS URLs: host/org
+        if let url = URL(string: location), let host = url.host {
+            let pathComponents = url.pathComponents.filter { $0 != "/" && !$0.isEmpty }
+            if pathComponents.count >= 2 {
+                return "\(host)/\(pathComponents[0])"
+            }
+        }
+        // com.example.package-name format
+        if location.contains("."), !location.contains("://"), !location.contains("@") {
+            let components = location.components(separatedBy: ".")
+            if components.count >= 2 {
+                return components.dropLast().joined(separator: ".")
+            }
+        }
+        return nil
+    }
+
+}
+
+// MARK: Registry identity
+
+extension PURL {
+    public var registry: PackageIdentity.RegistryIdentity? {
+        guard let namespace = self.namespace,
+              let scope = PackageIdentity.Scope(namespace),
+              let name = PackageIdentity.Name(self.name)
+              else {
             return .none
         }
 
-        return RegistryIdentity(
+        return PackageIdentity.RegistryIdentity(
             scope: scope,
             name: name,
-            underlying: PURL.from(identity: self)
+            underlying: self
         )
     }
 
     public var isRegistry: Bool {
         self.registry != nil
     }
+}
 
+// MARK: Comparable
+
+extension PURL: Comparable {
+    public static func < (lhs: Self, rhs: Self) -> Bool {
+        // Order by the full PURL, case-insensitively so ordering stays consistent with the case-insensitive `==`
+        // (the short description drops the namespace).
+        lhs.purlString.lowercased() < rhs.purlString.lowercased()
+    }
+}
+
+// MARK: RegistryIdentity
+
+extension PackageIdentity {
     public struct RegistryIdentity: Hashable, CustomStringConvertible, Sendable {
         public let scope: PackageIdentity.Scope
         public let name: PackageIdentity.Name
-        public let underlying: PURL
+        public let underlying: PackageIdentity
 
         public var description: String {
-            self.underlying.packageIdentity.description
+            self.underlying.shortDescription
         }
     }
 }
 
-extension PackageIdentity: Equatable, Comparable {
-    private func compare(to other: PackageIdentity) -> ComparisonResult {
-        self.description.caseInsensitiveCompare(other.description)
-    }
-
-    public static func == (lhs: PackageIdentity, rhs: PackageIdentity) -> Bool {
-        lhs.compare(to: rhs) == .orderedSame
-    }
-
-    public static func < (lhs: PackageIdentity, rhs: PackageIdentity) -> Bool {
-        lhs.compare(to: rhs) == .orderedAscending
-    }
-
-    public static func > (lhs: PackageIdentity, rhs: PackageIdentity) -> Bool {
-        lhs.compare(to: rhs) == .orderedDescending
-    }
-}
-
-extension PackageIdentity: Hashable {
-    public func hash(into hasher: inout Hasher) {
-        hasher.combine(self.description.lowercased())
-    }
-}
-
-extension PackageIdentity: Codable {
-    public init(from decoder: Decoder) throws {
-        let container = try decoder.singleValueContainer()
-        let description = try container.decode(String.self)
-        self.init(description)
-    }
-
-    public func encode(to encoder: Encoder) throws {
-        var container = encoder.singleValueContainer()
-        try container.encode(self.description)
-    }
-}
-
-// MARK: -
+// MARK: Scope & Name
 
 extension PackageIdentity {
     /// Provides a namespace for related packages within a package registry.
@@ -294,54 +590,7 @@ extension PackageIdentity {
     }
 }
 
-// MARK: -
-
-struct PackageIdentityParser {
-    /// A textual representation of this instance.
-    public let description: String
-
-    /// Instantiates an instance of the conforming type from a string representation.
-    public init(_ string: String) {
-        self.description = Self.computeDefaultName(fromLocation: string).lowercased()
-    }
-
-    /// Compute the default name of a package given its URL.
-    public static func computeDefaultName(fromURL url: SourceControlURL) -> String {
-        Self.computeDefaultName(fromLocation: url.absoluteString)
-    }
-
-    /// Compute the default name of a package given its path.
-    public static func computeDefaultName(fromPath path: Basics.AbsolutePath) -> String {
-        Self.computeDefaultName(fromLocation: path.pathString)
-    }
-
-    /// Compute the default name of a package given its location.
-    public static func computeDefaultName(fromLocation url: String) -> String {
-        #if os(Windows)
-        let isSeparator: (Character) -> Bool = { $0 == "/" || $0 == "\\" }
-        #else
-        let isSeparator: (Character) -> Bool = { $0 == "/" }
-        #endif
-
-        // Get the last path component of the URL.
-        // Drop the last character in case it's a trailing slash.
-        var endIndex = url.endIndex
-        if let lastCharacter = url.last, isSeparator(lastCharacter) {
-            endIndex = url.index(before: endIndex)
-        }
-
-        let separatorIndex = url[..<endIndex].lastIndex(where: isSeparator)
-        let startIndex = separatorIndex.map { url.index(after: $0) } ?? url.startIndex
-        var lastComponent = url[startIndex ..< endIndex]
-
-        // Strip `.git` suffix if present.
-        if lastComponent.hasSuffix(".git") {
-            lastComponent = lastComponent.dropLast(4)
-        }
-
-        return String(lastComponent)
-    }
-}
+// MARK: - Canonical package location
 
 /// A canonicalized package location.
 ///
@@ -424,6 +673,8 @@ public struct CanonicalPackageLocation: Equatable, CustomStringConvertible, Hash
     }
 }
 
+// MARK: Canonical package URL
+
 /// Similar to `CanonicalPackageLocation` but differentiates based on the scheme.
 public struct CanonicalPackageURL: Equatable, CustomStringConvertible {
     public let description: String
@@ -493,6 +744,8 @@ fileprivate let isSeparator: (Character) -> Bool = { $0 == "/" || $0 == "\\" }
 #else
 fileprivate let isSeparator: (Character) -> Bool = { $0 == "/" }
 #endif
+
+// MARK: Canonicalization helpers
 
 extension Character {
     fileprivate var isDigit: Bool {
@@ -605,227 +858,5 @@ extension String {
 
         self.replaceSubrange(range, with: replacement)
         return true
-    }
-}
-
-// MARK: - PURL Identity
-
-public struct PURL: Codable, Equatable, Hashable, CustomStringConvertible, Sendable {
-    public let scheme: String
-    public let type: String
-    public let namespace: String?
-    public let name: String
-    public let version: String?
-    public let qualifiers: [String: String]?
-    public let subpath: String?
-
-    public init(
-        scheme: String,
-        type: String,
-        namespace: String? = nil,
-        name: String,
-        version: String? = nil,
-        qualifiers: [String: String]? = nil,
-        subpath: String? = nil
-    ) {
-        self.scheme = scheme
-        self.type = type
-        self.namespace = namespace
-        self.name = name
-        self.version = version
-        self.qualifiers = qualifiers?.isEmpty == true ? nil : qualifiers
-        self.subpath = subpath
-    }
-
-//    public init(
-//        purlString: String
-//    ) {
-//        // Assert that the string begins with pkg:
-//        assert(purlString.hasPrefix("pkg:"))
-//        var components = purlString.components(separatedBy: "pkg:")
-//        extractType()
-//        extractNamespace()
-//        extractName()
-//        extractVersion()
-//        extractQualifiers()
-//        extractSubpath()
-//    }
-
-    public struct ParsingError: Error, Equatable, CustomStringConvertible {
-        public let description: String
-    }
-
-    /// Parses a PURL string of the form `scheme:type/namespace/name@version?qualifiers#subpath`.
-    public init(purlString: String) throws {
-        var remainder = Substring(purlString)
-
-        // subpath: everything after the first '#'
-        var subpath: String?
-        if let idx = remainder.firstIndex(of: "#") {
-            let raw = remainder[remainder.index(after: idx)...]
-            let joined = raw.split(separator: "/")
-                .filter { $0 != "." && $0 != ".." }
-                .compactMap { $0.removingPercentEncoding }
-                .joined(separator: "/")
-            subpath = joined.isEmpty ? nil : joined
-            remainder = remainder[..<idx]
-        }
-
-        // qualifiers: everything after the first '?', as key=value pairs split on '&'
-        var qualifiers: [String: String]?
-        if let idx = remainder.firstIndex(of: "?") {
-            var pairs = [String: String]()
-            for pair in remainder[remainder.index(after: idx)...].split(separator: "&") {
-                let kv = pair.split(separator: "=", maxSplits: 1, omittingEmptySubsequences: false)
-                // Per spec, qualifiers with empty values are dropped.
-                guard kv.count == 2, !kv[1].isEmpty, let value = kv[1].removingPercentEncoding else {
-                    continue
-                }
-                // Per spec, qualifier keys are case-insensitive.
-                pairs[kv[0].lowercased()] = value
-            }
-            qualifiers = pairs.isEmpty ? nil : pairs
-            remainder = remainder[..<idx]
-        }
-
-        // scheme
-        guard let colon = remainder.firstIndex(of: ":") else {
-            throw ParsingError(description: "missing scheme in '\(purlString)'")
-        }
-        let scheme = remainder[..<colon].lowercased()
-        guard scheme == PURL.swiftPackageScheme else {
-            throw ParsingError(description: "invalid scheme '\(scheme)', expected '\(PURL.swiftPackageScheme)'")
-        }
-        remainder = remainder[remainder.index(after: colon)...]
-        // Per spec, redundant leading slashes (e.g. `pkg://type/...`) are allowed.
-        remainder = remainder.drop(while: { $0 == "/" })
-
-        // type
-        guard let slash = remainder.firstIndex(of: "/") else {
-            throw ParsingError(description: "missing type or name in '\(purlString)'")
-        }
-        let type = remainder[..<slash].lowercased()
-        guard !type.isEmpty else {
-            throw ParsingError(description: "empty type in '\(purlString)'")
-        }
-        remainder = remainder[remainder.index(after: slash)...]
-
-        // version: everything after the last '@'
-        var version: String?
-        if let at = remainder.lastIndex(of: "@") {
-            version = remainder[remainder.index(after: at)...].removingPercentEncoding
-            remainder = remainder[..<at]
-        }
-
-        // name is the last path segment, namespace is whatever precedes it
-        var segments = remainder.split(separator: "/", omittingEmptySubsequences: true)
-        guard let rawName = segments.popLast(), let name = rawName.removingPercentEncoding else {
-            throw ParsingError(description: "missing name in '\(purlString)'")
-        }
-        let namespace = segments.isEmpty
-            ? nil
-            : segments.compactMap { $0.removingPercentEncoding }.joined(separator: "/")
-
-        self.init(
-            scheme: scheme,
-            type: type,
-            namespace: namespace,
-            name: name,
-            version: version,
-            qualifiers: qualifiers,
-            subpath: subpath
-        )
-    }
-
-    public var description: String {
-        var result = "\(scheme):\(type)"
-        if let namespace {
-            result += "/\(namespace)"
-        }
-        result += "/\(self.name)"
-        if let version, version != "unknown" {
-            result += "@\(version)"
-        }
-        if let qualifiers, !qualifiers.isEmpty {
-            let qualifierPairs = qualifiers.map { "\($0.key)=\($0.value)" }.sorted()
-            result += "?" + qualifierPairs.joined(separator: "&")
-        }
-        if let subpath {
-            result += "#\(subpath)"
-        }
-        return result
-    }
-
-    public var packageIdentity: PackageIdentity {
-        var result: String = ""
-        if let namespace {
-            result = namespace + "."
-        }
-        result += name
-        return PackageIdentity(result)
-    }
-}
-
-
-extension PURL {
-    public static func from(identity: PackageIdentity) -> PURL {
-        // This will usually be derived from a swift package kind. Thus, the scheme and type are already known.
-        let components = identity.description.split(separator: ".", maxSplits: 1, omittingEmptySubsequences: true)
-        if components.count == 2,
-           let scope = components.first?.lowercased(),
-           let name = components.last?.lowercased() {
-            return PURL(scheme: "pkg", type: "swift", namespace: String(scope), name: String(name))
-
-        }
-        return PURL(scheme: "pkg", type: "swift", name: identity.description.lowercased())
-    }
-
-    public static func from(name: String) -> PURL {
-        .from(identity: PackageIdentity(name))
-    }
-
-//    public static func from(ref: PackageReference) -> PURL {
-//        let location = ref.locationString
-//        let name = ref.
-//    }
-//
-    public var registry: PackageIdentity.RegistryIdentity? {
-        guard let namespace = self.namespace,
-              let scope = PackageIdentity.Scope(namespace),
-              let name = PackageIdentity.Name(self.name)
-              else {
-            return .none
-        }
-
-        return PackageIdentity.RegistryIdentity(
-            scope: scope,
-            name: name,
-            underlying: self
-        )
-    }
-
-    public var isRegistry: Bool {
-        // todo bp
-        self.registry != nil
-    }
-}
-
-extension PURL {
-    public static func swiftPackage(from identity: PackageIdentity) -> PURL {
-        .init(scheme: PURL.swiftPackageScheme, type: PURL.swiftPackageType, name: identity.description)
-    }
-
-    public static let swiftPackageScheme = "pkg"
-    public static let swiftPackageType = "swift" // tbd
-
-    public static func plain(_ id: String) -> PURL {
-//        .init(scheme: PURL.swiftPackageScheme, type: PURL.swiftPackageType, name: id.lowercased())
-        .from(name: id)
-    }
-}
-
-extension PURL: Comparable {
-    public static func < (lhs: Self, rhs: Self) -> Bool {
-        lhs.description < rhs.description
     }
 }

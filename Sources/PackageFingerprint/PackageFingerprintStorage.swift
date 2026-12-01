@@ -19,13 +19,13 @@ import struct TSCUtility.Version
 
 public protocol PackageFingerprintStorage {
     func get(
-        package: PURL,
+        package: PackageIdentity,
         version: Version,
         observabilityScope: ObservabilityScope
     ) throws -> [Fingerprint.Kind: [Fingerprint.ContentType: Fingerprint]]
 
     func put(
-        package: PURL,
+        package: PackageIdentity,
         version: Version,
         fingerprint: Fingerprint,
         observabilityScope: ObservabilityScope
@@ -47,7 +47,7 @@ public protocol PackageFingerprintStorage {
 
 extension PackageFingerprintStorage {
     public func get(
-        package: PURL,
+        package: PackageIdentity,
         version: Version,
         kind: Fingerprint.Kind,
         contentType: Fingerprint.ContentType,

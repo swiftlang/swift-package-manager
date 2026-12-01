@@ -11,9 +11,9 @@
 //===----------------------------------------------------------------------===//
 
 import Foundation
+import struct PackageModel.PURL
 @testable import SBOMModel
 import Testing
-import struct PackageModel.PURL
 
 @Suite(
     .tags(

@@ -106,7 +106,7 @@ internal struct CycloneDXConverter {
             name: comp.name,
             version: comp.version.revision,
             scope: self.convertToScope(from: comp.scope ?? .runtime),
-            purl: comp.purl.description,
+            purl: comp.purl.purlString,
             pedigree: self.convertToPedigree(from: comp.originator),
             externalReferences: self.convertToExternalReferences(from: comp.originator),
             properties: [CycloneDXProperty(name: "swift-entity", value: comp.entity.rawValue)]
@@ -124,7 +124,7 @@ internal struct CycloneDXConverter {
             name: tool.name,
             version: tool.version,
             scope: .excluded,
-            purl: tool.purl.description,
+            purl: tool.purl.purlString,
             pedigree: nil,
             licenses: licenses
         )

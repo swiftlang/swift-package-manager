@@ -73,7 +73,7 @@ public final class Package {
     public let testTargetSearchPath: AbsolutePath
 
     public init(
-        identity: PURL,
+        identity: PackageIdentity,
         manifest: Manifest,
         path: AbsolutePath,
         targets: [Module],

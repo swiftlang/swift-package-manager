@@ -35,7 +35,6 @@ import struct PackageModel.EnabledTraits
 import enum PackageModel.TraitError
 import class PackageModel.Manifest
 import struct PackageModel.PackageIdentity
-import struct PackageModel.PURL
 import struct PackageModel.PackageReference
 import enum PackageModel.ProductFilter
 import struct PackageModel.ToolsVersion
@@ -111,11 +110,11 @@ extension Workspace {
 
         /// Returns all manifests contained in DependencyManifests.
         public var allDependencyManifests: OrderedCollections.OrderedDictionary<
-            PURL,
+            PackageIdentity,
             (manifest: Manifest, fs: FileSystem)
         > {
             self.dependencies.reduce(into: OrderedCollections.OrderedDictionary<
-                PURL,
+                PackageIdentity,
                 (manifest: Manifest, fs: FileSystem)
             >()) { partial, item in
                 partial[item.dependency.packageRef.identity] = (item.manifest, item.fileSystem)
@@ -194,7 +193,7 @@ extension Workspace {
         {
             // Temporary countermeasures against rdar://83316222; be robust against having colliding identities in both
             // `root.packages` and `dependencies`.
-            var manifestsMap: [PURL: Manifest] = [:]
+            var manifestsMap: [PackageIdentity: Manifest] = [:]
             root.packages.map { ($0.key, $0.value.manifest) }.forEach {
                 if manifestsMap[$0.0] == nil {
                     manifestsMap[$0.0] = $0.1
@@ -222,10 +221,10 @@ extension Workspace {
             } + root.dependencies.compactMap { dependency in
                 let package = dependency.packageRef
                 inputIdentities.append(package)
-                return try manifestsMap[PURL.from(identity: dependency.identity)].map { manifest in
+                return try manifestsMap[dependency.identity].map { manifest in
 
                     return try GraphLoadingNode(
-                        identity: PURL.from(identity: dependency.identity),
+                        identity: dependency.identity,
                         manifest: manifest,
                         productFilter: dependency.productFilter,
                         enabledTraits: workspace.enabledTraitsMap[manifest]
@@ -234,8 +233,8 @@ extension Workspace {
             }
 
             // Begin with all packages having everything as an unused dependency.
-            var unusedDepsPerPackage: [PURL: [PackageReference]] = manifestsMap
-                .reduce(into: [PURL: [PackageReference]]()) { depsMap, manifestMap in
+            var unusedDepsPerPackage: [PackageIdentity: [PackageReference]] = manifestsMap
+                .reduce(into: [PackageIdentity: [PackageReference]]()) { depsMap, manifestMap in
                     depsMap[manifestMap.key] = manifestsMap.compactMap { identity, manifest in
                         guard !root.manifests.contains(where: { identity == $0.key }) else { return nil }
                         let kind = manifest.packageKind
@@ -261,13 +260,13 @@ extension Workspace {
                         if !isDepUsed && workspace.configuration.pruneDependencies {
                             if !node.enabledTraits.isEmpty {
                                 observabilityScope.emit(debug: """
-                            '\(package.identity.packageIdentity)' from '\(package.locationString)' was omitted \
+                            '\(package.identity)' from '\(package.locationString)' was omitted \
                             from required dependencies because it is being guarded by the following traits:' \
                             \(node.enabledTraits.joined(separator: ", "))
                             """)
                             } else {
                                 observabilityScope.emit(debug: """
-                            '\(package.identity.packageIdentity)' from '\(package.locationString)' was omitted \
+                            '\(package.identity)' from '\(package.locationString)' was omitted \
                             from required dependencies because it is unused
                             """)
                             }
@@ -275,7 +274,7 @@ extension Workspace {
                             unusedDepsPerPackage[node.identity, default: []] = unusedDepsPerPackage[
                                 node.identity,
                                 default: []
-                            ].filter { $0.identity.packageIdentity != dependency.identity }
+                            ].filter { $0.identity != dependency.identity }
                             let (inserted, index) = requiredIdentities.append(package)
                             if !inserted {
                                 let existing = requiredIdentities.elements[index]
@@ -288,7 +287,7 @@ extension Workspace {
                                             $0.locationString == existing.locationString
                                         }) {
                                             observabilityScope.emit(debug: """
-                                            similar variants of package '\(package.identity.packageIdentity)' \
+                                            similar variants of package '\(package.identity)' \
                                             found at '\(package.locationString)' and '\(existing.locationString)'. \
                                             using preferred root variant '\(existing.locationString)'
                                             """)
@@ -297,7 +296,7 @@ extension Workspace {
                                                 $0.locationString > $1.locationString
                                             }).first! // safe
                                             observabilityScope.emit(debug: """
-                                            similar variants of package '\(package.identity.packageIdentity)' \
+                                            similar variants of package '\(package.identity)' \
                                             found at '\(package.locationString)' and '\(existing.locationString)'. \
                                             using preferred variant '\(preferred.locationString)'
                                             """)
@@ -309,7 +308,7 @@ extension Workspace {
                                     }
                                 } else {
                                     observabilityScope.emit(debug: """
-                                    '\(package.identity.packageIdentity)' from '\(package.locationString)' was omitted \
+                                    '\(package.identity)' from '\(package.locationString)' was omitted \
                                     from required dependencies because it has the same identity as the \
                                     one from '\(existing.locationString)'
                                     """)
@@ -317,12 +316,12 @@ extension Workspace {
                             }
                         }
 
-                        return try manifestsMap[PURL.from(identity: dependency.identity)].map { manifest in
+                        return try manifestsMap[dependency.identity].map { manifest in
 
                             let enabledTraitsSet = workspace.enabledTraitsMap[dependency.identity]
 
                             return try GraphLoadingNode(
-                                identity: PURL.from(identity: dependency.identity),
+                                identity: dependency.identity,
                                 manifest: manifest,
                                 productFilter: dependency.productFilter,
                                 enabledTraits: enabledTraitsSet
@@ -618,9 +617,9 @@ extension Workspace {
         // Continue to load the rest of the manifest for this graph
         // Creates a map of loaded manifests. We do this to avoid reloading the shared nodes.
         var loadedManifests = firstLevelManifests
-        let successorNodes: (KeyedPair<GraphLoadingNode, PURL>) async throws -> [KeyedPair<
+        let successorNodes: (KeyedPair<GraphLoadingNode, PackageIdentity>) async throws -> [KeyedPair<
             GraphLoadingNode,
-            PURL
+            PackageIdentity
         >] = { node in
             // optimization: preload manifest we know about in parallel
             // avoid loading dependencies that are trait-guarded here since this is redundant.
@@ -637,7 +636,7 @@ extension Workspace {
             )
             dependenciesManifests.forEach { loadedManifests[$0.key] = $0.value }
             return try dependenciesRequired.compactMap { dependency in
-                return try loadedManifests[PURL.from(identity: dependency.identity)].flatMap { manifest in
+                return try loadedManifests[dependency.identity].flatMap { manifest in
                     // we also compare the location as this function may attempt to load
                     // dependencies that have the same identity but from a different location
                     // which is an error case we diagnose an report about in the GraphLoading part which
@@ -645,19 +644,19 @@ extension Workspace {
                     return manifest.canonicalPackageLocation == dependency.packageRef.canonicalLocation ?
                         try KeyedPair(
                             GraphLoadingNode(
-                                identity: PURL.from(identity: dependency.identity),
+                                identity: dependency.identity,
                                 manifest: manifest,
                                 productFilter: dependency.productFilter,
                                 enabledTraits: self.enabledTraitsMap[dependency.identity]
                             ),
-                            key: PURL.from(identity: dependency.identity)
+                            key: dependency.identity
                         ) :
                         nil
                 }
             }
         }
 
-        var allNodes = OrderedDictionary<PURL, GraphLoadingNode>()
+        var allNodes = OrderedDictionary<PackageIdentity, GraphLoadingNode>()
 
         do {
             let manifestGraphRoots = try topLevelManifests.map { identity, manifest in
@@ -739,8 +738,8 @@ extension Workspace {
     private func loadManagedManifests(
         for packages: [PackageReference],
         observabilityScope: ObservabilityScope
-    ) async throws -> [PURL: Manifest] {
-        try await withThrowingTaskGroup(of: (PURL, Manifest?).self) { group in
+    ) async throws -> [PackageIdentity: Manifest] {
+        try await withThrowingTaskGroup(of: (PackageIdentity, Manifest?).self) { group in
             for package in Set(packages) {
                 group.addTask {
                     await (
@@ -750,8 +749,8 @@ extension Workspace {
                 }
             }
             return try await group.compactMap {
-                $0 as? (PURL, Manifest)
-            }.reduce(into: [PURL: Manifest]()) { partialResult, loadedManifest in
+                $0 as? (PackageIdentity, Manifest)
+            }.reduce(into: [PackageIdentity: Manifest]()) { partialResult, loadedManifest in
                 partialResult[loadedManifest.0] = loadedManifest.1
             }
         }
@@ -829,7 +828,7 @@ extension Workspace {
     ///
     /// This is just a helper wrapper to the manifest loader.
     func loadManifest(
-        packageIdentity: PURL,
+        packageIdentity: PackageIdentity,
         packageKind: PackageReference.Kind,
         packagePath: AbsolutePath,
         packageLocation: String,
@@ -841,7 +840,7 @@ extension Workspace {
 
         // Load the manifest, bracketed by the calls to the delegate callbacks.
         delegate?.willLoadManifest(
-            packageIdentity: packageIdentity.packageIdentity,
+            packageIdentity: packageIdentity,
             packagePath: packagePath,
             url: packageLocation,
             version: packageVersion,
@@ -875,7 +874,7 @@ extension Workspace {
             let duration = start.distance(to: .now())
             manifestLoadingDiagnostics.append(.error(error))
             self.delegate?.didLoadManifest(
-                packageIdentity: packageIdentity.packageIdentity,
+                packageIdentity: packageIdentity,
                 packagePath: packagePath,
                 url: packageLocation,
                 version: packageVersion,
@@ -909,7 +908,7 @@ extension Workspace {
         }
 
         self.delegate?.didLoadManifest(
-            packageIdentity: packageIdentity.packageIdentity,
+            packageIdentity: packageIdentity,
             packagePath: packagePath,
             url: packageLocation,
             version: packageVersion,
@@ -956,7 +955,7 @@ extension Workspace {
                         observabilityScope: observabilityScope
                     )
                     observabilityScope
-                        .emit(.checkedOutDependencyMissing(packageName: dependency.packageRef.identity.packageIdentity.description))
+                        .emit(.checkedOutDependencyMissing(packageName: dependency.packageRef.identity.description))
 
                 case .registryDownload(let version, _):
                     // If some downloaded dependency has been removed, retrieve it again.
@@ -966,7 +965,7 @@ extension Workspace {
                         observabilityScope: observabilityScope
                     )
                     observabilityScope
-                        .emit(.registryDependencyMissing(packageName: dependency.packageRef.identity.packageIdentity.description))
+                        .emit(.registryDependencyMissing(packageName: dependency.packageRef.identity.description))
 
                 case .custom(let version, let path):
                     let container = try await self.packageContainerProvider.getContainer(
@@ -977,7 +976,7 @@ extension Workspace {
                     if let customContainer = container as? CustomPackageContainer {
                         let newPath = try customContainer.retrieve(at: version, observabilityScope: observabilityScope)
                         observabilityScope
-                            .emit(.customDependencyMissing(packageName: dependency.packageRef.identity.packageIdentity.description))
+                            .emit(.customDependencyMissing(packageName: dependency.packageRef.identity.description))
 
                         // FIXME: We should be able to handle this case and also allow changed paths for registry and SCM downloads.
                         if newPath != path {
@@ -1001,10 +1000,10 @@ extension Workspace {
                     )
 
                     observabilityScope
-                        .emit(.editedDependencyMissing(packageName: dependency.packageRef.identity.packageIdentity.description))
+                        .emit(.editedDependencyMissing(packageName: dependency.packageRef.identity.description))
 
                 case .fileSystem:
-                    await self.state.remove(identity: dependency.packageRef.identity.packageIdentity)
+                    await self.state.remove(identity: dependency.packageRef.identity)
                     try await self.state.save()
                 }
             }

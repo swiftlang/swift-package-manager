@@ -13,7 +13,6 @@
 import enum PackageFingerprint.FingerprintCheckingMode
 import struct PackageGraph.ModulesGraph
 import struct PackageModel.PackageIdentity
-import struct PackageModel.PURL
 import struct PackageModel.RegistryReleaseMetadata
 import enum PackageSigning.SigningEntityCheckingMode
 
@@ -44,42 +43,41 @@ extension SigningEntityCheckingMode {
 extension Workspace {
     func validateSignatures(
         packageGraph: ModulesGraph,
-        expectedSigningEntities: [PURL: RegistryReleaseMetadata.SigningEntity]
+        expectedSigningEntities: [PackageIdentity: RegistryReleaseMetadata.SigningEntity]
     ) throws {
         try expectedSigningEntities.forEach { identity, expectedSigningEntity in
             if let package = packageGraph.package(for: identity) {
                 guard let actualSigningEntity = package.registryMetadata?.signature?.signedBy else {
-                    throw SigningError.unsigned(package: identity.packageIdentity, expected: expectedSigningEntity)
+                    throw SigningError.unsigned(package: identity, expected: expectedSigningEntity)
                 }
                 if actualSigningEntity != expectedSigningEntity {
                     throw SigningError.mismatchedSigningEntity(
-                        package: identity.packageIdentity,
+                        package: identity,
                         expected: expectedSigningEntity,
                         actual: actualSigningEntity
                     )
                 }
             } else {
-                guard let mirror = self.mirrors.mirror(for: identity.packageIdentity.description) else {
-                    throw SigningError.expectedIdentityNotFound(package: identity.packageIdentity)
+                guard let mirror = self.mirrors.mirror(for: identity.description) else {
+                    throw SigningError.expectedIdentityNotFound(package: identity)
                 }
-//                let mirroredIdentity = PackageIdentity.plain(mirror)
-                let mirroredIdentity = PURL.from(name: mirror)
+                let mirroredIdentity = PackageIdentity.plain(mirror)
                 guard mirroredIdentity.isRegistry else {
                     throw SigningError.expectedSignedMirroredToSourceControl(
-                        package: identity.packageIdentity,
+                        package: identity,
                         expected: expectedSigningEntity
                     )
                 }
                 guard let package = packageGraph.package(for: mirroredIdentity) else {
                     // Unsure if this case is reachable in practice.
-                    throw SigningError.expectedIdentityNotFound(package: identity.packageIdentity)
+                    throw SigningError.expectedIdentityNotFound(package: identity)
                 }
                 guard let actualSigningEntity = package.registryMetadata?.signature?.signedBy else {
-                    throw SigningError.unsigned(package: identity.packageIdentity, expected: expectedSigningEntity)
+                    throw SigningError.unsigned(package: identity, expected: expectedSigningEntity)
                 }
                 if actualSigningEntity != expectedSigningEntity {
                     throw SigningError.mismatchedSigningEntity(
-                        package: identity.packageIdentity,
+                        package: identity,
                         expected: expectedSigningEntity,
                         actual: actualSigningEntity
                     )

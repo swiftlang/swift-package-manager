@@ -15,7 +15,7 @@ import PackageModel
 
 extension ResolvedModule {
     public static func mock(
-        packageIdentity: PURL,
+        packageIdentity: PackageIdentity,
         name: String,
         deps: ResolvedModule...,
         conditions: [PackageCondition] = []

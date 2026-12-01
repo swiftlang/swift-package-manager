@@ -183,7 +183,7 @@ extension Manifest {
 
     public static func createRegistryManifest(
         displayName: String,
-        identity: PURL,
+        identity: PackageIdentity,
         path: AbsolutePath = .root,
         defaultLocalization: String? = nil,
         platforms: [PlatformDescription] = [],
@@ -204,7 +204,7 @@ extension Manifest {
             path: path,
             packageKind: .registry(identity),
             packageIdentity: .plain(displayName.lowercased()),
-            packageLocation: identity.packageIdentity.description,
+            packageLocation: identity.description,
             defaultLocalization: defaultLocalization,
             platforms: platforms,
             version: version,

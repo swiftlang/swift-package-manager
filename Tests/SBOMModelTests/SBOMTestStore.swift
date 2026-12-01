@@ -122,7 +122,7 @@ enum SBOMTestStore {
         url: String,
         revision: String
     ) throws {
-        let identity = PURL.from(name: name)
+        let identity = PackageIdentity.plain(name)
         let packageRef = PackageReference.remoteSourceControl(
             identity: identity,
             url: SourceControlURL(url)
@@ -130,8 +130,7 @@ enum SBOMTestStore {
 
         store.track(
             packageRef: packageRef,
-            state: .revision(revision),
-            purl: packageRef.identity
+            state: .revision(revision)
         )
     }
 
@@ -140,7 +139,7 @@ enum SBOMTestStore {
         to store: ResolvedPackagesStore
     ) throws {
         for (name, url, version) in dependencies {
-            let identity = PURL.from(name: name)
+            let identity = PackageIdentity.plain(name)
             let packageRef = PackageReference.remoteSourceControl(
                 identity: identity,
                 url: SourceControlURL(url)
@@ -149,7 +148,7 @@ enum SBOMTestStore {
             let mockRevision = self.generateMockRevision(for: name)
             let state = try createResolutionState(version: version, revision: mockRevision)
 
-            store.track(packageRef: packageRef, state: state, purl: packageRef.identity)
+            store.track(packageRef: packageRef, state: state)
         }
     }
 
@@ -175,7 +174,7 @@ enum SBOMTestStore {
 extension ResolvedPackagesStore {
     /// Get the repository URL for a given package name from the store
     package func getRepositoryURL(for packageName: String) throws -> String {
-        let identity = PURL.from(name: packageName)
+        let identity = PackageIdentity.plain(packageName)
         
         guard let resolvedPackage = self.resolvedPackages[identity] else {
             throw SBOMTestStoreError.packageNotFound(packageName)

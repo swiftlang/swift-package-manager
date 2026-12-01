@@ -161,7 +161,7 @@ struct PrebuiltsPIFTests {
                 ),
             ],
             prebuilts: [
-                PURL.from(identity: prebuiltLibrary.identity): prebuiltLibrary.products.reduce(into: [:]) {
+                prebuiltLibrary.identity: prebuiltLibrary.products.reduce(into: [:]) {
                     $0[$1] = prebuiltLibrary
                 }
             ],
@@ -361,7 +361,7 @@ struct PrebuiltsPIFTests {
                     ]
                 )
             ],
-            prebuilts: [PURL.from(identity: prebuiltLibrary.identity): prebuiltLibrary.products.reduce(into: [:]) {
+            prebuilts: [prebuiltLibrary.identity: prebuiltLibrary.products.reduce(into: [:]) {
                 $0[$1] = prebuiltLibrary
             }],
             observabilityScope: observability.topScope

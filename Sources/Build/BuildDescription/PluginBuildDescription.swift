@@ -57,7 +57,7 @@ public final class PluginBuildDescription: Codable {
             throw InternalError("underlying target type mismatch \(module)")
         }
 
-        self.package = package.identity.packageIdentity
+        self.package = package.identity
         self.moduleName = module.name
         self.moduleC99Name = module.c99name
         self.productNames = products.map(\.name)

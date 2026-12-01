@@ -27,7 +27,7 @@ extension PackageDependency {
                 packageKind = .remoteSourceControl(url)
             }
         case .registry(let settings):
-            packageKind = .registry(PURL.from(identity: settings.identity))
+            packageKind = .registry(settings.identity)
         }
         return PackageReference(identity: self.identity, kind: packageKind)
     }

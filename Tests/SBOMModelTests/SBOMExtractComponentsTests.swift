@@ -123,7 +123,7 @@ struct SBOMExtractComponentsTests {
         for component in components {
             #expect(!component.id.value.isEmpty, "Component ID should not be empty", sourceLocation: sourceLocation)
             #expect(!component.name.isEmpty, "Component name should not be empty", sourceLocation: sourceLocation)
-            #expect(!component.purl.description.isEmpty, "Component PURL should not be empty", sourceLocation: sourceLocation)
+            #expect(!component.purl.purlString.isEmpty, "Component PURL should not be empty", sourceLocation: sourceLocation)
             #expect(!component.version.revision.isEmpty, "Component version should not be empty", sourceLocation: sourceLocation)
             #expect(
                 component.category == .application || component.category == .library,
@@ -459,7 +459,7 @@ struct SBOMExtractComponentsTests {
         )
         
         // Setup registry package
-        let registryPackageIdentity = PURL.from(name: "example.TestLibrary")
+        let registryPackageIdentity: PackageIdentity = .plain("example.TestLibrary")
         let registryPackageVersion: Version = "1.0.0"
         let registryPackageSource = InMemoryRegistryPackageSource(
             fileSystem: fs,
@@ -472,7 +472,7 @@ struct SBOMExtractComponentsTests {
         
         // Add package to registry
         registry.addPackage(
-            identity: registryPackageIdentity.packageIdentity,
+            identity: registryPackageIdentity,
             versions: [registryPackageVersion],
             sourceControlURLs: [URL("https://github.com/example/TestLibrary")],
             source: registryPackageSource
@@ -484,13 +484,13 @@ struct SBOMExtractComponentsTests {
             type: .library
         )
         let registryProduct = try Product(
-            package: registryPackageIdentity.packageIdentity,
+            package: registryPackageIdentity,
             name: "TestLibrary",
             type: .library(.automatic),
             modules: [registryModule]
         )
         let registryPackage = SBOMTestModulesGraph.createPackage(
-            identity: registryPackageIdentity.packageIdentity,
+            identity: registryPackageIdentity,
             displayName: "TestLibrary",
             path: "/registry/TestLibrary",
             modules: [registryModule],
@@ -499,11 +499,11 @@ struct SBOMExtractComponentsTests {
         
         // Create resolved modules and products for registry package
         let registryResolvedModule = SBOMTestModulesGraph.createResolvedModule(
-            packageIdentity: registryPackageIdentity.packageIdentity,
+            packageIdentity: registryPackageIdentity,
             module: registryModule
         )
         let registryResolvedProduct = SBOMTestModulesGraph.createResolvedProduct(
-            packageIdentity: registryPackageIdentity.packageIdentity,
+            packageIdentity: registryPackageIdentity,
             product: registryProduct,
             modules: IdentifiableSet([registryResolvedModule])
         )
@@ -560,7 +560,7 @@ struct SBOMExtractComponentsTests {
             package: rootPackage,
             modules: IdentifiableSet([rootResolvedModule]),
             products: [rootResolvedProduct],
-            dependencies: [registryPackageIdentity.packageIdentity]
+            dependencies: [registryPackageIdentity]
         )
         
         let registryResolvedPackage = ResolvedPackage(
@@ -591,8 +591,7 @@ struct SBOMExtractComponentsTests {
         let store = try SBOMTestStore.createSimpleResolvedPackagesStore()
         store.track(
             packageRef: registryPackageRef,
-            state: .version(registryPackageVersion, revision: "abc123"),
-            purl: registryPackageRef.identity
+            state: .version(registryPackageVersion, revision: "abc123")
         )
         
         // Extract components

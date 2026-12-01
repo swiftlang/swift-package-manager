@@ -66,7 +66,7 @@ public class RegistryPackageContainer: PackageContainer {
         await self.validToolsVersionsCache.memoize(version) {
             do {
                 let toolsVersion = try await self.toolsVersion(for: version)
-                try toolsVersion.validateToolsVersion(self.currentToolsVersion, packageIdentity: self.package.identity.packageIdentity)
+                try toolsVersion.validateToolsVersion(self.currentToolsVersion, packageIdentity: self.package.identity)
                 return true
             } catch {
                 return false
@@ -82,7 +82,7 @@ public class RegistryPackageContainer: PackageContainer {
             return try ToolsVersionParser.parse(
                 manifestPath: manifestPath,
                 fileSystem: result.fileSystem,
-                packageIdentity: self.package.identity.packageIdentity
+                packageIdentity: self.package.identity
             )
         }
     }
@@ -152,7 +152,7 @@ public class RegistryPackageContainer: PackageContainer {
         let preferredToolsVersion = try ToolsVersionParser.parse(
             manifestPath: preferredToolsVersionManifestPath,
             fileSystem: fileSystem,
-            packageIdentity: self.package.identity.packageIdentity
+            packageIdentity: self.package.identity
         )
         // load the manifest content
         let loadManifest = {

@@ -251,8 +251,8 @@ public struct EnabledTraitsMap {
     }
 
     public subscript(key: String) -> EnabledTraits {
-        get { self[PackageIdentity(key)] }
-        set { self[PackageIdentity(key)] = newValue }
+        get { self[PackageIdentity.plain(key)] }
+        set { self[PackageIdentity.plain(key)] = newValue }
     }
 
     public subscript(key: PackageIdentity) -> EnabledTraits {
@@ -376,7 +376,7 @@ extension EnabledTraitsMap: ExpressibleByDictionaryLiteral {
 
     public init(_ dictionary: [String: Value]) {
         let mappedDictionary = dictionary.reduce(into: [Key: Value]()) { result, element in
-            result[PackageIdentity(element.key)] = element.value
+            result[PackageIdentity.plain(element.key)] = element.value
         }
 
         self.storage = .init(.init(mappedDictionary))
