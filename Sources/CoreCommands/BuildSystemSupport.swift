@@ -41,9 +41,11 @@ private struct NativeBuildSystemFactory: BuildSystemFactory {
     ) async throws -> any BuildSystem {
         _ = try await swiftCommandState.getRootPackageInformation(enableAllTraits)
         let testEntryPointPath = productsBuildParameters?.testProductStyle.explicitlySpecifiedEntryPointPath
+        let buildParametersForCacheCheck = try productsBuildParameters ?? self.swiftCommandState.productsBuildParameters
         let cacheBuildManifest = if cacheBuildManifest {
             try await self.swiftCommandState.canUseCachedBuildManifest(
-                buildDescriptionPath: BuildOperation.buildDescriptionPath(for: try productsBuildParameters ?? self.swiftCommandState.productsBuildParameters)
+                buildParameters: buildParametersForCacheCheck,
+                buildDescriptionPath: BuildOperation.buildDescriptionPath(for: buildParametersForCacheCheck)
             )
         } else {
             false
