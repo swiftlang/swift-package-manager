@@ -298,8 +298,7 @@ public final class PackageBuilder {
     public static let predefinedPluginDirectories = ["Plugins"]
 
     /// The identity for the package being constructed.
-//    private let identity: PackageIdentity
-    private let identity: PURL
+    private let identity: PackageIdentity
 
     /// The manifest for the package being constructed.
     private let manifest: Manifest

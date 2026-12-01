@@ -15,7 +15,6 @@ import struct Foundation.URL
 
 import enum TSCUtility.PackageLocation
 import struct TSCUtility.Version
-//import struct SBOMModel.PURL
 
 /// The basic package representation.
 ///
@@ -47,8 +46,7 @@ import struct TSCUtility.Version
 /// result after `PackageLoading.transmute()`.
 public final class Package {
     /// The identity of the package.
-//    public let identity: PackageIdentity
-    public let identity: PURL
+    public let identity: PackageIdentity
 
     /// The manifest describing the package.
     public let manifest: Manifest
@@ -140,7 +138,7 @@ extension Manifest {
 }
 
 extension ObservabilityMetadata {
-    public static func packageMetadata(identity: PURL, kind: PackageReference.Kind) -> Self {
+    public static func packageMetadata(identity: PackageIdentity, kind: PackageReference.Kind) -> Self {
         var metadata = ObservabilityMetadata()
         metadata.packageIdentity = identity
         metadata.packageKind = kind
@@ -149,7 +147,7 @@ extension ObservabilityMetadata {
 }
 
 extension ObservabilityMetadata {
-    public var packageIdentity: PURL? {
+    public var packageIdentity: PackageIdentity? {
         get {
             self[PackageIdentityKey.self]
         }
@@ -159,7 +157,7 @@ extension ObservabilityMetadata {
     }
 
     enum PackageIdentityKey: Key {
-        typealias Value = PURL
+        typealias Value = PackageIdentity
     }
 }
 
