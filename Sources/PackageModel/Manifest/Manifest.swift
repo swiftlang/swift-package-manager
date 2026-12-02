@@ -54,7 +54,7 @@ public final class Manifest: Sendable {
     }
 
     /// Whether kind of package this manifest is from.
-    public let packageKind: PackageReference.Kind
+    public let packageKind: PackageIdentity.Kind
 
     /// The version this package was loaded from, if known.
     public let version: Version?
@@ -123,7 +123,7 @@ public final class Manifest: Sendable {
         displayName: String,
         packageIdentity: PackageIdentity,
         path: AbsolutePath,
-        packageKind: PackageReference.Kind,
+        packageKind: PackageIdentity.Kind,
         packageLocation: String,
         defaultLocalization: String?,
         defaultSettings: [TargetBuildSettingDescription.Setting]? = nil,

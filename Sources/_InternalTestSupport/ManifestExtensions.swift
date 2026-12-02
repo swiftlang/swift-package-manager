@@ -202,7 +202,7 @@ extension Manifest {
         Self.createManifest(
             displayName: displayName,
             path: path,
-            packageKind: .registry(identity),
+            packageKind: .registry,
             packageIdentity: .plain(displayName.lowercased()),
             packageLocation: identity.description,
             defaultLocalization: defaultLocalization,
@@ -224,7 +224,7 @@ extension Manifest {
     public static func createManifest(
         displayName: String,
         path: AbsolutePath = .root,
-        packageKind: PackageReference.Kind,
+        packageKind: PackageIdentity.Kind,
         packageIdentity: PackageIdentity,
         packageLocation: String? = nil,
         defaultLocalization: String? = nil,

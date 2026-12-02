@@ -266,7 +266,7 @@ final class RegistryPackageContainerTests: XCTestCase {
                     manifestPath: AbsolutePath,
                     manifestToolsVersion: ToolsVersion,
                     packageIdentity: PackageIdentity,
-                    packageKind: PackageReference.Kind,
+                    packageKind: PackageIdentity.Kind,
                     packageLocation: String,
                     packageVersion: (version: Version?, revision: String?)?,
                     identityResolver: IdentityResolver,

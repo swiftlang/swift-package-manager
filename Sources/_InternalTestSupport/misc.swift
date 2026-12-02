@@ -683,6 +683,43 @@ extension PackageIdentity {
     }
 }
 
+// MARK: Legacy `PackageIdentity` initializers (test support only)
+//
+// Production code builds identities with the typed initializers (`init(root:)`, `init(fileSystem:)`,
+// `init(localSourceControl:)`, `init(remoteSourceControl:)`), so that every identity knows its kind. Tests build many
+// identities from just a URL or a path and never read the kind, so these keep the legacy spellings available to them
+// without touching each call site. They are deliberately not part of `PackageModel`.
+extension PackageIdentity {
+    /// A remote source control package, as `PackageIdentity(url:)` was.
+    public init(url: SourceControlURL) {
+        self.init(remoteSourceControl: url)
+    }
+
+    /// A source control package: local if `urlString` is an absolute path, remote otherwise.
+    public init(urlString: String) {
+        if let path = try? AbsolutePath(validating: urlString) {
+            self.init(localSourceControl: path)
+        } else {
+            self.init(remoteSourceControl: SourceControlURL(urlString))
+        }
+    }
+
+    /// A name-only identity (the lowercased last path component) with no kind: a bare path cannot say whether it
+    /// is a root, file system or local source control package.
+    public init(path: AbsolutePath) {
+        self.init(
+            scheme: PackageIdentity.swiftPackageScheme,
+            type: PackageIdentity.swiftPackageType,
+            name: PackageIdentity.defaultName(fromPath: path).lowercased()
+        )
+    }
+
+    /// A name-only identity, as the legacy positional initializer was.
+    public init(_ name: String) {
+        self = .plain(name)
+    }
+}
+
 extension AbsolutePath {
     public init(_ value: StringLiteralType) {
         try! self.init(validating: value)

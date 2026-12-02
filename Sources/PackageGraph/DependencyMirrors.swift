@@ -163,12 +163,13 @@ public final class DependencyMirrors: Equatable {
     }
 
     private static func parseLocation(_ location: String) throws -> PackageIdentity {
+        // Mirrors map source control (or registry) locations, so a path here is a local source control package.
         if PackageIdentity.plain(location).isRegistry {
-            return PackageIdentity.plain(location)
+            return PackageIdentity(registry: .plain(location))
         } else if let path = try? AbsolutePath(validating: location) {
-            return PackageIdentity(path: path)
+            return PackageIdentity(localSourceControl: path)
         } else {
-            return PackageIdentity(url: SourceControlURL(location))
+            return PackageIdentity(remoteSourceControl: SourceControlURL(location))
         }
     }
 }

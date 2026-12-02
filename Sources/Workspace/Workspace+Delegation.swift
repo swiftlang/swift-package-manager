@@ -36,7 +36,7 @@ public protocol WorkspaceDelegate: AnyObject {
         packagePath: AbsolutePath,
         url: String,
         version: Version?,
-        packageKind: PackageReference.Kind
+        packageKind: PackageIdentity.Kind
     )
     /// The workspace has loaded a package manifest, either successfully or not. The manifest is nil if an error occurs,
     /// in which case there will also be at least one error in the list of diagnostics (there may be warnings even if a
@@ -46,7 +46,7 @@ public protocol WorkspaceDelegate: AnyObject {
         packagePath: AbsolutePath,
         url: String,
         version: Version?,
-        packageKind: PackageReference.Kind,
+        packageKind: PackageIdentity.Kind,
         manifest: Manifest?,
         diagnostics: [Diagnostic],
         duration: DispatchTimeInterval

@@ -284,7 +284,7 @@ public struct PackageCollectionsCommand: AsyncParsableCommand {
 
         func run(_ swiftCommandState: SwiftCommandState) async throws {
             try await withState(swiftCommandState) { collections in
-                let identity = PackageIdentity(urlString: self.packageURL)
+                let identity = PackageIdentity(remoteSourceControl: SourceControlURL(self.packageURL))
 
                 do { // assume URL is for a package in an imported collection
                     let result = try await collections.getPackageMetadata(identity: identity, location: self.packageURL, collections: nil)

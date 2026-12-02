@@ -1263,7 +1263,7 @@ final class TargetSourcesBuilderTests: XCTestCase {
         fs: FileSystem,
         file: StaticString = #file,
         line: UInt = #line,
-        checker: (Sources, [Resource], [AbsolutePath], [AbsolutePath], PackageIdentity, PackageReference.Kind, AbsolutePath, [Basics.Diagnostic]) throws -> Void
+        checker: (Sources, [Resource], [AbsolutePath], [AbsolutePath], PackageIdentity, PackageIdentity.Kind, AbsolutePath, [Basics.Diagnostic]) throws -> Void
     ) {
         let observability = ObservabilitySystem.makeForTesting()
         let builder = TargetSourcesBuilder(
@@ -1291,7 +1291,7 @@ final class TargetSourcesBuilderTests: XCTestCase {
 extension TargetSourcesBuilder {
     public init(
         packageIdentity: PackageIdentity,
-        packageKind: PackageReference.Kind,
+        packageKind: PackageIdentity.Kind,
         packagePath: AbsolutePath,
         target: TargetDescription,
         path: AbsolutePath,

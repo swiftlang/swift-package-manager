@@ -138,7 +138,7 @@ extension Manifest {
 }
 
 extension ObservabilityMetadata {
-    public static func packageMetadata(identity: PackageIdentity, kind: PackageReference.Kind) -> Self {
+    public static func packageMetadata(identity: PackageIdentity, kind: PackageIdentity.Kind) -> Self {
         var metadata = ObservabilityMetadata()
         metadata.packageIdentity = identity
         metadata.packageKind = kind
@@ -161,24 +161,8 @@ extension ObservabilityMetadata {
     }
 }
 
-/*
 extension ObservabilityMetadata {
-    public var packageLocation: String? {
-        get {
-            self[PackageLocationKey.self]
-        }
-        set {
-            self[PackageLocationKey.self] = newValue
-        }
-    }
-
-    enum PackageLocationKey: Key {
-        typealias Value = String
-    }
-}*/
-
-extension ObservabilityMetadata {
-    public var packageKind: PackageReference.Kind? {
+    public var packageKind: PackageIdentity.Kind? {
         get {
             self[PackageKindKey.self]
         }
@@ -188,6 +172,6 @@ extension ObservabilityMetadata {
     }
 
     enum PackageKindKey: Key {
-        typealias Value = PackageReference.Kind
+        typealias Value = PackageIdentity.Kind
     }
 }

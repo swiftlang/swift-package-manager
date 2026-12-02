@@ -216,7 +216,7 @@ public final class MockWorkspace {
                 if let containerProvider = customPackageContainerProvider {
                     let observability = ObservabilitySystem.makeForTesting()
                     let packageRef = PackageReference(
-                        identity: PackageIdentity(url: url),
+                        identity: PackageIdentity(remoteSourceControl: url),
                         kind: .remoteSourceControl(url)
                     )
                     let container = try await containerProvider.getContainer(
@@ -252,7 +252,7 @@ public final class MockWorkspace {
             }
 
             let packageLocation: String
-            let packageKind: PackageReference.Kind
+            let packageKind: PackageIdentity.Kind
             let packageVersions: [String?] = isRoot ? [nil] : package.versions
 
             var sourceControlSpecifier: RepositorySpecifier? = nil
@@ -274,7 +274,7 @@ public final class MockWorkspace {
                 sourceControlSpecifier = RepositorySpecifier(url: url)
             case (_, .registry(let identity, let alternativeURLs, _)):
                 packageLocation = identity.description
-                packageKind = .registry(identity)
+                packageKind = .registry
                 registryIdentity = identity
                 registryAlternativeURLs = alternativeURLs
             }
@@ -1148,7 +1148,7 @@ public final class MockWorkspaceDelegate: WorkspaceDelegate {
         packagePath: AbsolutePath,
         url: String,
         version: Version?,
-        packageKind: PackageReference.Kind
+        packageKind: PackageIdentity.Kind
     ) {
         self.append("will load manifest for \(packageKind.displayName) package: \(url) (identity: \(packageIdentity))")
     }
@@ -1158,7 +1158,7 @@ public final class MockWorkspaceDelegate: WorkspaceDelegate {
         packagePath: AbsolutePath,
         url: String,
         version: Version?,
-        packageKind: PackageReference.Kind,
+        packageKind: PackageIdentity.Kind,
         manifest: Manifest?,
         diagnostics: [Basics.Diagnostic],
         duration: DispatchTimeInterval
@@ -1331,7 +1331,7 @@ extension CheckoutState {
     }
 }
 
-extension PackageReference.Kind {
+extension PackageIdentity.Kind {
     fileprivate var displayName: String {
         switch self {
         case .root:

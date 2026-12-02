@@ -291,7 +291,7 @@ package final class CommandWorkspaceDelegate: WorkspaceDelegate {
         self.observabilityScope.emit(debug: "Evaluated manifest for '\(packageIdentity)' (from '\(packageLocation)') in \(duration.descriptionInSeconds)")
     }
 
-    package func didLoadManifest(packageIdentity: PackageIdentity, packagePath: AbsolutePath, url: String, version: Version?, packageKind: PackageReference.Kind, manifest: Manifest?, diagnostics: [Basics.Diagnostic], duration: DispatchTimeInterval) {
+    package func didLoadManifest(packageIdentity: PackageIdentity, packagePath: AbsolutePath, url: String, version: Version?, packageKind: PackageIdentity.Kind, manifest: Manifest?, diagnostics: [Basics.Diagnostic], duration: DispatchTimeInterval) {
         self.observabilityScope.emit(debug: "Loaded manifest for '\(packageIdentity)' (from '\(url)') in \(duration.descriptionInSeconds)")
     }
 
@@ -302,7 +302,7 @@ package final class CommandWorkspaceDelegate: WorkspaceDelegate {
     package func didDownloadAllBinaryArtifacts() {}
     package func willCompileManifest(packageIdentity: PackageIdentity, packageLocation: String) {}
     package func willEvaluateManifest(packageIdentity: PackageIdentity, packageLocation: String) {}
-    package func willLoadManifest(packageIdentity: PackageIdentity, packagePath: AbsolutePath, url: String, version: Version?, packageKind: PackageReference.Kind) {}
+    package func willLoadManifest(packageIdentity: PackageIdentity, packagePath: AbsolutePath, url: String, version: Version?, packageKind: PackageIdentity.Kind) {}
 }
 
 public extension _SwiftCommand {

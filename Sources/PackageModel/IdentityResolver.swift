@@ -16,8 +16,10 @@ import Foundation
 // TODO: refactor this when adding registry support
 public protocol IdentityResolver {
     func resolveIdentity(for packageKind: PackageReference.Kind) throws -> PackageIdentity
-    func resolveIdentity(for url: SourceControlURL) throws -> PackageIdentity
-    func resolveIdentity(for path: AbsolutePath) throws -> PackageIdentity
+    // `resolveIdentity(for: SourceControlURL)` and `resolveIdentity(for: AbsolutePath)` now live as nested functions
+    // inside `resolveIdentity(for: PackageReference.Kind)`, where the kind is known.
+    // func resolveIdentity(for url: SourceControlURL) throws -> PackageIdentity
+    // func resolveIdentity(for path: AbsolutePath) throws -> PackageIdentity
     func mappedLocation(for location: String) -> String
     func mappedIdentity(for identity: PackageIdentity) throws -> PackageIdentity
 }
@@ -35,35 +37,40 @@ public struct DefaultIdentityResolver: IdentityResolver {
     }
 
     public func resolveIdentity(for packageKind: PackageReference.Kind) throws -> PackageIdentity {
+        // The former `resolveIdentity(for: SourceControlURL)`. A source control URL that a mirror maps to a local
+        // path is local source control; otherwise it is remote.
+        func resolve(url: SourceControlURL) -> PackageIdentity {
+            let location = self.mappedLocation(for: url.absoluteString)
+            if let path = try? AbsolutePath(validating: location) {
+                return PackageIdentity(localSourceControl: path)
+            } else {
+                return PackageIdentity(remoteSourceControl: SourceControlURL(location))
+            }
+        }
+
+        // The former `resolveIdentity(for: AbsolutePath)`. The switch below knows the kind of the package, so it
+        // supplies the typed initializer to use if the mapped location is still a path. If a mirror turned the path
+        // into a URL, it is remote source control.
+        func resolve(path: AbsolutePath, as makeIdentity: (AbsolutePath) -> PackageIdentity) -> PackageIdentity {
+            let location = self.mappedLocation(for: path.pathString)
+            if let mappedPath = try? AbsolutePath(validating: location) {
+                return makeIdentity(mappedPath)
+            } else {
+                return PackageIdentity(remoteSourceControl: SourceControlURL(location))
+            }
+        }
+
         switch packageKind {
         case .root(let path):
-            return try self.resolveIdentity(for: path)
+            return resolve(path: path, as: { PackageIdentity(root: $0) })
         case .fileSystem(let path):
-            return try self.resolveIdentity(for: path)
+            return resolve(path: path, as: { PackageIdentity(fileSystem: $0) })
         case .localSourceControl(let path):
-            return try self.resolveIdentity(for: path)
+            return resolve(path: path, as: { PackageIdentity(localSourceControl: $0) })
         case .remoteSourceControl(let url):
-            return try self.resolveIdentity(for: url)
+            return resolve(url: url)
         case .registry(let identity):
-            return identity
-        }
-    }
-
-    public func resolveIdentity(for url: SourceControlURL) throws -> PackageIdentity {
-        let location = self.mappedLocation(for: url.absoluteString)
-        if let path = try? AbsolutePath(validating: location) {
-            return PackageIdentity(path: path)
-        } else {
-            return PackageIdentity(url: SourceControlURL(location))
-        }
-    }
-
-    public func resolveIdentity(for path: AbsolutePath) throws -> PackageIdentity {
-        let location = self.mappedLocation(for: path.pathString)
-        if let path = try? AbsolutePath(validating: location) {
-            return PackageIdentity(path: path)
-        } else {
-            return PackageIdentity(url: SourceControlURL(location))
+            return PackageIdentity(registry: identity)
         }
     }
 

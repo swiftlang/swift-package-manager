@@ -81,7 +81,7 @@ public struct FileSystemPackageContainer: PackageContainer {
             return try await manifestLoader.load(
                 packagePath: packagePath,
                 packageIdentity: self.package.identity,
-                packageKind: self.package.kind,
+                packageKind: PackageIdentity.Kind(self.package.kind),
                 packageLocation: self.package.locationString,
                 packageVersion: nil,
                 currentToolsVersion: self.currentToolsVersion,

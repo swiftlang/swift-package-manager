@@ -24,7 +24,7 @@ package extension PackageDependency {
         productFilter: ProductFilter = .everything,
         traits: Set<Trait> = [.init(name: "default")]
     ) -> Self {
-        let identity = identity ?? PackageIdentity(path: path)
+        let identity = identity ?? PackageIdentity(fileSystem: path)
         return .fileSystem(
             identity: identity,
             nameForTargetDependencyResolutionOnly: deprecatedName,
@@ -43,7 +43,7 @@ package extension PackageDependency {
         traits: Set<Trait> = [.init(name: "default")],
         registryIdentity: PackageIdentity? = nil
     ) -> Self {
-        let identity = identity ?? PackageIdentity(path: path)
+        let identity = identity ?? PackageIdentity(localSourceControl: path)
         return .localSourceControl(
             identity: identity,
             nameForTargetDependencyResolutionOnly: deprecatedName,
@@ -64,7 +64,7 @@ package extension PackageDependency {
         traits: Set<Trait> = [.init(name: "default")],
         registryIdentity: PackageIdentity? = nil
     ) -> Self {
-        let identity = identity ?? PackageIdentity(url: url)
+        let identity = identity ?? PackageIdentity(remoteSourceControl: url)
         return .remoteSourceControl(
             identity: identity,
             nameForTargetDependencyResolutionOnly: deprecatedName,

@@ -475,7 +475,9 @@ public func loadModulesGraph(
             into: OrderedCollections
                 .OrderedDictionary<PackageIdentity, (manifest: Manifest, fs: FileSystem)>()
         ) { partial, item in
-            partial[try identityResolver.resolveIdentity(for: item.packageKind)] = (item, fileSystem)
+            partial[try identityResolver.resolveIdentity(
+                for: PackageReference.Kind(item.packageKind, identity: item.packageIdentity)
+            )] = (item, fileSystem)
         }
 
     let packages = Array(rootManifests.keys)

@@ -80,7 +80,9 @@ final class PackageGraphPerfTests: XCTestCasePerf {
             if isRoot {
                 rootManifest = manifest
             } else {
-                let identity = try identityResolver.resolveIdentity(for: manifest.packageKind)
+                let identity = try identityResolver.resolveIdentity(
+                    for: PackageReference.Kind(manifest.packageKind, identity: manifest.packageIdentity)
+                )
                 externalManifests[identity] = (manifest, fs)
             }
         }

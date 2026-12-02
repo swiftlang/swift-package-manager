@@ -57,7 +57,7 @@ enum ManifestJSONParser {
     static func parse(
         v4 jsonString: String,
         toolsVersion: ToolsVersion,
-        packageKind: PackageReference.Kind,
+        packageKind: PackageIdentity.Kind,
         packagePath: AbsolutePath,
         identityResolver: IdentityResolver,
         dependencyMapper: DependencyMapper,

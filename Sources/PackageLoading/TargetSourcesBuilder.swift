@@ -22,7 +22,7 @@ public struct TargetSourcesBuilder {
     public let packageIdentity: PackageIdentity
 
     /// The package kind.
-    public let packageKind: PackageReference.Kind
+    public let packageKind: PackageIdentity.Kind
 
     /// The package path.
     public let packagePath: Basics.AbsolutePath
@@ -63,7 +63,7 @@ public struct TargetSourcesBuilder {
     /// Create a new target builder.
     public init(
         packageIdentity: PackageIdentity,
-        packageKind: PackageReference.Kind,
+        packageKind: PackageIdentity.Kind,
         packagePath: Basics.AbsolutePath,
         target: TargetDescription,
         path: Basics.AbsolutePath,
@@ -958,7 +958,7 @@ extension ObservabilityMetadata {
     }
 }
 
-extension PackageReference.Kind {
+extension PackageIdentity.Kind {
     fileprivate var emitAuthorWarnings: Bool {
         switch self {
         case .remoteSourceControl, .registry:

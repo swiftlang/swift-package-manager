@@ -31,6 +31,17 @@ public struct PURL: Codable, Equatable, Hashable, CustomStringConvertible, Senda
     public let qualifiers: [String: String]?
     public let subpath: String?
 
+    // MARK: Provenance (SwiftPM-specific, not part of the PURL spec)
+
+    /// The kind of package this identity refers to and where it comes from, if known.
+    /// This is `nil` for name-only identities (e.g. `.plain("foo")`), which is intentional: such identities
+    /// are lookup keys. Like `PackageReference.Kind`, it carries the location for the path/URL based kinds.
+    /// It is deliberately excluded from `==` and `hash(into:)`: provenance never changes which package this is.
+    ///
+    /// The canonical `init(scheme:type:...)` does not take a kind; it is set only by the kind-bearing
+    /// initializers below (`init(root:)`, `init(remoteSourceControl:)`, `init(registry:)`, ...).
+    public private(set) var kind: Kind?
+
     // tbd
     struct Metadata {
         var vcs_url: String?
@@ -39,7 +50,7 @@ public struct PURL: Codable, Equatable, Hashable, CustomStringConvertible, Senda
     }
 
     // MARK: Initializers
-
+    // todo bp; to make scheme and type have default properties
     public init(
         scheme: String,
         type: String,
@@ -63,7 +74,7 @@ public struct PURL: Codable, Equatable, Hashable, CustomStringConvertible, Senda
     // Equality and hashing are case-insensitive on `scheme`, `type`, `namespace` and `name`, matching the
     // legacy `PackageIdentity` (package names/scopes are case-insensitive: `mona` ≍ `MONA`). The original
     // casing is still stored and shown in `description`/`purlString`. `version`, `qualifiers` and
-    // `subpath` remain case-sensitive.
+    // `subpath` remain case-sensitive. `kind` (provenance) is never part of equality or hashing.
     public static func == (lhs: PURL, rhs: PURL) -> Bool {
         lhs.scheme.lowercased() == rhs.scheme.lowercased()
             && lhs.type.lowercased() == rhs.type.lowercased()
@@ -225,7 +236,7 @@ extension PURL {
     // MARK: Constants
 
     public static let swiftPackageScheme = "pkg"
-    public static let swiftPackageType = "swift" // tbd
+    public static let swiftPackageType = "swift" // tbd; SBOM implementation maintains a github.com/ "type"
 
     // MARK: Plain names
 
@@ -248,50 +259,43 @@ extension PURL {
 
     // MARK: Locations
 
-    /// Creates a PURL identity from a repository URL, e.g.
-    /// `https://github.com/apple/swift-nio.git` -> `pkg:swift/swift-nio`.
+    /// The single place identities are derived from a location: the lowercased default name of the location
+    /// (matching the legacy identity's case-insensitive comparison). `kind` records where the package comes
+    /// from, and is `nil` for the legacy, kind-less initializers below.
     ///
     /// The identity is intentionally namespace-free so it unifies with bare-name lookups
     /// (`.plain("swift-nio")`, `.product(package:)`, CLI package names) exactly as the legacy
     /// `PackageIdentity` did. `namespace(fromRepositoryLocation:)` is kept for when the namespace
     /// becomes part of the identity key (todo bp).
-    public static func fromURL(_ url: SourceControlURL) -> PackageIdentity {
-        let location = url.absoluteString
-        return PackageIdentity(
-            scheme: swiftPackageScheme,
-            type: swiftPackageType,
-            // namespace: namespace(fromRepositoryLocation: location),  // todo bp: re-enable with namespace-aware keys
-            // The default name is lowercased, matching the legacy identity's case-insensitive comparison.
-            name: defaultName(fromLocation: location).lowercased()
+    private init(location: String, kind: Kind?) {
+        self.init(
+            scheme: Self.swiftPackageScheme,
+            type: Self.swiftPackageType,
+            // namespace: Self.namespace(fromRepositoryLocation: location),  // todo bp: re-enable with namespace-aware keys
+            name: Self.defaultName(fromLocation: location).lowercased()
         )
+        self.kind = kind
     }
 
-    /// Creates a metadata-free PURL from a local file system path (no namespace).
-    public static func fromPath(_ path: Basics.AbsolutePath) -> PackageIdentity {
-        PackageIdentity(
-            scheme: swiftPackageScheme,
-            type: swiftPackageType,
-            name: defaultName(fromPath: path).lowercased()
-        )
-    }
+    // Legacy `PackageIdentity` initializers, temporarily commented out to surface every remaining call site
+    // as a build error. Prefer the typed initializers (`init(root:)`, `init(fileSystem:)`,
+    // `init(localSourceControl:)`, `init(remoteSourceControl:)`), which know the kind; `init(urlString:)` and
+    // `init(path:)` cannot, so they record none.
 
-    // Legacy `PackageIdentity` initializers, kept so existing call sites continue to work.
-
-    /// Creates a package identity from a URL.
-    public init(url: SourceControlURL) {
-        self = .fromURL(url)
-    }
-
-    /// Creates a package identity from a URL string.
-    // FIXME: deprecate this
-    public init(urlString: String) {
-        self = .fromURL(SourceControlURL(urlString))
-    }
-
-    /// Creates a package identity from a file path.
-    public init(path: Basics.AbsolutePath) {
-        self = .fromPath(path)
-    }
+    // // FIXME: deprecate; use `init(remoteSourceControl:)`.
+    // public init(url: SourceControlURL) {
+    //     self.init(remoteSourceControl: url)
+    // }
+    //
+    // // FIXME: deprecate; use a typed initializer.
+    // public init(urlString: String) {
+    //     self.init(location: urlString, kind: nil)
+    // }
+    //
+    // // FIXME: deprecate; use a typed initializer.
+    // public init(path: Basics.AbsolutePath) {
+    //     self.init(location: path.pathString, kind: nil)
+    // }
 
     // MARK: Default package name
 
@@ -306,8 +310,8 @@ extension PURL {
     }
 
     /// Computes the default name of a package given its location: the last path component, ignoring a
-    /// trailing separator and a `.git` suffix. The case is preserved; `fromURL`/`fromPath` lowercase it
-    /// for identities, while target dependency name lookups need the original case.
+    /// trailing separator and a `.git` suffix. The case is preserved; the location-based initializers lowercase
+    /// it for identities, while target dependency name lookups need the original case.
     public static func defaultName(fromLocation url: String) -> String {
         #if os(Windows)
         let isSeparator: (Character) -> Bool = { $0 == "/" || $0 == "\\" }
@@ -372,7 +376,129 @@ extension PURL {
 
 }
 
-// MARK: Registry identity
+// MARK: Kind
+
+extension PURL {
+    /// The kind of package an identity refers to. This mirrors `PackageReference.Kind` (the kind and its
+    /// location live together), so that `PackageReference` can eventually be replaced by the identity itself.
+    ///
+    /// Unlike `PackageReference.Kind.registry`, `.registry` has no payload: the identity (scope and name)
+    /// is already the registry identity, and the stored `kind` cannot contain a `PURL`.
+    // Codable: see `extension PURL.Kind` below, which keeps `PackageReference.Kind`'s encoding.
+    public enum Kind: Codable, Hashable, Sendable, CustomStringConvertible {
+        /// A root package.
+        case root(Basics.AbsolutePath)
+
+        /// A non-root local package.
+        case fileSystem(Basics.AbsolutePath)
+
+        /// A local source package.
+        case localSourceControl(Basics.AbsolutePath)
+
+        /// A remote source package.
+        case remoteSourceControl(SourceControlURL)
+
+        /// A package from a registry.
+        case registry
+
+        /// The location as a string, or `nil` for registry packages, which have no intrinsic location.
+        public var locationString: String? {
+            switch self {
+            case .root(let path), .fileSystem(let path), .localSourceControl(let path):
+                return path.pathString
+            case .remoteSourceControl(let url):
+                return url.absoluteString
+            case .registry:
+                return nil
+            }
+        }
+
+        public var canonicalLocation: CanonicalPackageLocation? {
+            self.locationString.map(CanonicalPackageLocation.init)
+        }
+
+        public var isRoot: Bool {
+            if case .root = self { return true }
+            return false
+        }
+
+        /// Matches `PackageReference.Kind.isRemote`: local source control packages are cloned and fetched
+        /// like remote ones, so they count as remote; root and file system packages do not.
+        public var isRemote: Bool {
+            switch self {
+            case .registry, .remoteSourceControl, .localSourceControl:
+                return true
+            case .root, .fileSystem:
+                return false
+            }
+        }
+
+        public var description: String {
+            switch self {
+            case .root(let path):
+                return "root \(path)"
+            case .fileSystem(let path):
+                return "fileSystem \(path)"
+            case .localSourceControl(let path):
+                return "localSourceControl \(path)"
+            case .remoteSourceControl(let url):
+                return "remoteSourceControl \(url)"
+            case .registry:
+                return "registry"
+            }
+        }
+    }
+
+    /// The location of the package, if known. Registry and name-only identities have none.
+    public var locationString: String? {
+        self.kind?.locationString
+    }
+
+    public var canonicalLocation: CanonicalPackageLocation? {
+        self.kind?.canonicalLocation
+    }
+
+    // MARK: Complete (kind-bearing) initializers
+    //
+    // These know where the package comes from, so the identity is "complete". They all go through the single
+    // private `init(location:kind:)`, which derives the identity from the location.
+
+    public init(root path: Basics.AbsolutePath) {
+        self.init(location: path.pathString, kind: .root(path))
+    }
+
+    public init(fileSystem path: Basics.AbsolutePath) {
+        self.init(location: path.pathString, kind: .fileSystem(path))
+    }
+
+    public init(localSourceControl path: Basics.AbsolutePath) {
+        self.init(location: path.pathString, kind: .localSourceControl(path))
+    }
+
+    public init(remoteSourceControl url: SourceControlURL) {
+        self.init(location: url.absoluteString, kind: .remoteSourceControl(url))
+    }
+
+    /// Marks an existing (scope.name) identity as coming from a registry.
+    public init(registry identity: PURL) {
+        self = identity
+        self.kind = .registry
+    }
+}
+
+// MARK: RegistryIdentity
+
+extension PackageIdentity {
+    public struct RegistryIdentity: Hashable, CustomStringConvertible, Sendable {
+        public let scope: PackageIdentity.Scope
+        public let name: PackageIdentity.Name
+        public let underlying: PackageIdentity
+
+        public var description: String {
+            self.underlying.shortDescription
+        }
+    }
+}
 
 extension PURL {
     public var registry: PackageIdentity.RegistryIdentity? {
@@ -392,30 +518,6 @@ extension PURL {
 
     public var isRegistry: Bool {
         self.registry != nil
-    }
-}
-
-// MARK: Comparable
-
-extension PURL: Comparable {
-    public static func < (lhs: Self, rhs: Self) -> Bool {
-        // Order by the full PURL, case-insensitively so ordering stays consistent with the case-insensitive `==`
-        // (the short description drops the namespace).
-        lhs.purlString.lowercased() < rhs.purlString.lowercased()
-    }
-}
-
-// MARK: RegistryIdentity
-
-extension PackageIdentity {
-    public struct RegistryIdentity: Hashable, CustomStringConvertible, Sendable {
-        public let scope: PackageIdentity.Scope
-        public let name: PackageIdentity.Name
-        public let underlying: PackageIdentity
-
-        public var description: String {
-            self.underlying.shortDescription
-        }
     }
 }
 
@@ -589,6 +691,90 @@ extension PackageIdentity {
         }
     }
 }
+
+// MARK: Codable
+
+extension PURL.Kind {
+    // Same encoding as `PackageReference.Kind`, so `Manifest`'s encoded `packageKind` (e.g. in `dump-package`) is
+    // unchanged: a keyed container with the case as the key and the payload in a nested unkeyed container.
+    private enum CodingKeys: String, CodingKey {
+        case root, fileSystem, localSourceControl, remoteSourceControl, registry
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        switch self {
+        case .root(let path):
+            var unkeyedContainer = container.nestedUnkeyedContainer(forKey: .root)
+            try unkeyedContainer.encode(path)
+        case .fileSystem(let path):
+            var unkeyedContainer = container.nestedUnkeyedContainer(forKey: .fileSystem)
+            try unkeyedContainer.encode(path)
+        case .localSourceControl(let path):
+            var unkeyedContainer = container.nestedUnkeyedContainer(forKey: .localSourceControl)
+            try unkeyedContainer.encode(path)
+        case .remoteSourceControl(let url):
+            var unkeyedContainer = container.nestedUnkeyedContainer(forKey: .remoteSourceControl)
+            try unkeyedContainer.encode(url)
+        case .registry:
+            // `PackageReference.Kind` wrote `isRoot` here (always `false` for a registry package); keep it.
+            var unkeyedContainer = container.nestedUnkeyedContainer(forKey: .registry)
+            try unkeyedContainer.encode(self.isRoot)
+        }
+    }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        guard let key = container.allKeys.first else {
+            throw DecodingError.dataCorrupted(
+                .init(codingPath: decoder.codingPath, debugDescription: "expected a package kind")
+            )
+        }
+        var payload = try container.nestedUnkeyedContainer(forKey: key)
+        switch key {
+        case .root:
+            self = .root(try payload.decode(Basics.AbsolutePath.self))
+        case .fileSystem:
+            self = .fileSystem(try payload.decode(Basics.AbsolutePath.self))
+        case .localSourceControl:
+            self = .localSourceControl(try payload.decode(Basics.AbsolutePath.self))
+        case .remoteSourceControl:
+            self = .remoteSourceControl(try payload.decode(SourceControlURL.self))
+        case .registry:
+            self = .registry
+        }
+    }
+}
+
+extension PURL {
+    // A package identity is encoded as a single string (its `description`), exactly as the legacy `PackageIdentity`
+    // was, so `Package.resolved`, `workspace-state.json`, package collections, `dump-package` and the other
+    // persisted or user-visible formats are unchanged. The string is the short name (`scope.name` for registry
+    // packages), so it does not carry the kind or the full PURL; use `purlString` for that.
+    // Decoding therefore yields a name-only identity (no kind), which is what the legacy initializer produced.
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.singleValueContainer()
+        self = .from(name: try container.decode(String.self))
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var container = encoder.singleValueContainer()
+        try container.encode(self.description)
+    }
+}
+
+// MARK: Comparable
+
+extension PURL: Comparable {
+    public static func < (lhs: Self, rhs: Self) -> Bool {
+        // Order by the full PURL, case-insensitively so ordering stays consistent with the case-insensitive `==`
+        // (the short description drops the namespace).
+        lhs.purlString.lowercased() < rhs.purlString.lowercased()
+    }
+}
+
+
 
 // MARK: - Canonical package location
 

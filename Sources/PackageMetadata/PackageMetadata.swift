@@ -250,7 +250,7 @@ public struct PackageSearchClient {
                     let branches = try repository.getBranches()
                     let versions = try await repository.getTags().compactMap { Version($0) }
                     let package = Package(
-                        identity: .init(url: url),
+                        identity: .init(remoteSourceControl: url),
                         location: url.absoluteString,
                         branches: branches,
                         versions: versions,

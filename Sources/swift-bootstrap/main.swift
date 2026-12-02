@@ -484,7 +484,7 @@ struct SwiftBootstrapBuildTool: AsyncParsableCommand {
         }
 
         func loadPackageGraph(packagePath: AbsolutePath, manifestLoader: ManifestLoader) async throws -> ModulesGraph {
-            let rootPackageRef = PackageReference(identity: .init(path: packagePath), kind: .root(packagePath))
+            let rootPackageRef = PackageReference(identity: .init(root: packagePath), kind: .root(packagePath))
             let rootPackageManifest =  try await self.loadManifest(manifestLoader: manifestLoader, package: rootPackageRef)
 
             var loadedManifests = [PackageIdentity: Manifest]()
@@ -557,7 +557,7 @@ struct SwiftBootstrapBuildTool: AsyncParsableCommand {
                 manifestPath: manifestPath,
                 manifestToolsVersion: manifestToolsVersion,
                 packageIdentity: package.identity,
-                packageKind: package.kind,
+                packageKind: PackageIdentity.Kind(package.kind),
                 packageLocation: package.locationString,
                 packageVersion: .none,
                 identityResolver: identityResolver,

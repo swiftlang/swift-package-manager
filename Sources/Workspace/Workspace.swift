@@ -1113,7 +1113,7 @@ extension Workspace {
                     // TODO: this does not use the identity resolver which is probably fine since its the root packages
                     do {
                         let manifest = try await self.loadManifest(
-                            packageIdentity: PackageIdentity(path: package),
+                            packageIdentity: PackageIdentity(root: package),
                             packageKind: .root(package),
                             packagePath: package,
                             packageLocation: package.pathString,
@@ -1221,7 +1221,9 @@ extension Workspace {
     ) {
         self.loadRootManifest(at: path, observabilityScope: observabilityScope) { result in
             let result = result.tryMap { manifest -> Package in
-                let identity = try self.identityResolver.resolveIdentity(for: manifest.packageKind)
+                let identity = try self.identityResolver.resolveIdentity(
+                    for: PackageReference.Kind(manifest.packageKind, identity: manifest.packageIdentity)
+                )
 
                 // radar/82263304
                 // compute binary artifacts for the sake of constructing a project model

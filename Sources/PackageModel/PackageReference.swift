@@ -201,7 +201,49 @@ extension PackageReference: Hashable {
 
 extension PackageReference {
     public var diagnosticsMetadata: ObservabilityMetadata {
-        return .packageMetadata(identity: self.identity, kind: self.kind)
+        return .packageMetadata(identity: self.identity, kind: PackageIdentity.Kind(self.kind))
+    }
+}
+
+// MARK: Bridging between `PackageReference.Kind` and `PackageIdentity.Kind`
+//
+// Temporary: both go away together with `PackageReference`.
+
+extension PackageIdentity.Kind {
+    /// The identity's kind for a package reference's kind. The `.registry` payload (the identity) is dropped,
+    /// since the identity itself is the registry identity.
+    public init(_ kind: PackageReference.Kind) {
+        switch kind {
+        case .root(let path):
+            self = .root(path)
+        case .fileSystem(let path):
+            self = .fileSystem(path)
+        case .localSourceControl(let path):
+            self = .localSourceControl(path)
+        case .remoteSourceControl(let url):
+            self = .remoteSourceControl(url)
+        case .registry:
+            self = .registry
+        }
+    }
+}
+
+extension PackageReference.Kind {
+    /// The package reference's kind for an identity's kind. A registry reference carries its identity, so
+    /// it has to be supplied.
+    public init(_ kind: PackageIdentity.Kind, identity: PackageIdentity) {
+        switch kind {
+        case .root(let path):
+            self = .root(path)
+        case .fileSystem(let path):
+            self = .fileSystem(path)
+        case .localSourceControl(let path):
+            self = .localSourceControl(path)
+        case .remoteSourceControl(let url):
+            self = .remoteSourceControl(url)
+        case .registry:
+            self = .registry(identity)
+        }
     }
 }
 

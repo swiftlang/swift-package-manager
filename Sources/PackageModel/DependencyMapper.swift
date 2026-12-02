@@ -54,7 +54,7 @@ public struct DefaultDependencyMapper: DependencyMapper {
         } else if parseScheme(mappedLocationString) != nil {
             // mapped to a URL, we assume a remote SCM location
             let url = SourceControlURL(mappedLocationString)
-            let identity = try self.identityResolver.resolveIdentity(for: url)
+            let identity = try self.identityResolver.resolveIdentity(for: .remoteSourceControl(url))
             return .remoteSourceControl(
                 identity: identity,
                 nameForTargetDependencyResolutionOnly: dependency.nameForTargetDependencyResolutionOnly,
@@ -68,7 +68,7 @@ public struct DefaultDependencyMapper: DependencyMapper {
         } else {
             // mapped to a path, we assume a local SCM location
             let localPath = try AbsolutePath(validating: mappedLocationString)
-            let identity = try self.identityResolver.resolveIdentity(for: localPath)
+            let identity = try self.identityResolver.resolveIdentity(for: .localSourceControl(localPath))
             return .localSourceControl(
                 identity: identity,
                 nameForTargetDependencyResolutionOnly: dependency.nameForTargetDependencyResolutionOnly,
@@ -303,7 +303,7 @@ extension PackageDependency {
         case .fileSystem(let name, _):
             let path = try AbsolutePath(validating: newLocationString)
             self = .fileSystem(
-                identity: .init(path: path),
+                identity: .init(fileSystem: path),
                 nameForTargetDependencyResolutionOnly: name,
                 path: path,
                 productFilter: seed.productFilter,
@@ -313,11 +313,12 @@ extension PackageDependency {
             let identity: PackageIdentity
             let location: SourceControl.Location
             if parseScheme(newLocationString) != nil {
-                identity = .init(urlString: newLocationString)
-                location = .remote(.init(newLocationString))
+                let url = SourceControlURL(newLocationString)
+                identity = .init(remoteSourceControl: url)
+                location = .remote(url)
             } else {
                 let path = try AbsolutePath(validating: newLocationString)
-                identity = .init(path: path)
+                identity = .init(localSourceControl: path)
                 location = .local(path)
             }
             self = .sourceControl(
@@ -331,7 +332,7 @@ extension PackageDependency {
             )
         case .registry(let id, let requirement):
             self = .registry(
-                identity: .plain(id),
+                identity: .init(registry: .plain(id)),
                 requirement: requirement,
                 productFilter: seed.productFilter,
                 traits: seed.traits

@@ -237,7 +237,7 @@ extension Workspace {
                 .reduce(into: [PackageIdentity: [PackageReference]]()) { depsMap, manifestMap in
                     depsMap[manifestMap.key] = manifestsMap.compactMap { identity, manifest in
                         guard !root.manifests.contains(where: { identity == $0.key }) else { return nil }
-                        let kind = manifest.packageKind
+                        let kind = PackageReference.Kind(manifest.packageKind, identity: identity)
                         let ref = PackageReference(identity: identity, kind: kind)
                         return ref
                     }
@@ -347,15 +347,15 @@ extension Workspace {
                 // FIXME: adding this guard to ensure refactoring is correct 9/21
                 // we only care about remoteSourceControl for this validation. it would otherwise trigger for
                 // a dependency is put into edit mode, which we want to deprecate anyways
-                if case .remoteSourceControl = $0.1.packageKind {
+                if case .remoteSourceControl(let url) = $0.1.packageKind {
                     let effectiveURL = workspace.mirrors.effective(for: $0.1.packageLocation)
-                    guard effectiveURL == $0.1.packageKind.locationString else {
+                    guard effectiveURL == url.absoluteString else {
                         throw InternalError(
-                            "effective url for \($0.1.packageLocation) is \(effectiveURL), different from expected \($0.1.packageKind.locationString)"
+                            "effective url for \($0.1.packageLocation) is \(effectiveURL), different from expected \(url.absoluteString)"
                         )
                     }
                 }
-                return PackageReference(identity: $0.key, kind: $0.1.packageKind)
+                return PackageReference(identity: $0.key, kind: PackageReference.Kind($0.1.packageKind, identity: $0.key))
             })
 
             if workspace.configuration.pruneDependencies {
@@ -704,7 +704,7 @@ extension Workspace {
             {
                 observabilityScope
                     .emit(
-                        error: "unable to override package '\(node.manifest.displayName)' because its identity '\(PackageIdentity(urlString: node.manifest.packageLocation))' doesn't match override's identity (directory name) '\(PackageIdentity(urlString: override.packageLocation))'"
+                        error: "unable to override package '\(node.manifest.displayName)' because its identity '\(PackageIdentity.defaultName(fromLocation: node.manifest.packageLocation).lowercased())' doesn't match override's identity (directory name) '\(PackageIdentity.defaultName(fromLocation: override.packageLocation).lowercased())'"
                     )
             }
         }
@@ -715,7 +715,10 @@ extension Workspace {
                 throw InternalError("dependency not found for \(identity) at \(node.manifest.packageLocation)")
             }
 
-            let packageRef = PackageReference(identity: identity, kind: node.manifest.packageKind)
+            let packageRef = PackageReference(
+                identity: identity,
+                kind: PackageReference.Kind(node.manifest.packageKind, identity: identity)
+            )
             let fileSystem = try await self.getFileSystem(
                 package: packageRef,
                 state: dependency.state,
@@ -774,11 +777,11 @@ extension Workspace {
         let packagePath = self.path(to: managedDependency)
 
         // The kind and version, if known.
-        let packageKind: PackageReference.Kind
+        let packageKind: PackageIdentity.Kind
         let packageVersion: Version?
         switch managedDependency.state {
         case .sourceControlCheckout(let checkoutState):
-            packageKind = managedDependency.packageRef.kind
+            packageKind = PackageIdentity.Kind(managedDependency.packageRef.kind)
             switch checkoutState {
             case .version(let checkoutVersion, _):
                 packageVersion = checkoutVersion
@@ -786,10 +789,10 @@ extension Workspace {
                 packageVersion = .none
             }
         case .registryDownload(let downloadedVersion, _):
-            packageKind = managedDependency.packageRef.kind
+            packageKind = PackageIdentity.Kind(managedDependency.packageRef.kind)
             packageVersion = downloadedVersion
         case .custom(let availableVersion, _):
-            packageKind = managedDependency.packageRef.kind
+            packageKind = PackageIdentity.Kind(managedDependency.packageRef.kind)
             packageVersion = availableVersion
         case .edited, .fileSystem:
             packageKind = .fileSystem(packagePath)
@@ -829,7 +832,7 @@ extension Workspace {
     /// This is just a helper wrapper to the manifest loader.
     func loadManifest(
         packageIdentity: PackageIdentity,
-        packageKind: PackageReference.Kind,
+        packageKind: PackageIdentity.Kind,
         packagePath: AbsolutePath,
         packageLocation: String,
         packageVersion: Version? = nil,

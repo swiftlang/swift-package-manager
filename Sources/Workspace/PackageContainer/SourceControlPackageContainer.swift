@@ -479,7 +479,7 @@ internal final class SourceControlPackageContainer: PackageContainer, CustomStri
         return try await self.manifestLoader.load(
             packagePath: .root,
             packageIdentity: self.package.identity,
-            packageKind: self.package.kind,
+            packageKind: PackageIdentity.Kind(self.package.kind),
             packageLocation: self.package.locationString,
             packageVersion: (version: version, revision: revision),
             currentToolsVersion: self.currentToolsVersion,

@@ -54,7 +54,7 @@ public final class MockManifestLoader: ManifestLoaderProtocol {
         manifestPath: AbsolutePath,
         manifestToolsVersion: ToolsVersion,
         packageIdentity: PackageIdentity,
-        packageKind: PackageReference.Kind,
+        packageKind: PackageIdentity.Kind,
         packageLocation: String,
         packageVersion: (version: Version?, revision: String?)?,
         identityResolver: IdentityResolver,
@@ -89,7 +89,7 @@ extension ManifestLoader {
 
     public func load(
         manifestPath: AbsolutePath,
-        packageKind: PackageReference.Kind,
+        packageKind: PackageIdentity.Kind,
         toolsVersion manifestToolsVersion: ToolsVersion,
         identityResolver: IdentityResolver = DefaultIdentityResolver(),
         dependencyMapper: DependencyMapper? = .none,
@@ -100,21 +100,20 @@ extension ManifestLoader {
         let packageLocation: String
         switch packageKind {
         case .root(let path):
-            packageIdentity = try identityResolver.resolveIdentity(for: path)
+            packageIdentity = try identityResolver.resolveIdentity(for: .root(path))
             packageLocation = path.pathString
         case .fileSystem(let path):
-            packageIdentity = try identityResolver.resolveIdentity(for: path)
+            packageIdentity = try identityResolver.resolveIdentity(for: .fileSystem(path))
             packageLocation = path.pathString
         case .localSourceControl(let path):
-            packageIdentity = try identityResolver.resolveIdentity(for: path)
+            packageIdentity = try identityResolver.resolveIdentity(for: .localSourceControl(path))
             packageLocation = path.pathString
         case .remoteSourceControl(let url):
-            packageIdentity = try identityResolver.resolveIdentity(for: url)
+            packageIdentity = try identityResolver.resolveIdentity(for: .remoteSourceControl(url))
             packageLocation = url.absoluteString
-        case .registry(let identity):
-            packageIdentity = identity
-            // FIXME: placeholder
-            packageLocation = identity.description
+        case .registry:
+            // A registry package's identity is not recoverable from its kind alone.
+            throw InternalError("cannot derive a registry package's identity from its kind; use `load(...packageIdentity:packageKind:...)` instead")
         }
         return try await self.load(
             manifestPath: manifestPath,
@@ -135,7 +134,7 @@ extension ManifestLoader {
 extension ManifestLoader {
     public func load(
         packagePath: AbsolutePath,
-        packageKind: PackageReference.Kind,
+        packageKind: PackageIdentity.Kind,
         currentToolsVersion: ToolsVersion,
         identityResolver: IdentityResolver = DefaultIdentityResolver(),
         dependencyMapper: DependencyMapper? = .none,
@@ -146,21 +145,20 @@ extension ManifestLoader {
         let packageLocation: String
         switch packageKind {
         case .root(let path):
-            packageIdentity = try identityResolver.resolveIdentity(for: path)
+            packageIdentity = try identityResolver.resolveIdentity(for: .root(path))
             packageLocation = path.pathString
         case .fileSystem(let path):
-            packageIdentity = try identityResolver.resolveIdentity(for: path)
+            packageIdentity = try identityResolver.resolveIdentity(for: .fileSystem(path))
             packageLocation = path.pathString
         case .localSourceControl(let path):
-            packageIdentity = try identityResolver.resolveIdentity(for: path)
+            packageIdentity = try identityResolver.resolveIdentity(for: .localSourceControl(path))
             packageLocation = path.pathString
         case .remoteSourceControl(let url):
-            packageIdentity = try identityResolver.resolveIdentity(for: url)
+            packageIdentity = try identityResolver.resolveIdentity(for: .remoteSourceControl(url))
             packageLocation = url.absoluteString
-        case .registry(let identity):
-            packageIdentity = identity
-            // FIXME: placeholder
-            packageLocation = identity.description
+        case .registry:
+            // A registry package's identity is not recoverable from its kind alone.
+            throw InternalError("cannot derive a registry package's identity from its kind; use `load(...packageIdentity:packageKind:...)` instead")
         }
         return try await self.load(
             packagePath: packagePath,

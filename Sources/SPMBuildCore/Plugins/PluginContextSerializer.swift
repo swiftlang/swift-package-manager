@@ -283,8 +283,8 @@ internal struct PluginContextSerializer {
                 return .repository(url: path.asURL.absoluteString, displayVersion: package.manifest.version?.description ?? "no version", scmRevision: package.manifest.revision ?? "no revision")
             case .remoteSourceControl(let url):
                 return .repository(url: url.absoluteString, displayVersion: package.manifest.version?.description ?? "no version", scmRevision: package.manifest.revision ?? "no revision")
-            case .registry(let identity):
-                return .registry(identity: identity.description, displayVersion: package.manifest.version?.description ?? "no version")
+            case .registry:
+                return .registry(identity: package.identity.description, displayVersion: package.manifest.version?.description ?? "no version")
             }
         }
 

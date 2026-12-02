@@ -69,7 +69,9 @@ public struct ToolsVersionParser {
           return try self.parse(utf8String: manifestContentsDecodedWithUTF8)
         } catch Error.malformedToolsVersionSpecification(.commentMarker(.isMissing)) {
           throw UnsupportedToolsVersion(
-            packageIdentity: packageIdentity ?? .init(path: manifestPath.parentDirectory),
+            // The caller didn't say which package this is, so only the directory name is known: a name-only identity
+            // (no kind), which is all the error message needs.
+            packageIdentity: packageIdentity ?? .plain(PackageIdentity.defaultName(fromPath: manifestPath.parentDirectory).lowercased()),
             currentToolsVersion: .current,
             packageToolsVersion: .v3
           )

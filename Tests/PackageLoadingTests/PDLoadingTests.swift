@@ -59,7 +59,7 @@ class PackageDescriptionLoadingTests: XCTestCase, ManifestLoaderDelegate {
     func loadAndValidateManifest(
         _ content: String,
         toolsVersion: ToolsVersion? = nil,
-        packageKind: PackageReference.Kind? = nil,
+        packageKind: PackageIdentity.Kind? = nil,
         customManifestLoader: ManifestLoader? = nil,
         observabilityScope: ObservabilityScope,
         file: StaticString = #file,
@@ -79,7 +79,7 @@ class PackageDescriptionLoadingTests: XCTestCase, ManifestLoaderDelegate {
     static func loadAndValidateManifest(
         _ content: String,
         toolsVersion: ToolsVersion,
-        packageKind: PackageReference.Kind,
+        packageKind: PackageIdentity.Kind,
         manifestLoader: ManifestLoader,
         observabilityScope: ObservabilityScope,
         file: StaticString = #file,

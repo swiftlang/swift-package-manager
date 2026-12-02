@@ -13824,7 +13824,7 @@ final class WorkspaceTests: XCTestCase {
                 manifestPath: AbsolutePath,
                 manifestToolsVersion: ToolsVersion,
                 packageIdentity: PackageIdentity,
-                packageKind: PackageReference.Kind,
+                packageKind: PackageIdentity.Kind,
                 packageLocation: String,
                 packageVersion: (version: Version?, revision: String?)?,
                 identityResolver: IdentityResolver,
@@ -16866,7 +16866,7 @@ final class WorkspaceTests: XCTestCase {
             try Manifest.createManifest(
                 displayName: "Foo",
                 path: packagePath.appending(component: Manifest.filename),
-                packageKind: .registry("org.foo"),
+                packageKind: .registry,
                 packageIdentity: .plain("Foo"),
                 packageLocation: "org.foo",
                 toolsVersion: .current,
