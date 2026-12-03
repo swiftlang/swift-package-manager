@@ -2419,6 +2419,7 @@ fileprivate var searchURL = URL("\(registryURL)/search?q=foo&limit=20&offset=0")
 
         // download did not succeed so directory does not exist
         #expect(!fileSystem.exists(path))
+        #expect(!fileSystem.exists(path.appending(extension: "zip")))
     }
 
     @Test func sourceArchiveNonMatchingChecksumInStorage_fingerprintChecking_warn() async throws {

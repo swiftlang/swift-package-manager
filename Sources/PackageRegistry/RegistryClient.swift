@@ -750,6 +750,7 @@ public final class RegistryClient: AsyncCancellable {
 
         // clear out download path if exists
         try fileSystem.removeFileTree(downloadPath)
+        defer { try? fileSystem.removeFileTree(downloadPath) }
         // validate that the destination does not already exist
         guard !fileSystem.exists(destinationPath) else {
             throw RegistryError.pathAlreadyExists(destinationPath)
@@ -847,9 +848,6 @@ public final class RegistryClient: AsyncCancellable {
                 let archiver = self.archiverProvider(fileSystem)
                 do {
                     try await archiver.extract(from: downloadPath, to: destinationPath)
-                    defer {
-                        try? fileSystem.removeFileTree(downloadPath)
-                    }
                     // Reject any extracted entry whose symbolic link target
                     // escapes the destination directory. Without this guard a
                     // registry-hosted source archive containing a symlink such
