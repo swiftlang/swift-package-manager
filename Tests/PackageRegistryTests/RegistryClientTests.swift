@@ -4266,6 +4266,48 @@ fileprivate var searchURL = URL("\(registryURL)/search?q=foo&limit=20&offset=0")
             #expect(count == 1)
         }
     }
+
+    @Test(arguments: [
+        (error: StringError("transport error") as any Error & Sendable, cached: true),
+        (error: _Concurrency.CancellationError(), cached: false),
+    ])
+    func withAvailabilityCheckFailureCaching(error: any Error & Sendable, cached: Bool) async throws {
+        let counter = SendableBox(0)
+        let handler: HTTPClient.Implementation = { request, _ in
+            await counter.increment()
+            switch (request.method, request.url) {
+            case (.get, availabilityURL):
+                if await counter.value == 1 {
+                    throw error
+                }
+                return .okay()
+            default:
+                throw StringError("method and url should match")
+            }
+        }
+
+        let registry = Registry(url: registryURL, supportsAvailability: true)
+        let registryClient = makeRegistryClient(
+            configuration: .init(),
+            httpClient: HTTPClient(implementation: handler)
+        )
+        let check = {
+            try await registryClient.withAvailabilityCheck(
+                registry: registry,
+                observabilityScope: ObservabilitySystem.NOOP
+            )
+        }
+
+        await #expect(throws: (any Error).self) { try await check() }
+
+        if cached {
+            await #expect(throws: (any Error).self) { try await check() }
+        } else {
+            try await check()
+        }
+        let count = await counter.value
+        #expect(count == (cached ? 1 : 2))
+    }
 }
 
 @Suite("Registry Capabilities") struct RegistryCapabilities {
