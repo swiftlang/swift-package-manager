@@ -402,10 +402,12 @@ extension ToolsVersion {
 /// leaking them to the new process.
 func safeExec(path: String, args: [String], observabilityScope: ObservabilityScope) throws -> Never {
     #if !os(Windows)
+    var sig_set_all = sigset_t()
+    sigfillset(&sig_set_all)
     for i in 1..<NSIG {
-        // SIGKILL and SIGSTOP cannot be caught or reset; skipping them avoids
-        // bogus SIG_ERR returns that would mask real failures.
-        if i == SIGKILL || i == SIGSTOP {
+        // SIGKILL and SIGSTOP, and internal runtime signals cannot be caught or reset;
+        // skipping them avoids bogus SIG_ERR returns that would mask real failures.
+        if i == SIGKILL || i == SIGSTOP || sigismember(&sig_set_all, i) == 0 {
             continue
         }
         let prior = signal(i, SIG_DFL)
@@ -414,8 +416,6 @@ func safeExec(path: String, args: [String], observabilityScope: ObservabilitySco
             observabilityScope.emit(warning: "safeExec: signal(\(i), SIG_DFL) failed: \(err)")
         }
     }
-    var sig_set_all = sigset_t()
-    sigfillset(&sig_set_all)
     if sigprocmask(SIG_UNBLOCK, &sig_set_all, nil) != 0 {
         let err = String(cString: strerror(errno))
         observabilityScope.emit(warning: "safeExec: sigprocmask(SIG_UNBLOCK) failed: \(err) -- LLDB may not receive Ctrl-C")
