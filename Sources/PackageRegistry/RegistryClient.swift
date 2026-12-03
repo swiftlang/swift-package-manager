@@ -58,6 +58,7 @@ public final class RegistryClient: AsyncCancellable {
     private let signingEntityCheckingMode: SigningEntityCheckingMode
     private let jsonDecoder: JSONDecoder
     private let delegate: Delegate?
+    private let signatureValidationDelegate: RegistryClientSignatureValidationDelegate
     private let checksumAlgorithm: HashAlgorithm
 
     private let availabilityCache = ThreadSafeKeyValueStore<
@@ -125,6 +126,7 @@ public final class RegistryClient: AsyncCancellable {
         self.signingEntityCheckingMode = signingEntityCheckingMode
         self.jsonDecoder = JSONDecoder.makeWithDefaults()
         self.delegate = delegate
+        self.signatureValidationDelegate = RegistryClientSignatureValidationDelegate(underlying: delegate)
         self.checksumAlgorithm = checksumAlgorithm
     }
 
@@ -490,7 +492,7 @@ public final class RegistryClient: AsyncCancellable {
             signingEntityStorage: self.signingEntityStorage,
             signingEntityCheckingMode: self.signingEntityCheckingMode,
             versionMetadataProvider: { _, _ in versionMetadata },
-            delegate: RegistryClientSignatureValidationDelegate(underlying: self.delegate)
+            delegate: self.signatureValidationDelegate
         )
 
         // checksum TOFU validation helper
@@ -634,7 +636,7 @@ public final class RegistryClient: AsyncCancellable {
             signingEntityStorage: self.signingEntityStorage,
             signingEntityCheckingMode: self.signingEntityCheckingMode,
             versionMetadataProvider: { _, _ in versionMetadata },
-            delegate: RegistryClientSignatureValidationDelegate(underlying: self.delegate)
+            delegate: self.signatureValidationDelegate
         )
 
         // checksum TOFU validation helper
@@ -761,7 +763,7 @@ public final class RegistryClient: AsyncCancellable {
             signingEntityStorage: self.signingEntityStorage,
             signingEntityCheckingMode: self.signingEntityCheckingMode,
             versionMetadataProvider: { _, _ in versionMetadata },
-            delegate: RegistryClientSignatureValidationDelegate(underlying: self.delegate)
+            delegate: self.signatureValidationDelegate
         )
 
         // checksum TOFU validation helper
