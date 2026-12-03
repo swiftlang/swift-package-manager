@@ -188,7 +188,7 @@ struct APIDiff: AsyncSwiftCommand {
         }
 
         for result in results {
-            try self.printComparisonResult(result, observabilityScope: swiftCommandState.observabilityScope)
+            self.printComparisonResult(result, observabilityScope: swiftCommandState.observabilityScope)
         }
 
         guard failedModules.isEmpty && results.allSatisfy(\.hasNoAPIBreakingChanges) else {
@@ -246,7 +246,7 @@ struct APIDiff: AsyncSwiftCommand {
             if result.hasNoAPIBreakingChanges && !modulesToDiff.contains(result.moduleName) {
                 continue
             }
-            try printComparisonResult(result, observabilityScope: swiftCommandState.observabilityScope)
+            printComparisonResult(result, observabilityScope: swiftCommandState.observabilityScope)
             detectedBreakingChange = detectedBreakingChange || !result.hasNoAPIBreakingChanges
         }
 
@@ -381,15 +381,10 @@ struct APIDiff: AsyncSwiftCommand {
     private func printComparisonResult(
         _ comparisonResult: SwiftAPIDigester.ComparisonResult,
         observabilityScope: ObservabilityScope
-    ) throws {
+    ) {
         for diagnostic in comparisonResult.otherDiagnostics {
-            let metadata = try diagnostic.location.map { location -> ObservabilityMetadata in
-                var metadata = ObservabilityMetadata()
-                metadata.fileLocation = .init(
-                    try .init(validating: location.filename),
-                    line: location.line < Int.max ? Int(location.line) : .none
-                )
-                return metadata
+            let metadata = diagnostic.location.flatMap {
+                ObservabilityMetadata.serializedDiagnosticLocation(filename: $0.filename, line: $0.line)
             }
 
             switch diagnostic.level {
