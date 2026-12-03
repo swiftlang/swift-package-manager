@@ -123,7 +123,7 @@ struct SBOMExtractComponentsTests {
         for component in components {
             #expect(!component.id.value.isEmpty, "Component ID should not be empty", sourceLocation: sourceLocation)
             #expect(!component.name.isEmpty, "Component name should not be empty", sourceLocation: sourceLocation)
-            #expect(!component.purl.description.isEmpty, "Component PURL should not be empty", sourceLocation: sourceLocation)
+            #expect(!component.purl.purlString.isEmpty, "Component PURL should not be empty", sourceLocation: sourceLocation)
             #expect(!component.version.revision.isEmpty, "Component version should not be empty", sourceLocation: sourceLocation)
             #expect(
                 component.category == .application || component.category == .library,

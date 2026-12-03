@@ -189,7 +189,7 @@ struct PURLTests {
 
     @Test("PURL string representation", arguments: stringRepresentationTestCases)
     func purlStringRepresentation(testCase: PURLStringTestCase) throws {
-        let actualString = testCase.purl.description
+        let actualString = testCase.purl.purlString
         #expect(
             actualString == testCase.expectedString,
             "Expected '\(testCase.expectedString)' but got '\(actualString)' for case \(testCase.description)"
@@ -210,7 +210,7 @@ struct PURLTests {
         let _: CustomStringConvertible = purl
 
         // Verify description property is accessible
-        let description = purl.description
+        let description = purl.purlString
         #expect(!description.isEmpty)
     }
 
@@ -227,8 +227,8 @@ struct PURLTests {
         )
 
         // Multiple calls to description should return the same value
-        let description1 = purl.description
-        let description2 = purl.description
+        let description1 = purl.purlString
+        let description2 = purl.purlString
         #expect(description1 == description2)
     }
 
@@ -256,7 +256,7 @@ struct PURLTests {
             version: "1.0.0-beta.1"
         )
 
-        let description = purl.description
+        let description = purl.purlString
         #expect(description.contains("my-org"))
         #expect(description.contains("my_package:product-name"))
         #expect(description.contains("1.0.0-beta.1"))
@@ -274,7 +274,7 @@ struct PURLTests {
             subpath: nil
         )
 
-        #expect(purl.description == "pkg:swift/MinimalPackage")
+        #expect(purl.purlString == "pkg:swift/MinimalPackage")
     }
 
     @Test("PURL description format follows PURL specification")
@@ -289,7 +289,7 @@ struct PURLTests {
             subpath: "Sources/PackageModel"
         )
 
-        let description = purl.description
+        let description = purl.purlString
 
         // Verify PURL format: scheme:type/namespace/name@version?qualifiers#subpath
         #expect(description.hasPrefix("pkg:"))
@@ -315,7 +315,7 @@ struct PURLTests {
             ]
         )
 
-        let description = purl.description
+        let description = purl.purlString
 
         // Verify qualifiers appear in alphabetical order
         let qualifierPart = description.split(separator: "?").last?.split(separator: "#").first
@@ -347,11 +347,11 @@ struct PURLTests {
 
         // Equal PURLs should have equal descriptions
         #expect(purl1 == purl2)
-        #expect(purl1.description == purl2.description)
+        #expect(purl1.purlString == purl2.purlString)
 
         // Different PURLs should have different descriptions
         #expect(purl1 != purl3)
-        #expect(purl1.description != purl3.description)
+        #expect(purl1.purlString != purl3.purlString)
     }
 
     @Test("PURL description with empty qualifiers dictionary is same as nil qualifiers")
@@ -371,10 +371,10 @@ struct PURLTests {
         )
 
         // Both should produce the same description (no qualifiers section)
-        #expect(purlWithNil.description == purlWithEmpty.description)
+        #expect(purlWithNil.purlString == purlWithEmpty.purlString)
         #expect(purlWithNil == purlWithEmpty)
-        #expect(!purlWithNil.description.contains("?"))
-        #expect(!purlWithEmpty.description.contains("?"))
+        #expect(!purlWithNil.purlString.contains("?"))
+        #expect(!purlWithEmpty.purlString.contains("?"))
     }
 
     struct PURLNamespaceTestCase {
@@ -538,7 +538,7 @@ struct PURLTests {
         #expect(purl.namespace == nil)
         #expect(purl.name == "swift-package-manager")
         #expect(purl.version == "1.0.0")
-        #expect(purl.description == "pkg:swift/swift-package-manager@1.0.0")
+        #expect(purl.purlString == "pkg:swift/swift-package-manager@1.0.0")
     }
 
     @Test("Create PURL from ResolvedProduct with package location")
@@ -575,7 +575,7 @@ struct PURLTests {
         #expect(purl.namespace == "github.com/swiftlang")
         #expect(purl.name == "swift-package-manager:SwiftPMDataModel")
         #expect(purl.version == "1.0.0")
-        #expect(purl.description == "pkg:swift/github.com/swiftlang/swift-package-manager:SwiftPMDataModel@1.0.0")
+        #expect(purl.purlString == "pkg:swift/github.com/swiftlang/swift-package-manager:SwiftPMDataModel@1.0.0")
     }
 
     @Test("Create PURL from ResolvedProduct with local package")
@@ -611,7 +611,7 @@ struct PURLTests {
         #expect(purl.namespace == nil) // No namespace for local paths
         #expect(purl.version == "1.0.0")
         #expect(purl.qualifiers == ["path": localPath])
-        let actualDescription = purl.description
+        let actualDescription = purl.purlString
         #expect(actualDescription == "pkg:swift/swift-package-manager:SwiftPMDataModel@1.0.0?path=/Users/someuser/myCode/SwiftPM/")
     }
 
@@ -649,7 +649,7 @@ struct PURLTests {
         #expect(purl.namespace == "github.com/swiftlang")
         #expect(purl.name == "swiftly:swiftly")
         #expect(purl.version == "1.0.0")
-        #expect(purl.description == "pkg:swift/github.com/swiftlang/swiftly:swiftly@1.0.0")
+        #expect(purl.purlString == "pkg:swift/github.com/swiftlang/swiftly:swiftly@1.0.0")
     }
 
     @Test("Create PURL from registry package")
@@ -695,7 +695,7 @@ struct PURLTests {
         #expect(purl.name == "mypackage")
         #expect(purl.version == "1.2.3")
         #expect(purl.qualifiers == nil)
-        #expect(purl.description == "pkg:swift/org.example/mypackage@1.2.3")
+        #expect(purl.purlString == "pkg:swift/org.example/mypackage@1.2.3")
     }
 
     @Test("Create PURL from registry product")
@@ -741,7 +741,7 @@ struct PURLTests {
         #expect(purl.name == "networking:HTTPClient")
         #expect(purl.version == "2.0.0")
         #expect(purl.qualifiers == nil)
-        #expect(purl.description == "pkg:swift/com.company/networking:HTTPClient@2.0.0")
+        #expect(purl.purlString == "pkg:swift/com.company/networking:HTTPClient@2.0.0")
     }
 
     @Test("Create PURL from single-scope registry package")
@@ -787,7 +787,7 @@ struct PURLTests {
         #expect(purl.name == "LinkedList")
         #expect(purl.version == "3.1.4")
         #expect(purl.qualifiers == nil)
-        #expect(purl.description == "pkg:swift/mona/LinkedList@3.1.4")
+        #expect(purl.purlString == "pkg:swift/mona/LinkedList@3.1.4")
     }
 
     @Test("Create PURL from registry package with hyphenated name")
@@ -833,7 +833,7 @@ struct PURLTests {
         #expect(purl.name == "swift-package-manager")
         #expect(purl.version == "5.9.0")
         #expect(purl.qualifiers == nil)
-        #expect(purl.description == "pkg:swift/org.swift/swift-package-manager@5.9.0")
+        #expect(purl.purlString == "pkg:swift/org.swift/swift-package-manager@5.9.0")
     }
 
     struct PURLQualifiersTestCase {

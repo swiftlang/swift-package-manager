@@ -235,13 +235,13 @@ public enum PackageDependency: Equatable, Hashable, Sendable {
     public var nameForModuleDependencyResolutionOnly: String {
         switch self {
         case .fileSystem(let settings):
-            return settings.nameForTargetDependencyResolutionOnly ?? PackageIdentityParser.computeDefaultName(fromPath: settings.path)
+            return settings.nameForTargetDependencyResolutionOnly ?? PackageIdentity.defaultName(fromPath: settings.path)
         case .sourceControl(let settings):
             switch settings.location {
             case .local(let path):
-                return settings.nameForTargetDependencyResolutionOnly ?? PackageIdentityParser.computeDefaultName(fromPath: path)
+                return settings.nameForTargetDependencyResolutionOnly ?? PackageIdentity.defaultName(fromPath: path)
             case .remote(let url):
-                return settings.nameForTargetDependencyResolutionOnly ?? PackageIdentityParser.computeDefaultName(fromURL: url)
+                return settings.nameForTargetDependencyResolutionOnly ?? PackageIdentity.defaultName(fromURL: url)
             }
         case .registry:
             return self.identity.description.lowercased()

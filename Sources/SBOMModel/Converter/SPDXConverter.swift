@@ -11,6 +11,7 @@
 //===----------------------------------------------------------------------===//
 
 import Foundation
+import struct PackageModel.PURL
 
 internal struct SPDXConverter {
     private init() {}
@@ -160,7 +161,7 @@ internal struct SPDXConverter {
             id: self.generateSPDXID(component.id.value),
             type: .SoftwarePackage,
             purpose: self.convertToPurpose(from: component.category),
-            purl: component.purl.description,
+            purl: component.purl.purlString,
             name: component.name,
             version: component.version.revision,
             creationInfoID: SPDXConstants.spdxRootCreationInfoID,
