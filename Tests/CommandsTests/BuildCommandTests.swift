@@ -127,6 +127,28 @@ fileprivate func build(
     ),
 )
 struct BuildCommandTestCases {
+    @Test(
+        .requireHostOS(.macOS),
+        arguments: [BuildSystemProvider.Kind.native, .swiftbuild],
+    )
+    func sdkOptionWithNonexistentPathFails(
+        buildSystem: BuildSystemProvider.Kind,
+    ) async throws {
+        let missingSDK = "/nonexistent/path/to/Fake.sdk"
+        try await fixture(name: "ValidLayouts/SingleModule/Library") { fixturePath in
+            await expectThrowsCommandExecutionError(
+                try await executeSwiftBuild(
+                    fixturePath,
+                    configuration: .debug,
+                    extraArgs: ["--sdk", missingSDK],
+                    buildSystem: buildSystem,
+                )
+            ) { error in
+                #expect(error.consoleOutput.contains(missingSDK))
+            }
+        }
+    }
+
 
 
     @Test(
