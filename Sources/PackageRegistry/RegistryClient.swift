@@ -1384,7 +1384,9 @@ public final class RegistryClient: AsyncCancellable {
             )
         })
 
-        self.availabilityCache[registry.url] = (status: result, expires: .now() + Self.availabilityCacheTTL)
+        if case .success = result {
+            self.availabilityCache[registry.url] = (status: result, expires: .now() + Self.availabilityCacheTTL)
+        }
         return try availabilityHandler(result)
     }
 
