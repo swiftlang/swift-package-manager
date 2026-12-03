@@ -110,7 +110,9 @@ extension PackageRegistryCommand {
                 throw ValidationError.unknownRegistry
             }
 
-            let allowHTTP = try self.allowInsecureHTTP && (configuration.authentication(for: registryURL) == nil)
+            let oidcToken = ConfigurableEnvVar.SWIFT_OIDC_TOKEN.value(from: .current)
+            let allowHTTP = try self.allowInsecureHTTP && oidcToken == nil
+                && configuration.authentication(for: registryURL) == nil
             try registryURL.validateRegistryURL(allowHTTP: allowHTTP)
 
             // validate working directory path
@@ -146,16 +148,9 @@ extension PackageRegistryCommand {
                 throw ValidationError.unknownCredentialStore
             }
 
-            let registryClient = RegistryClient(
+            let registryClient = Self.makeRegistryClient(
                 configuration: configuration,
-                fingerprintStorage: .none,
-                fingerprintCheckingMode: .strict,
-                skipSignatureValidation: false,
-                signingEntityStorage: .none,
-                signingEntityCheckingMode: .strict,
-                authorizationProvider: authorizationProvider,
-                delegate: .none,
-                checksumAlgorithm: SHA256()
+                authorizationProvider: authorizationProvider
             )
 
             // step 1: publishing configuration
@@ -212,9 +207,17 @@ extension PackageRegistryCommand {
                 return
             }
 
+            let publishingClient = try await self.publishingClient(
+                oidcToken: oidcToken,
+                registryClient: registryClient,
+                registryURL: registryURL,
+                configuration: configuration,
+                observabilityScope: swiftCommandState.observabilityScope
+            )
+
             swiftCommandState.observabilityScope
                 .emit(info: "publishing \(self.packageIdentity) archive at '\(archivePath)' to \(registryURL)")
-            let result = try await registryClient.publish(
+            let result = try await publishingClient.publish(
                 registryURL: registryURL,
                 packageIdentity: self.packageIdentity,
                 packageVersion: self.packageVersion,
@@ -239,6 +242,67 @@ extension PackageRegistryCommand {
                     "\(packageIdentity) version \(packageVersion) was successfully submitted to \(registryURL) and is being processed. Publishing status is available at '\(statusURL)'."
                 )
             }
+        }
+
+        private func publishingClient(
+            oidcToken: String?,
+            registryClient: RegistryClient,
+            registryURL: URL,
+            configuration: RegistryConfiguration,
+            observabilityScope: ObservabilityScope
+        ) async throws -> RegistryClient {
+            // We need to exchange the OIDC token for a token from the registry before publishing
+            guard let oidcToken else {
+                // Don't change the client if OIDC is not used
+                return registryClient
+            }
+            let publishToken = try await registryClient.requestPublishToken(
+                registryURL: registryURL,
+                packageIdentity: self.packageIdentity,
+                packageVersion: self.packageVersion,
+                oidcToken: oidcToken,
+                observabilityScope: observabilityScope
+            )
+            let authorization = try Self.authorization(
+                publishToken: publishToken,
+                registryURL: registryURL,
+                configuration: configuration
+            )
+            return Self.makeRegistryClient(
+                configuration: authorization.configuration,
+                authorizationProvider: authorization.provider
+            )
+        }
+
+        static func authorization(
+            publishToken: String,
+            registryURL: URL,
+            configuration: RegistryConfiguration
+        ) throws -> (configuration: RegistryConfiguration, provider: AuthorizationProvider) {
+            var tokenConfiguration = configuration
+            try tokenConfiguration.add(authentication: .init(type: .token), for: registryURL)
+            let provider = EnvironmentAuthorizationProvider(
+                environment: [EnvironmentKey(ConfigurableEnvVar.SWIFTPM_REGISTRY_TOKEN.rawValue): publishToken],
+                kind: .registry(origins: [registryURL])
+            )
+            return (configuration: tokenConfiguration, provider: provider)
+        }
+
+        private static func makeRegistryClient(
+            configuration: RegistryConfiguration,
+            authorizationProvider: AuthorizationProvider
+        ) -> RegistryClient {
+            RegistryClient(
+                configuration: configuration,
+                fingerprintStorage: .none,
+                fingerprintCheckingMode: .strict,
+                skipSignatureValidation: false,
+                signingEntityStorage: .none,
+                signingEntityCheckingMode: .strict,
+                authorizationProvider: authorizationProvider,
+                delegate: .none,
+                checksumAlgorithm: SHA256()
+            )
         }
     }
 }

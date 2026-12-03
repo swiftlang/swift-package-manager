@@ -249,6 +249,27 @@ struct HTTPClientTests {
     }
 
     @Test
+    func explicitAuthorizationSkipsAuthorizationProvider() async throws {
+        let explicitAuthorization = "Bearer \(UUID().uuidString)"
+        let providerCalls = ThreadSafeBox(0)
+
+        let httpClient = HTTPClient { request, _ in
+            #expect(request.headers.get("Authorization") == [explicitAuthorization])
+            return .init(statusCode: 200)
+        }
+
+        var request = HTTPClient.Request(method: .get, url: "http://test", headers: ["Authorization": explicitAuthorization])
+        request.options.authorizationProvider = { _ in
+            providerCalls.mutate { $0 += 1 }
+            return "Bearer provider"
+        }
+
+        let response = try await httpClient.execute(request)
+        #expect(response.statusCode == 200)
+        #expect(providerCalls.get() == 0)
+    }
+
+    @Test
     func validResponseCodes() async throws {
         let statusCode = Int.random(in: 201 ..< 400)
 

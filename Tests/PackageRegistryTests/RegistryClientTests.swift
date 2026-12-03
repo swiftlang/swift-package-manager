@@ -35,6 +35,7 @@ fileprivate var manifestURL = URL("\(registryURL)/\(identity.registry!.scope)/\(
 fileprivate var downloadURL = URL("\(registryURL)/\(identity.registry!.scope)/\(identity.registry!.name)/\(version).zip")
 fileprivate var identifiersURL = URL("\(registryURL)/identifiers?url=\(packageURL.absoluteString)")
 fileprivate var publishURL = URL("\(registryURL)/\(identity.registry!.scope)/\(identity.registry!.name)/\(version)")
+fileprivate var publishTokenURL = URL("\(registryURL)/\(identity.registry!.scope)/\(identity.registry!.name)/\(version)/oidc/publish-token")
 fileprivate var availabilityURL = URL("\(registryURL)/availability")
 fileprivate var searchURL = URL("\(registryURL)/search?q=foo&limit=20&offset=0")
 
@@ -4576,6 +4577,110 @@ fileprivate var searchURL = URL("\(registryURL)/search?q=foo&limit=20&offset=0")
 }
 
 // MARK: - Sugar
+
+@Suite("Trusted Publishing") struct TrustedPublishing {
+    @Test func exchangesOIDCTokenForPublishToken() async throws {
+        let oidcToken = "oidc-\(UUID().uuidString)"
+        let publishToken = "publish-\(UUID().uuidString)"
+
+        let handler: HTTPClient.Implementation = { request, _ in
+            switch (request.method, request.url) {
+            case (.post, publishTokenURL):
+                #expect(request.headers.get("Authorization").first == "Bearer \(oidcToken)")
+                #expect(request.headers.get("Accept").first == "application/vnd.swift.registry.v1+json")
+
+                let data = Data(#"{ "publishToken": "\#(publishToken)" }"#.utf8)
+                return .init(
+                    statusCode: 201,
+                    headers: .init([
+                        .init(name: "Content-Length", value: "\(data.count)"),
+                        .init(name: "Content-Type", value: "application/json"),
+                        .init(name: "Content-Version", value: "1"),
+                    ]),
+                    body: data
+                )
+            default:
+                throw StringError("method and url should match")
+            }
+        }
+
+        var configuration = RegistryConfiguration()
+        configuration.defaultRegistry = Registry(url: registryURL, supportsAvailability: false)
+        let registryClient = makeRegistryClient(
+            configuration: configuration,
+            httpClient: HTTPClient(implementation: handler)
+        )
+
+        let received = try await registryClient.requestPublishToken(
+            registryURL: registryURL,
+            packageIdentity: identity,
+            packageVersion: version,
+            oidcToken: oidcToken,
+            observabilityScope: ObservabilitySystem.NOOP
+        )
+
+        #expect(received == publishToken)
+    }
+
+    @Test func rejectedExchangeFailsWithServerDetails() async throws {
+        let serverErrorHandler = ServerErrorHandler(
+            method: .post,
+            url: publishTokenURL,
+            errorCode: 401,
+            errorDescription: UUID().uuidString
+        )
+
+        var configuration = RegistryConfiguration()
+        configuration.defaultRegistry = Registry(url: registryURL, supportsAvailability: false)
+        let registryClient = makeRegistryClient(
+            configuration: configuration,
+            httpClient: HTTPClient(implementation: serverErrorHandler.handle)
+        )
+
+        await #expect {
+            try await registryClient.requestPublishToken(
+                registryURL: registryURL,
+                packageIdentity: identity,
+                packageVersion: version,
+                oidcToken: "oidc",
+                observabilityScope: ObservabilitySystem.NOOP
+            )
+        } throws: { error in
+            guard case RegistryError.failedRequestingPublishToken(
+                RegistryError.serverError(code: 401, details: serverErrorHandler.errorDescription)
+            ) = error else {
+                return false
+            }
+            return true
+        }
+    }
+
+    @Test func exchangeIsNotRetried() async throws {
+        let counter = SendableBox(0)
+        let handler: HTTPClient.Implementation = { _, _ in
+            await counter.increment()
+            throw URLError(.timedOut)
+        }
+
+        var configuration = RegistryConfiguration()
+        configuration.defaultRegistry = Registry(url: registryURL, supportsAvailability: false)
+        let registryClient = makeRegistryClient(
+            configuration: configuration,
+            httpClient: HTTPClient(implementation: handler)
+        )
+
+        await #expect(throws: (any Error).self) {
+            try await registryClient.requestPublishToken(
+                registryURL: registryURL,
+                packageIdentity: identity,
+                packageVersion: version,
+                oidcToken: "oidc",
+                observabilityScope: ObservabilitySystem.NOOP
+            )
+        }
+        #expect(await counter.value == 1)
+    }
+}
 
 extension RegistryClient {
     fileprivate func getPackageMetadata(package: PackageIdentity) async throws -> RegistryClient.PackageMetadata {
