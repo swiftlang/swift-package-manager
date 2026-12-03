@@ -4267,14 +4267,18 @@ fileprivate var searchURL = URL("\(registryURL)/search?q=foo&limit=20&offset=0")
         }
     }
 
-    @Test func withAvailabilityCheckTransportErrorNotCached() async throws {
+    @Test(arguments: [
+        (error: StringError("transport error") as any Error & Sendable, cached: true),
+        (error: _Concurrency.CancellationError(), cached: false),
+    ])
+    func withAvailabilityCheckFailureCaching(error: any Error & Sendable, cached: Bool) async throws {
         let counter = SendableBox(0)
         let handler: HTTPClient.Implementation = { request, _ in
             await counter.increment()
             switch (request.method, request.url) {
             case (.get, availabilityURL):
                 if await counter.value == 1 {
-                    throw StringError("transport error")
+                    throw error
                 }
                 return .okay()
             default:
@@ -4282,27 +4286,27 @@ fileprivate var searchURL = URL("\(registryURL)/search?q=foo&limit=20&offset=0")
             }
         }
 
-        let httpClient = HTTPClient(implementation: handler)
         let registry = Registry(url: registryURL, supportsAvailability: true)
-
         let registryClient = makeRegistryClient(
             configuration: .init(),
-            httpClient: httpClient
+            httpClient: HTTPClient(implementation: handler)
         )
-
-        await #expect(throws: (any Error).self) {
+        let check = {
             try await registryClient.withAvailabilityCheck(
                 registry: registry,
                 observabilityScope: ObservabilitySystem.NOOP
             )
         }
 
-        try await registryClient.withAvailabilityCheck(
-            registry: registry,
-            observabilityScope: ObservabilitySystem.NOOP
-        )
+        await #expect(throws: (any Error).self) { try await check() }
+
+        if cached {
+            await #expect(throws: (any Error).self) { try await check() }
+        } else {
+            try await check()
+        }
         let count = await counter.value
-        #expect(count == 2)
+        #expect(count == (cached ? 1 : 2))
     }
 }
 
