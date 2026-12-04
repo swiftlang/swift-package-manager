@@ -488,7 +488,11 @@ struct ModuleAliasTracker {
     /// package. The "only when two or more buckets" rule is then one line here:
     /// `(self.bucketsByBase[id.withoutMajor()]?.count ?? 0) > 1`.
     private func isMultiMajorPackage(_ id: PackageIdentity) -> Bool {
-        id != id.withoutMajor()
+//        id != id.withoutMajor()
+        // Only packages with two or more resolved majors need per-major aliases; a scoped package that resolved to a
+        // single major is left under its original module names (renaming it breaks C modules with hand-written
+        // module maps, e.g. swift-atomics' `_AtomicsShims`).
+        id != id.withoutMajor() && (self.bucketsByBase[id.withoutMajor()]?.count ?? 0) > 1
     }
 
     /// Synthesizes the rename that keeps same-named modules of different majors from colliding: every module that a

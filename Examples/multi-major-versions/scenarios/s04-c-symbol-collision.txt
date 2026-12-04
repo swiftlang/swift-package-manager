@@ -1,0 +1,8 @@
+# Same as s03, but a 3.0.1 NIO is published whose C target does NOT prefix its symbols. Expected: link failure with a
+# duplicate symbol, because module aliasing cannot rename symbols inside C objects. Re-run with
+# `publish: mini-nio 3.0.1 --c-prefix` to confirm prefixing is the fix.
+publish: mini-nio 3.0.1 --c-unprefixed
+dep: mini-vapor 4.0.0..<5.0.0
+dep: mini-grpc 2.0.0..<3.0.0
+build: fail
+contains: duplicate symbol

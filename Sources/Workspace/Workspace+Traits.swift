@@ -18,6 +18,7 @@ import enum PackageModel.PackageDependency
 import struct PackageModel.EnabledTrait
 import struct PackageModel.EnabledTraits
 import enum PackageModel.TraitError
+import enum PackageModel.MultiMajorVersions
 import class Basics.ObservabilityScope
 import Basics
 
@@ -60,6 +61,9 @@ extension Workspace {
 
         self.enabledTraitsMap[manifest] = enabledTraits
 
+        // TODO bp: remove debug prints
+        MultiMajorVersions.log("[MultiMajor][TRAITS] loaded manifest '\(manifest.packageIdentity)' version=\(manifest.version.map { "\($0)" } ?? "nil"): requested=\(explicitlyEnabledTraits) defaultSetters=\(self.enabledTraitsMap[defaultSettersFor: manifest.packageIdentity].map { "\($0)" } ?? "nil") -> enabled=\(enabledTraits)")
+
         // Check enabled traits for the dependencies
         for dep in manifest.dependencies {
             updateEnabledTraits(forDependency: dep, manifest)
@@ -84,7 +88,12 @@ extension Workspace {
                 explicitlyEnabledTraits,
                 setBy: .package(.init(parent))
             )
-            self.enabledTraitsMap[dependency.identity] = enabledTraits
+            // Keyed by the scoped identity (`pkg@major`) so it matches the identity the dependency's manifest is loaded
+            // under (`manifest.packageIdentity`). Without the multiple-major-versions prototype this equals `identity`.
+//            self.enabledTraitsMap[dependency.identity] = enabledTraits
+            self.enabledTraitsMap[dependency.majorVersionIdentity] = enabledTraits
+            // TODO bp: remove debug prints
+            MultiMajorVersions.log("[MultiMajor][TRAITS] parent '\(parent.packageIdentity)' requests \(Array(explicitlyEnabledTraits)) of '\(dependency.identity)' (scoped identity would be '\(dependency.majorVersionIdentity)')")
         } else {
             // Parent didn't specify traits - it wants the dependency to use its defaults.
             // Explicitly register "default" with this parent as the setter.
@@ -94,7 +103,8 @@ extension Workspace {
                 ["default"],
                 setBy: .package(.init(parent))
             )
-            self.enabledTraitsMap[dependency.identity] = defaultTraits
+//            self.enabledTraitsMap[dependency.identity] = defaultTraits
+            self.enabledTraitsMap[dependency.majorVersionIdentity] = defaultTraits
         }
     }
 

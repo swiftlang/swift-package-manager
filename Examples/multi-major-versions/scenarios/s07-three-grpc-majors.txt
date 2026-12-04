@@ -1,0 +1,11 @@
+# Three grpc majors reachable at once (1.x via CASLegacy, 3.x via the root's own 1..<4 range) over NIO 2 and NIO 4,
+# plus Vapor on NIO 2 (shared with grpc 1.x).
+publish: mini-nio 4.0.0
+publish: mini-grpc 3.0.0 --dep mini-nio=4.0.0..<5.0.0
+dep: mini-grpc 1.0.0..<4.0.0
+dep: mini-cas-legacy 1.0.0..<2.0.0
+dep: mini-vapor 4.0.0..<5.0.0
+build: ok
+contains: GRPC v3.0.0 (NIOCore v4.
+contains: CASLegacy v1.0.0 (GRPC v1.
+contains: Vapor v4.0.0 (NIOCore v2.

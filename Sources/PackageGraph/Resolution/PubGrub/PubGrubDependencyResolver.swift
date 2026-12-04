@@ -346,7 +346,7 @@ public struct PubGrubDependencyResolver {
             // dependency was already rewritten to its `pkg@M` identity, so treat any scoped binding as a major-version
             // package. The workspace uses this to check packages out per major and to tolerate the scoped identities.
 //            let resolvedMajorVersions = bindings.filter({ state.multipleMajorVersionPackages[$0.package.identityWithoutMajor()] != nil }).reduce(into: [PackageReference: Set<Version>]()) { multiMajors, binding in
-            let resolvedMajorVersions = bindings.filter({
+            let scopedVersions = bindings.filter({
                 PackageContainerConstraint.scopesToHighestMajor
                     ? $0.package.identity != $0.package.identity.withoutMajor()
                     : state.multipleMajorVersionPackages[$0.package.identityWithoutMajor()] != nil
@@ -356,7 +356,31 @@ public struct PubGrubDependencyResolver {
                 }
             }
 
-            let result = ResolutionResult(bindings: bindings, multipleMajorVersionPackages: resolvedMajorVersions)
+            // Every versioned dependency is scoped to `pkg@M` for the solver's benefit, but only a package that actually
+            // resolved to two or more distinct majors is a multiple-major-version package. Narrow the result to those...
+            let resolvedMajorVersions: [PackageReference: Set<Version>] = PackageContainerConstraint.scopesToHighestMajor
+                ? scopedVersions.filter { Set($0.value.map(\.major)).count > 1 }
+                : scopedVersions
+
+            // ...and give every other scoped binding its plain identity back, so pins, checkouts and workspace state treat
+            // it as an ordinary package. Scoped identities then outlive the solver only for flagged packages.
+            let normalizedBindings: [DependencyResolverBinding] = !PackageContainerConstraint.scopesToHighestMajor
+                ? bindings
+                : bindings.map { binding in
+                    let isScoped = binding.package.identity != binding.package.identity.withoutMajor()
+                    guard isScoped, resolvedMajorVersions[binding.package.identityWithoutMajor()] == nil else {
+                        return binding
+                    }
+                    return DependencyResolverBinding(
+                        package: binding.package.identityWithoutMajor(),
+                        boundVersion: binding.boundVersion,
+                        products: binding.products,
+                        traits: binding.traits
+                    )
+                }
+
+//            let result = ResolutionResult(bindings: bindings, multipleMajorVersionPackages: resolvedMajorVersions)
+            let result = ResolutionResult(bindings: normalizedBindings, multipleMajorVersionPackages: resolvedMajorVersions)
 
 //            return .success(bindings)
             return .success(result)

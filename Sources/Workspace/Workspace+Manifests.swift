@@ -267,8 +267,18 @@ extension Workspace {
             _ = try transitiveClosure(inputNodes) { node in
                 return try node.manifest.dependenciesRequired(for: node.productFilter, node.enabledTraits)
                     .compactMap { dependency in
-                        let package = if let majorVersion = dependency.maxSupportedMajorVersion {
-                            dependency.packageRef.scoped(toMajor: majorVersion)
+//                        let package = if let majorVersion = dependency.maxSupportedMajorVersion {
+//                            dependency.packageRef.scoped(toMajor: majorVersion)
+//                        } else {
+//                            dependency.packageRef
+//                        }
+                        // Use the scoped identity only when a manifest was actually loaded under it (same rule as the
+                        // input nodes above); otherwise the dependency is keyed by its plain identity.
+                        let scopedPackage = dependency.maxSupportedMajorVersion.map {
+                            dependency.packageRef.scoped(toMajor: $0)
+                        }
+                        let package = if let scopedPackage, manifestsMap[scopedPackage.identity] != nil {
+                            scopedPackage
                         } else {
                             dependency.packageRef
                         }
@@ -338,12 +348,15 @@ extension Workspace {
                             }
                         }
 
-                        return try manifestsMap[dependency.identity].map { manifest in
+//                        return try manifestsMap[dependency.identity].map { manifest in
+                        return try manifestsMap[package.identity].map { manifest in
 
-                            let enabledTraitsSet = workspace.enabledTraitsMap[dependency.identity]
+//                            let enabledTraitsSet = workspace.enabledTraitsMap[dependency.identity]
+                            let enabledTraitsSet = workspace.enabledTraitsMap[dependency.majorVersionIdentity]
 
                             return try GraphLoadingNode(
-                                identity: dependency.identity,
+//                                identity: dependency.identity,
+                                identity: package.identity,
                                 manifest: manifest,
                                 productFilter: dependency.productFilter,
                                 enabledTraits: enabledTraitsSet
@@ -681,7 +694,8 @@ extension Workspace {
                                 identity: useMajorVersionIdentity ? dependency.majorVersionIdentity : dependency.identity,
                                 manifest: manifest,
                                 productFilter: dependency.productFilter,
-                                enabledTraits: self.enabledTraitsMap[dependency.identity]
+//                                enabledTraits: self.enabledTraitsMap[dependency.identity]
+                                enabledTraits: self.enabledTraitsMap[dependency.majorVersionIdentity]
                             ),
                             key: useMajorVersionIdentity ? dependency.majorVersionIdentity : dependency.identity
                         ) :
