@@ -11,10 +11,7 @@
 //===----------------------------------------------------------------------===//
 
 import PackageModel
-import Basics
-import Foundation
-
-
+public import Basics
 
 import func TSCBasic.transitiveClosure
 

@@ -10,8 +10,8 @@
 //
 //===----------------------------------------------------------------------===//
 
-import enum PackageModel.MultiMajorVersions
-import struct PackageModel.PackageReference
+public import enum PackageModel.MultiMajorVersions
+public import struct PackageModel.PackageReference
 
 /// A term represents a statement about a package that may be true or false.
 public struct Term: Equatable, Hashable {

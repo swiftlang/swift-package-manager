@@ -11,11 +11,10 @@
 //===----------------------------------------------------------------------===//
 
 import Basics
-import OrderedCollections
-
-import struct TSCUtility.Version
-import struct PackageModel.PackageIdentity
-import struct PackageModel.PackageReference
+public import OrderedCollections
+public import struct TSCUtility.Version
+public import struct PackageModel.PackageIdentity
+public import struct PackageModel.PackageReference
 
 /// The partial solution is a constantly updated solution used throughout the
 /// dependency resolution process, tracking known assignments.

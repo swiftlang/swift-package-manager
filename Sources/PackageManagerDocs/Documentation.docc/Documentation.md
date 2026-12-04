@@ -27,6 +27,7 @@ The Swift Package Manager lets you share your code as a package, depend on and u
 - <doc:SettingSwiftToolsVersion>
 - <doc:UsingBuildConfigurations>
 - <doc:BuildCaching>
+- <doc:UnderstandingBuildPerformance>
 - <doc:SwiftVersionSpecificPackaging>
 - <doc:BundlingResources>
 - <doc:ReleasingPublishingAPackage>
@@ -43,6 +44,9 @@ The Swift Package Manager lets you share your code as a package, depend on and u
 - <doc:CreatingCLanguageTargets>
 - <doc:CreatingMixedLanguageTargets>
 - <doc:ModuleMaps>
+- <doc:CreatingArtifactBundles>
+- <doc:ArtifactBundleReference>
+- <doc:TroubleshootingArtifactBundles>
 - <doc:ModuleAliasing>
 
 ### Sharing Packages
@@ -51,6 +55,7 @@ The Swift Package Manager lets you share your code as a package, depend on and u
 
 ### Extending Package Manager
 - <doc:Plugins>
+- <doc:BinaryExecutablePlugins>
 - <doc:SwiftPMAsALibrary>
 
 

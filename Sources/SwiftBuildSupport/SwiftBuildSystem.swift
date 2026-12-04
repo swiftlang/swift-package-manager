@@ -11,32 +11,32 @@
 //===----------------------------------------------------------------------===//
 
 @_spi(SwiftPMInternal)
-import Basics
-import SPMBuildCore // for the Basics.Diagnostic extension
-import Dispatch
-import class Foundation.FileManager
-import class Foundation.JSONEncoder
-import class Foundation.NSArray
-import class Foundation.NSDictionary
-import PackageGraph
-import PackageModel
-import PackageLoading
+public import Basics
+public import SPMBuildCore // for the Basics.Diagnostic extension
+public import Dispatch
+package import class Foundation.FileManager
+package import class Foundation.JSONEncoder
+package import class Foundation.NSArray
+package import class Foundation.NSDictionary
+public import PackageGraph
+public import PackageModel
+public import PackageLoading
 
 @_spi(SwiftPMInternal)
-import SPMBuildCore
+public import SPMBuildCore
 
-import class Basics.AsyncProcess
-import func TSCBasic.memoize
-import protocol TSCBasic.OutputByteStream
-import func TSCBasic.withTemporaryFile
+public import class Basics.AsyncProcess
+public import func TSCBasic.memoize
+public import protocol TSCBasic.OutputByteStream
+public import func TSCBasic.withTemporaryFile
 
 import enum TSCUtility.Diagnostics
 
-import var TSCBasic.stdoutStream
+public import var TSCBasic.stdoutStream
 
-import Foundation
+package import Foundation
 import SWBBuildService
-import SwiftBuild
+public import SwiftBuild
 import enum SWBCore.SwiftAPIDigesterMode
 import SWBUtil
 
@@ -362,6 +362,12 @@ public final class SwiftBuildSystem: SPMBuildCore.BuildSystem {
         self.buildParameters.outputParameters.enableTaskBacktraces
     }
 
+    public var enableTaskCacheKeyReporting: Bool {
+        self.buildParameters.outputParameters.traceEventsFilePath != nil
+            && self.buildParameters.buildCaching.enabled == true
+            && self.buildParameters.buildCaching.enableDiagnosticRemarks == true
+    }
+
     public init(
         buildParameters: BuildParameters,
         hostBuildParameters: BuildParameters,
@@ -681,13 +687,16 @@ public final class SwiftBuildSystem: SPMBuildCore.BuildSystem {
                 outputStream: self.outputStream,
                 logLevel: self.logLevel,
                 enableBacktraces: self.enableTaskBacktraces,
+                enableCacheKeyReporting: self.enableTaskCacheKeyReporting,
                 buildDelegate: self.delegate,
                 traceEventsFilePath: self.buildParameters.outputParameters.traceEventsFilePath
             )
 
             do {
                 try await withSession(service: service, name: self.buildParameters.pifManifest.pathString, toolchain: self.buildParameters.toolchain, packageManagerResourcesDirectory: self.packageManagerResourcesDirectory) { session, _ in
-                    self.outputStream.send("Building for \(self.buildParameters.configuration.buildFor)...\n")
+                    if !self.logLevel.isQuiet {
+                        self.outputStream.send("Building for \(self.buildParameters.configuration.buildFor)...\n")
+                    }
 
                     // Load the workspace, and set the system information to the default
                     do {
@@ -977,6 +986,7 @@ public final class SwiftBuildSystem: SPMBuildCore.BuildSystem {
         settings["LM_SKIP_METADATA_EXTRACTION"] = "YES"
         if let symbolGraphOptions {
             settings["RUN_SYMBOL_GRAPH_EXTRACT"] = "YES"
+            settings["DOCC_EXTRACT_ONLY_SWIFT_INFO_FOR_OBJC_SYMBOLS"] = "YES"
 
             if symbolGraphOptions.prettyPrint {
                 settings["DOCC_PRETTY_PRINT"] = "YES"
@@ -1068,6 +1078,8 @@ public final class SwiftBuildSystem: SPMBuildCore.BuildSystem {
         // Optionally also set the list of architectures to build for.
         if let architectures = buildParameters.architectures, !architectures.isEmpty {
             settings["ARCHS"] = architectures.joined(separator: " ")
+            // When the user explicitly specifies the architectures, don't build module-only archs too.
+            settings["SWIFT_DISABLE_MODULE_ONLY_ARCHS"] = "YES"
         } else {
             // If the user did not explicitly specify a list of architectures, build only the active arch.
             // We may want to consider building universal binaries by default in Apple-platform release builds
@@ -1176,6 +1188,9 @@ public final class SwiftBuildSystem: SPMBuildCore.BuildSystem {
         request.hideShellScriptEnvironment = true
         request.showNonLoggedProgress = true
         request.recordBuildBacktraces = buildParameters.outputParameters.enableTaskBacktraces
+        if self.enableTaskCacheKeyReporting {
+            request.enableTaskCacheKeyReporting = true
+        }
         request.schedulerLaneWidthOverride = buildParameters.workers
 
         // Override the arena. We need to apply the arena info to both the request-global build
@@ -1238,9 +1253,12 @@ public final class SwiftBuildSystem: SPMBuildCore.BuildSystem {
         // // User arguments (from -Xcxx) should follow generated arguments to allow user overrides
         // swiftCompilerFlags += buildParameters.flags.cxxCompilerFlags.rawFlags.asSwiftcCXXCompilerFlags()
 
-        // Filter out module cache path flags and override the build setting independently.
+        // Filter out module cache path flags and override the build settings independently. A module cache
+        // path given by the user applies to both regular builds and index builds (e.g. preparation for
+        // indexing), which use INDEX_MODULE_CACHE_DIR instead of MODULE_CACHE_DIR.
         if let moduleCachePath = Self.extractLastModuleCachePath(from: &swiftCompilerFlags) {
             settings["MODULE_CACHE_DIR"] = moduleCachePath
+            settings["INDEX_MODULE_CACHE_DIR"] = moduleCachePath
         }
 
         let compilerAndLinkerFlags = [
@@ -1487,14 +1505,18 @@ public final class SwiftBuildSystem: SPMBuildCore.BuildSystem {
     }
 
     public func generatePIFAndAccompanyingMetadata(preserveStructure: Bool) async throws -> PIFGenerationResult {
-        pifBuilder = .init()
-        packageGraph = .init()
         let pifBuilder = try await getPIFBuilder()
         return try await pifBuilder.generatePIF(
             preservePIFModelStructure: preserveStructure,
             printPIFManifestGraphviz: buildParameters.printPIFManifestGraphviz,
             buildParameters: buildParameters
         )
+    }
+
+    /// Drop the cached package graph so the next PIF generation reloads it.
+    public func invalidatePackageGraphCache() {
+        pifBuilder = .init()
+        packageGraph = .init()
     }
 
     public func generatePIF(preserveStructure: Bool) async throws -> String {
