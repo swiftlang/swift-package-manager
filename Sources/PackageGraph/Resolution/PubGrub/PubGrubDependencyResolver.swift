@@ -16,8 +16,7 @@ import Dispatch
 import class Foundation.NSLock
 import OrderedCollections
 public import PackageModel
-
-import struct TSCUtility.Version
+public import struct TSCUtility.Version
 
 /// The solver that is able to transitively resolve a set of package constraints
 /// specified by a root package.
@@ -48,6 +47,13 @@ public struct PubGrubDependencyResolver {
         /// decided - detected inline in `addIncompatibility`, the instant a new request for an
         /// already-decided package's traits arrives.
         public var decisionsToRepair: Set<DependencyResolutionNode> = []
+
+        /// Packages for which the resolver has observed two positive requirements pinned to
+        /// different, individually-single major versions (e.g. one dependent wants 1.x, another
+        /// wants 2.x) - detected inline in `derive`, the instant the conflicting term arrives.
+        /// For now this is purely observational; see `Term.intersect(withRequirement:andPolarity:)`
+        /// for how the solver avoids failing resolution over it.
+        public private(set) var multipleMajorVersionPackages: [PackageReference: Set<Int>] = [:]
 
         /// The current best guess for a solution satisfying all requirements.
         public private(set) var solution: PartialSolution
@@ -124,16 +130,68 @@ public struct PubGrubDependencyResolver {
         }
 
         func decide(_ node: DependencyResolutionNode, at version: Version) {
+            // Determine if this node is a part of the multiple major versions set, and
+            // if it should be treated as such.
             let term = Term(node, .exact(version))
+
             self.lock.withLock {
-                assert(term.isValidDecision(for: self.solution))
+                // TODO bp: remove debug prints
+                MultiMajorVersions.log("[MultiMajor][DEBUG] State.decide: \(node) at \(version); existing=\(String(describing: self.solution.decisions[node])); assignmentsForNode=\(self.solution.assignments.filter { $0.term.node == node }.map { "\($0.isDecision ? "decision" : "derivation") \($0.term.requirement)" })")
+                assert(term.isValidDecision(
+                    for: self.solution,
+                    flaggedMultipleMajorVersionPackages: self.multipleMajorVersionPackages
+                ))
                 self.solution.decide(node, at: version)
             }
         }
 
         func derive(_ term: Term, cause: Incompatibility) {
             self.lock.withLock {
+                let existing = self.solution._positive[term.node]
+                // Legacy approach, disabled in every mode: flagging a package as "requested at two majors" is what
+                // used to switch on the union/bypass machinery. Majors are now separated up front by
+                // `scopedToHighestMajor`, and leaving this on would let a major conflict slip through in default mode.
+//                self.flagIfMultipleMajorVersions(existing: self.solution._positive[term.node], incoming: term)
                 self.solution.derive(term, cause: cause)
+                // TODO bp: remove debug prints
+                // Shows how each package's positive requirement evolves, to find where a major's requirement is lost.
+                if existing != nil || self.multipleMajorVersionPackages[term.node.package] != nil {
+                    MultiMajorVersions.log("[MultiMajor][DEBUG] derive: \(term.node) incoming=\(term.requirement) positive=\(term.isPositive) existing=\(existing.map { "\($0.requirement)" } ?? "nil") after=\(self.solution._positive[term.node].map { "\($0.requirement)" } ?? "nil") flagged=\(self.multipleMajorVersionPackages[term.node.package]?.sorted() ?? [])")
+                }
+            }
+        }
+
+        /// If `incoming` and the positive term already on record for its node (if any) are each
+        /// confined to a single, but different, major version, records both majors as having been
+        /// requested simultaneously for that package. Must be called while holding `self.lock`.
+        private func flagIfMultipleMajorVersions(existing: Term?, incoming: Term) {
+            guard let existing, existing.isPositive, incoming.isPositive,
+                  let existingMajor = existing.requirement.singleMajorVersion,
+                  let incomingMajor = incoming.requirement.singleMajorVersion,
+                  existingMajor != incomingMajor
+            else {
+                return
+            }
+
+            let alreadyFlagged = self.multipleMajorVersionPackages[incoming.node.package]?.isSuperset(of: [existingMajor, incomingMajor]) ?? false
+            self.multipleMajorVersionPackages[incoming.node.package, default: []].formUnion([existingMajor, incomingMajor])
+            if !alreadyFlagged {
+                MultiMajorVersions.log("[MultiMajor][1-Resolution] flagged '\(incoming.node.package.identity)': majors \(self.multipleMajorVersionPackages[incoming.node.package]!.sorted()) were requested at the same time")
+            }
+        }
+
+        /// The solution's undecided terms, minus the plain (unscoped) node of any package flagged for multiple
+        /// major versions once every flagged major's scoped node (`pkg@N`) has a decision. The plain node is
+        /// never decided itself; it is only a stand-in for its scoped nodes. Derived on demand rather than
+        /// stored so that backtracking, and the flagged set growing later, stay correct.
+        var undecided: [Term] {
+            self.lock.withLock {
+                self.solution.undecided.filter { term in
+                    guard let majors = self.multipleMajorVersionPackages[term.node.package], !majors.isEmpty else {
+                        return true
+                    }
+                    return !majors.allSatisfy { self.solution.decisions[term.node.scoped(toMajor: $0)] != nil }
+                }
             }
         }
 
@@ -216,8 +274,40 @@ public struct PubGrubDependencyResolver {
         self.delegate = delegate
     }
 
+    public struct ResolutionResult {
+        public var bindings: [DependencyResolverBinding]
+        public var multipleMajorVersionPackages: [PackageReference: Set<Version>]
+
+        public init(bindings: [DependencyResolverBinding], multipleMajorVersionPackages: [PackageReference: Set<Version>]) {
+            self.bindings = bindings
+            self.multipleMajorVersionPackages = multipleMajorVersionPackages
+        }
+
+        public init() {
+            self.bindings = []
+            self.multipleMajorVersionPackages = [:]
+        }
+
+        public func majorVersionForIdentity(_ pkg: PackageReference) -> Version? {
+            let baseIdentity = pkg.identityWithoutMajor()
+            guard let versions = self.multipleMajorVersionPackages[pkg.identityWithoutMajor()] else {
+                return nil
+            }
+
+            for version in versions {
+                let possibleMatch = baseIdentity.scoped(toMajor: version.major)
+                if possibleMatch == pkg {
+                    return version
+                }
+            }
+
+            return nil
+        }
+    }
+
     /// Execute the resolution algorithm to find a valid assignment of versions.
-    public func solve(constraints: [Constraint]) async -> Result<[DependencyResolverBinding], Error> {
+//    public func solve(constraints: [Constraint]) async -> Result<[DependencyResolverBinding], Error> {
+    public func solve(constraints: [Constraint]) async -> Result<ResolutionResult, Error> {
         // the graph resolution root
         let root: DependencyResolutionNode
         if constraints.count == 1, let constraint = constraints.first, constraint.package.kind.isRoot {
@@ -235,9 +325,54 @@ public struct PubGrubDependencyResolver {
         }
 
         do {
-            // strips state
-            let bindings = try await self.solve(root: root, constraints: constraints).bindings
-            return .success(bindings)
+            let (bindings, state) = try await self.solve(root: root, constraints: constraints)
+            // TODO bp: amend the multiple major version number mapping to now also store the exact
+            // version for which this has resolved to.
+
+            // also note that the package identity here has been changed with the appended package version
+            // so we must search against the same root package id
+            // With edge scoping on (see `scopedToHighestMajor`) there is no flagged set: every major-bucketed
+            // dependency was already rewritten to its `pkg@M` identity, so treat any scoped binding as a major-version
+            // package. The workspace uses this to check packages out per major and to tolerate the scoped identities.
+//            let resolvedMajorVersions = bindings.filter({ state.multipleMajorVersionPackages[$0.package.identityWithoutMajor()] != nil }).reduce(into: [PackageReference: Set<Version>]()) { multiMajors, binding in
+            let scopedVersions = bindings.filter({
+                PackageContainerConstraint.scopesToHighestMajor
+                    ? $0.package.identity != $0.package.identity.withoutMajor()
+                    : state.multipleMajorVersionPackages[$0.package.identityWithoutMajor()] != nil
+            }).reduce(into: [PackageReference: Set<Version>]()) { multiMajors, binding in
+                if case let .version(version) = binding.boundVersion {
+                    multiMajors[binding.package.identityWithoutMajor(), default: []].insert(version)
+                }
+            }
+
+            // Every versioned dependency is scoped to `pkg@M` for the solver's benefit, but only a package that actually
+            // resolved to two or more distinct majors is a multiple-major-version package. Narrow the result to those...
+            let resolvedMajorVersions: [PackageReference: Set<Version>] = PackageContainerConstraint.scopesToHighestMajor
+                ? scopedVersions.filter { Set($0.value.map(\.major)).count > 1 }
+                : scopedVersions
+
+            // ...and give every other scoped binding its plain identity back, so pins, checkouts and workspace state treat
+            // it as an ordinary package. Scoped identities then outlive the solver only for flagged packages.
+            let normalizedBindings: [DependencyResolverBinding] = !PackageContainerConstraint.scopesToHighestMajor
+                ? bindings
+                : bindings.map { binding in
+                    let isScoped = binding.package.identity != binding.package.identity.withoutMajor()
+                    guard isScoped, resolvedMajorVersions[binding.package.identityWithoutMajor()] == nil else {
+                        return binding
+                    }
+                    return DependencyResolverBinding(
+                        package: binding.package.identityWithoutMajor(),
+                        boundVersion: binding.boundVersion,
+                        products: binding.products,
+                        traits: binding.traits
+                    )
+                }
+
+//            let result = ResolutionResult(bindings: bindings, multipleMajorVersionPackages: resolvedMajorVersions)
+            let result = ResolutionResult(bindings: normalizedBindings, multipleMajorVersionPackages: resolvedMajorVersions)
+
+//            return .success(bindings)
+            return .success(result)
         } catch {
             // If version solving failing, build the user-facing diagnostic.
             if let pubGrubError = error as? PubGrubError, let rootCause = pubGrubError.rootCause, let incompatibilities = pubGrubError.incompatibilities {
@@ -545,6 +680,8 @@ public struct PubGrubDependencyResolver {
                     unprocessedDependencies.append(sharedRevision)
                 }
                 for dependency in unprocessedDependencies {
+                    // Resolve a multi-major range to its highest major's scoped package (see `scopedToHighestMajor`).
+                    let dependency = dependency.scopedToHighestMajor()
                     switch dependency.requirement {
                     case .versionSet(let req):
                         for node in dependency.nodes() {
@@ -566,6 +703,8 @@ public struct PubGrubDependencyResolver {
         // At this point, we should be left with only version-based requirements in our constraints
         // list. Add them to our version-based dependency list.
         for constraint in constraints {
+            // Resolve a multi-major range to its highest major's scoped package (see `scopedToHighestMajor`).
+            let constraint = constraint.scopedToHighestMajor()
             switch constraint.requirement {
             case .versionSet(let req):
                 for node in constraint.nodes() {
@@ -601,18 +740,20 @@ public struct PubGrubDependencyResolver {
     /// After this method returns `solution` is either populated with a list of
     /// final version assignments or an error is thrown.
     private func run(state: State) async throws {
-        var next: DependencyResolutionNode? = state.root
+        var next: [DependencyResolutionNode] = [state.root]
 
-        while let nxt = next {
-            try self.propagate(state: state, node: nxt)
+        while !next.isEmpty {
+            for nxt in next {
+                try self.propagate(state: state, node: nxt)
+            }
 
             // initiate prefetch of known packages that will be used to make the decision on the next step
-            self.provider.prefetch(containers: state.solution.undecided.map(\.node.package))
+            self.provider.prefetch(containers: state.undecided.map(\.node.package))
 
             // Ensure that decisions that need repairing are prioritized.
             if let repairNode = state.decisionsToRepair.popFirst(),
                let version = state.solution.decisions[repairNode] {
-                next = repairNode
+                next = [repairNode]
                 // Update incompatibilities for this node.
                 let container = try self.provider.getCachedContainer(for: repairNode.package)
                 let incompatibilities = try await container.incompatibilites(
@@ -628,7 +769,7 @@ public struct PubGrubDependencyResolver {
                 try await self.requestDependencyTraits(of: repairNode, at: version, in: container, state: state)
             } else {
                 // If decision making determines that no more decisions are to be
-                // made, it returns nil to signal that version solving is done.
+                // made, it returns an empty array to signal that version solving is done.
                 next = try await self.makeDecision(state: state)
             }
         }
@@ -720,7 +861,10 @@ public struct PubGrubDependencyResolver {
             var previousSatisfierLevel = 0
 
             for term in incompatibility.terms {
-                let satisfier = try state.solution.satisfier(for: term)
+                let satisfier = try state.solution.satisfier(
+                    for: term,
+                    flaggedMultipleMajorVersionPackages: state.multipleMajorVersionPackages
+                )
 
                 if let _mostRecentSatisfier = mostRecentSatisfier {
                     let mostRecentSatisfierIdx = state.solution.assignments.firstIndex(of: _mostRecentSatisfier)!
@@ -742,7 +886,13 @@ public struct PubGrubDependencyResolver {
                 if mostRecentTerm == term {
                     difference = mostRecentSatisfier?.term.difference(with: term)
                     if let difference {
-                        previousSatisfierLevel = max(previousSatisfierLevel, try state.solution.satisfier(for: difference.inverse).decisionLevel)
+                        previousSatisfierLevel = max(
+                            previousSatisfierLevel,
+                            try state.solution.satisfier(
+                                for: difference.inverse,
+                                flaggedMultipleMajorVersionPackages: state.multipleMajorVersionPackages
+                            ).decisionLevel
+                        )
                     }
                 }
             }
@@ -832,11 +982,14 @@ public struct PubGrubDependencyResolver {
 
     internal func makeDecision(
         state: State
-    ) async throws -> DependencyResolutionNode? {
+    ) async throws -> [DependencyResolutionNode] {
         // If there are no more undecided terms, version solving is complete.
-        let undecided = state.solution.undecided
+        let undecided = state.undecided
+        // TODO bp: remove debug prints
+        MultiMajorVersions.log("[MultiMajor][DEBUG] makeDecision: undecided=\(undecided.map { "\($0.node.package.identity) \($0.requirement)" }) decided=\(state.solution.decisions.map { "\($0.key.package.identity)=\($0.value)" }.sorted()) flagged=\(state.multipleMajorVersionPackages.map { "\($0.key.identity)=\($0.value.sorted())" })")
         guard !undecided.isEmpty else {
-            return nil
+//            return nil
+            return []
         }
 
         // Prefer packages with least number of versions that fit the current requirements so we
@@ -844,7 +997,7 @@ public struct PubGrubDependencyResolver {
         let start = DispatchTime.now()
         let counts = try await self.computeCounts(for: undecided)
         // forced unwraps safe since we are testing for count and errors above
-        let pkgTerm = undecided.min {
+        var pkgTerm = undecided.min {
             // Prefer packages that don't allow pre-release versions
             // to allow propagation logic to find dependencies that
             // limit the range before making any decisions. This means
@@ -860,43 +1013,101 @@ public struct PubGrubDependencyResolver {
         let container = try self.provider.getCachedContainer(for: pkgTerm.node.package)
 
         // Get the best available version for this package.
-        guard let version = try await container.getBestAvailableVersion(for: pkgTerm) else {
-            state.addIncompatibility(try Incompatibility(pkgTerm, root: state.root, cause: .noAvailableVersion), at: .decisionMaking)
-            return pkgTerm.node
-        }
-
-        // Add all of this version's dependencies as incompatibilities.
-        let depIncompatibilities = try await container.incompatibilites(
-            at: version,
-            node: pkgTerm.node,
-            overriddenPackages: state.overriddenPackages,
-            root: state.root,
-            enabledTraits: state.enabledTraits(for: pkgTerm.node)
-        )
-
-        var haveConflict = false
-        for incompatibility in depIncompatibilities {
-            // Add the incompatibility to our partial solution.
-            state.addIncompatibility(incompatibility, at: .decisionMaking)
-
-            // Check if this incompatibility will satisfy the solution.
-            haveConflict = haveConflict || incompatibility.terms.allSatisfy {
-                // We only need to check if the terms other than this package
-                // are satisfied because we _know_ that the terms matching
-                // this package will be satisfied if we make this version
-                // as a decision.
-                $0.node == pkgTerm.node || state.solution.satisfies($0)
+        // Determine which "term" to use, depending on whether this package
+        // is flagged for multiple major versions
+        var pkgTerms: [Term] = []
+        if let versions = state.multipleMajorVersionPackages[pkgTerm.node.package], !versions.isEmpty {
+            // Sorted so the order majors are decided in is deterministic (a Set's iteration order isn't).
+//            for ver in versions {
+            for ver in versions.sorted() {
+                pkgTerms.append(pkgTerm.scoped(toMajor: ver))
             }
+            // TODO bp: remove debug prints
+            MultiMajorVersions.log("[MultiMajor][DEBUG] makeDecision: flagged pkgTerm=\(pkgTerm.node.package.identity) \(pkgTerm.requirement) scoped terms=\(pkgTerms.map { "\($0.node.package.identity) \($0.requirement)" })")
         }
 
-        // Decide this version if there was no conflict with its dependencies.
-        if !haveConflict {
-            self.delegate?.didResolve(term: pkgTerm, version: version, duration: start.distance(to: .now()))
-            state.decide(pkgTerm.node, at: version)
-            try await self.requestDependencyTraits(of: pkgTerm.node, at: version, in: container, state: state)
+        if !pkgTerms.isEmpty {
+            var nodes: [DependencyResolutionNode] = []
+            for term in pkgTerms {
+                // A flagged major whose scoped requirement is empty can never be decided, and `State.undecided` only
+                // treats the plain node as satisfied once every flagged major is decided, so continuing would spin
+                // forever. Fail loudly instead. (Typically the plain term's requirement lost that major's range.)
+                if term.requirement == .empty {
+                    throw InternalError("[MultiMajor] '\(pkgTerm.node.package.identity)' is flagged for majors \((state.multipleMajorVersionPackages[pkgTerm.node.package] ?? []).sorted()), but the requirement for '\(term.node.package.identity)' is empty (the plain term's requirement is \(pkgTerm.requirement)); no requirement for that major was retained")
+                }
+                // A scoped node can compare equal to one that's already decided (e.g. `.root(pkg@1)` vs
+                // `.empty(pkg@1)`, which share `specificProduct == nil`), so don't decide it twice.
+                if state.solution.decisions[term.node] != nil {
+                    nodes.append(term.node)
+                    continue
+                }
+                nodes.append(try await makeDecisionForTerm(term))
+            }
+
+            // The plain (unscoped) node is intentionally not decided any more; `State.undecided` treats it as
+            // covered once all of its scoped nodes are decided.
+//            // Retire the plain (unscoped) node too, so it doesn't stick around in `undecided`
+//            // forever and cause `makeDecision` to keep re-entering this branch for it. Use
+//            // whichever major actually got decided, if any - some majors may have hit a conflict
+//            // above and been left undecided.
+//            if let decidedVersion = nodes.lazy.compactMap({ state.solution.decisions[$0] }).first {
+//                state.decide(pkgTerm.node, at: decidedVersion)
+//                nodes.append(pkgTerm.node)
+//            }
+
+            return nodes
+        } else {
+            return [try await makeDecisionForTerm(pkgTerm)]
         }
 
-        return pkgTerm.node
+        func makeDecisionForTerm(_ term: Term) async throws -> DependencyResolutionNode {
+            // TODO bp: remove debug prints
+            MultiMajorVersions.log("[MultiMajor][DEBUG] decide-attempt: \(term.node.package.identity) requirement=\(term.requirement) node=\(term.node)")
+            let debugBest = try await container.getBestAvailableVersion(for: term, flaggedMultipleMajorVersions: state.multipleMajorVersionPackages)
+            MultiMajorVersions.log("[MultiMajor][DEBUG]   best version: \(String(describing: debugBest))")
+            guard let version = debugBest else {
+                state.addIncompatibility(try Incompatibility(term, root: state.root, cause: .noAvailableVersion), at: .decisionMaking)
+                return term.node
+            }
+
+            // Add all of this version's dependencies as incompatibilities.
+            let depIncompatibilities = try await container.incompatibilites(
+                at: version,
+                node: term.node,
+                overriddenPackages: state.overriddenPackages,
+                root: state.root,
+                enabledTraits: state.enabledTraits(for: term.node)
+            )
+
+            var haveConflict = false
+            for incompatibility in depIncompatibilities {
+                // Add the incompatibility to our partial solution.
+                state.addIncompatibility(incompatibility, at: .decisionMaking)
+
+                // Check if this incompatibility will satisfy the solution.
+                haveConflict = haveConflict || incompatibility.terms.allSatisfy {
+                    // We only need to check if the terms other than this package
+                    // are satisfied because we _know_ that the terms matching
+                    // this package will be satisfied if we make this version
+                    // as a decision.
+                    $0.node == term.node || state.solution.satisfies($0)
+                }
+            }
+
+            // TODO bp: remove debug prints
+            MultiMajorVersions.log("[MultiMajor][DEBUG]   haveConflict=\(haveConflict) alreadyDecided=\(state.solution.decisions[term.node] != nil)")
+            // Decide this version if there was no conflict with its dependencies.
+            if !haveConflict {
+                self.delegate?.didResolve(term: term, version: version, duration: start.distance(to: .now()))
+                state.decide(term.node, at: version)
+                try await self.requestDependencyTraits(of: pkgTerm.node, at: version, in: container, state: state)
+                if term.node.package.identity != term.node.package.identity.withoutMajor() {
+                    MultiMajorVersions.log("[MultiMajor][1-Resolution] decided '\(term.node.package.identity)' -> \(version)")
+                }
+            }
+
+            return term.node
+        }
     }
 
     /// Records the traits a decided package asks of every dependency it declares, including the
@@ -969,7 +1180,10 @@ extension PubGrubDependencyResolver {
         }
 
         internal static func constraints(_ constraint: Constraint) -> [VersionBasedConstraint]? {
-            switch constraint.requirement {
+            // Resolve a multi-major range to its highest major's scoped package (see `scopedToHighestMajor`).
+            let constraint = constraint.scopedToHighestMajor()
+            // `return` is explicit now that the body is more than a single switch expression.
+            return switch constraint.requirement {
             case .versionSet(let req):
                 constraint.nodes().map { VersionBasedConstraint(node: $0, req: req) }
             case .revision:
@@ -995,6 +1209,70 @@ private extension PackageRequirement {
         case .revision:
             true
         }
+    }
+}
+
+extension PackageReference {
+    public func scoped(toMajor major: Int) -> PackageReference {
+        PackageReference(identity: .plain("\(self.identity)@\(major)"), kind: self.kind, name: self.deprecatedName)
+    }
+
+    public func identityWithoutMajor() -> PackageReference {
+        // Without the multiple-major-versions prototype there are no major-scoped identities to strip.
+        guard MultiMajorVersions.isEnabled else { return self }
+        if let genericId = self.identity.description.components(separatedBy: "@").first
+        {
+            let packageId = PackageIdentity.plain(genericId)
+            return PackageReference(identity: packageId, kind: self.kind, name: self.deprecatedName)
+        }
+
+        return self
+    }
+}
+
+extension PackageIdentity {
+    public func withoutMajor() -> PackageIdentity {
+        // Without the multiple-major-versions prototype there are no major-scoped identities to strip.
+        guard MultiMajorVersions.isEnabled else { return self }
+        if let genericId = self.description.components(separatedBy: "@").first
+        {
+            return PackageIdentity.plain(genericId)
+        }
+
+        return self
+    }
+
+    public func getMajor() -> String {
+        guard MultiMajorVersions.isEnabled else { return "" }
+        let parts = self.description.components(separatedBy: "@")
+        if parts.count == 2 {
+            return parts[1]
+        }
+        return ""
+    }
+}
+
+extension DependencyResolutionNode {
+    func scoped(toMajor major: Int) -> DependencyResolutionNode {
+        switch self {
+        case .empty:
+            return .empty(package: self.package.scoped(toMajor: major))
+        case .product(let product, _, let enabledTraits):
+            return .product(product, package: self.package.scoped(toMajor: major), enabledTraits: enabledTraits)
+        case .root(_, let enabledTraits):
+            return .root(package: self.package.scoped(toMajor: major), enabledTraits: enabledTraits)
+        }
+    }
+}
+
+extension Term {
+    func scoped(toMajor major: Int) -> Term {
+        // `self.requirement` may be the wide union `Term.intersect`'s multiple-major-version
+        // fallback produced (e.g. `{1.x, 2.x}`) rather than a clean per-major range. Since that
+        // union is exactly the union of the original per-major ranges, intersecting it against
+        // "all of major `major`" recovers just this major's slice losslessly.
+        let scopedRequirement = self.requirement.intersection(.range(Version(major, 0, 0)..<Version(major + 1, 0, 0)))
+        return Term(node: self.node.scoped(toMajor: major), requirement: scopedRequirement, isPositive: self.isPositive)
     }
 }
 

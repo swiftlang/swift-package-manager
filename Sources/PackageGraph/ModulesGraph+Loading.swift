@@ -40,7 +40,9 @@ extension ModulesGraph {
         observabilityScope: ObservabilityScope,
         productsFilter: ((Product) -> Bool)? = nil,
         modulesFilter: ((Module) -> Bool)? = nil,
-        enabledTraitsMap: EnabledTraitsMap
+        enabledTraitsMap: EnabledTraitsMap,
+        // Base identities of the packages known to be multi-major; only these are keyed by `pkg@N` in this graph.
+        multiMajorBases: Set<PackageIdentity> = []
     ) throws -> ModulesGraph {
         let observabilityScope = observabilityScope.makeChildScope(description: "Loading Package Graph")
 
@@ -91,19 +93,23 @@ extension ModulesGraph {
                     GraphLoadingNode,
                     PackageIdentity
                 >? in
-                    return try manifestMap[dependency.identity].map { manifest, _ in
+                    let key = dependency.keyIdentity(multiMajorBases: multiMajorBases)
+//                    return try manifestMap[dependency.majorVersionIdentity].map { manifest, _ in
+                    return try manifestMap[key].map { manifest, _ in
                         // We are going to check the conditionally enabled traits here and enable them if
                         // required. This checks the current node and then enables the conditional
                         // dependencies of the dependency node.
 
                         return try KeyedPair(
                             GraphLoadingNode(
-                                identity: dependency.identity,
+//                                identity: dependency.majorVersionIdentity,
+                                identity: key,
                                 manifest: manifest,
                                 productFilter: dependency.productFilter,
                                 enabledTraits: enabledTraitsMap[manifest]
                             ),
-                            key: dependency.identity
+//                            key: dependency.majorVersionIdentity
+                            key: key
                         )
                     }
                 }
@@ -212,7 +218,8 @@ extension ModulesGraph {
             packageFileSystems: manifestMap.reduce(into: [:]) { $0[$1.key] = $1.value.fs },
             observabilityScope: observabilityScope,
             productsFilter: productsFilter,
-            modulesFilter: modulesFilter
+            modulesFilter: modulesFilter,
+            multiMajorBases: multiMajorBases
         )
 
         let rootPackages = resolvedPackages.filter { root.manifests.values.contains($0.manifest) }
@@ -395,7 +402,8 @@ private func createResolvedPackages(
     packageFileSystems: [PackageIdentity: FileSystem],
     observabilityScope: ObservabilityScope,
     productsFilter: ((Product) -> Bool)?,
-    modulesFilter: ((Module) -> Bool)?
+    modulesFilter: ((Module) -> Bool)?,
+    multiMajorBases: Set<PackageIdentity>
 ) throws -> IdentifiableSet<ResolvedPackage> {
     // Create package builder objects from the input manifests.
     let packageBuilders: [ResolvedPackageBuilder] = nodes.compactMap { node in
@@ -403,6 +411,7 @@ private func createResolvedPackages(
             return nil
         }
         let isAllowedToVendUnsafeProducts = unsafeAllowedPackages.contains { $0.identity == package.identity }
+        let isMultipleMajorVersionPackage = node.identity != node.identity.withoutMajor() // hacky check
 
         let allowedToOverride = root.manifests.values.contains(node.manifest)
         return ResolvedPackageBuilder(
@@ -412,7 +421,8 @@ private func createResolvedPackages(
             isAllowedToVendUnsafeProducts: isAllowedToVendUnsafeProducts,
             allowedToOverride: allowedToOverride,
             platformVersionProvider: platformVersionProvider,
-            prebuilts: prebuilts[package.identity]
+            prebuilts: prebuilts[package.identity],
+            isMultipleMajorVersionPackage: isMultipleMajorVersionPackage
         )
     }
 
@@ -448,17 +458,26 @@ private func createResolvedPackages(
             for: packageBuilder.productFilter,
             packageBuilder.enabledTraits
         ).forEach { dependency in
-            let dependencyPackageRef = dependency.packageRef
+            let dependencyPackageRef = dependency.majorVersionPackageRef
+            // Scoped (`pkg@N`) only for packages known to be multi-major; every other package keeps its plain identity.
+            let packageKey = dependency.keyIdentity(multiMajorBases: multiMajorBases)
 
             // Otherwise, look it up by its identity.
-            if let resolvedPackage = packagesByIdentity[dependency.identity] {
+//            if let resolvedPackage = packagesByIdentity[dependency.majorVersionIdentity] {
+            if let resolvedPackage = packagesByIdentity[packageKey] {
+                let otherBuckets = packagesByIdentity.keys.filter {
+                    $0 != packageKey && $0.withoutMajor() == packageKey.withoutMajor()
+                }
+                if !otherBuckets.isEmpty {
+                    MultiMajorVersions.log("[MultiMajor][3-Graph] '\(package.identity)' -> '\(packageKey)' (other buckets: \(otherBuckets.map(\.description).sorted().joined(separator: ", ")))")
+                }
                 // check if this resolved package already listed in the dependencies
                 // this means that the dependencies share the same identity
                 // FIXME: this works but the way we find out about this is based on a side effect, need to improve it
                 guard dependencies[resolvedPackage.package.identity] == nil else {
                     let error = PackageGraphError.dependencyAlreadySatisfiedByIdentifier(
                         package: package.identity.description,
-                        identity: dependency.identity,
+                        identity: packageKey,
                         dependencyLocation: dependencyPackageRef.canonicalLocation.description,
                         otherDependencyLocation: resolvedPackage.package.manifest.canonicalPackageLocation.description
                     )
@@ -485,7 +504,7 @@ private func createResolvedPackages(
                     packageObservabilityScope
                         .emit(
                             debug: (
-                                "Conflicting identity for \(dependency.identity): " +
+                                "Conflicting identity for \(packageKey): " +
                                 "chains of dependencies for \(dependencyPackageRef.locationString): " +
                                 "\(String(describing: dependenciesPaths))"
                             )
@@ -493,14 +512,14 @@ private func createResolvedPackages(
                     packageObservabilityScope
                         .emit(
                             debug: (
-                                "Conflicting identity for \(dependency.identity): " +
+                                "Conflicting identity for \(packageKey): " +
                                 "chains of dependencies for \(resolvedPackage.package.manifest.packageLocation): " +
                                 "\(String(describing: otherDependenciesPaths))"
                             )
                         )
                     let error = PackageGraphError.dependencyAlreadySatisfiedByIdentifier(
                         package: package.identity.description,
-                        identity: dependency.identity,
+                        identity: packageKey,
                         dependencyLocation: dependencyPackageRef.canonicalLocation.description,
                         otherDependencyLocation: resolvedPackage.package.manifest.canonicalPackageLocation.description,
                         dependencyPath: (dependenciesPaths.first ?? []).map(\.description),
@@ -535,6 +554,7 @@ private func createResolvedPackages(
                 // checks if two dependencies have the same explicit name which can cause module based dependency
                 // package lookup issue
                 if let explicitDependencyName = dependency.explicitNameForModuleDependencyResolutionOnly {
+                    // todo bp need to update these accessors as well?
                     if let previouslyResolvedPackage =
                         dependenciesByNameForModuleDependencyResolution[explicitDependencyName]
                     {
@@ -551,13 +571,13 @@ private func createResolvedPackages(
                 // checks if two dependencies have the same implicit (identity based) name which can cause module based
                 // dependency package lookup issue
                 if let previouslyResolvedPackage =
-                    dependenciesByNameForModuleDependencyResolution[dependency.identity.description]
+                    dependenciesByNameForModuleDependencyResolution[packageKey.description]
                 {
                     let error = PackageGraphError.dependencyAlreadySatisfiedByName(
                         package: package.identity.description,
                         dependencyLocation: dependencyPackageRef.locationString,
                         otherDependencyURL: previouslyResolvedPackage.package.manifest.packageLocation,
-                        name: dependency.identity.description
+                        name: packageKey.description
                     )
                     return packageObservabilityScope.emit(error)
                 }
@@ -1466,6 +1486,8 @@ private final class ResolvedPackageBuilder: ResolvedBuilder<ResolvedPackage> {
 
     let platformVersionProvider: PlatformVersionProvider
 
+    let isMultipleMajorVersionPackage: Bool
+
     init(
         _ package: Package,
         productFilter: ProductFilter,
@@ -1473,7 +1495,8 @@ private final class ResolvedPackageBuilder: ResolvedBuilder<ResolvedPackage> {
         isAllowedToVendUnsafeProducts: Bool,
         allowedToOverride: Bool,
         platformVersionProvider: PlatformVersionProvider,
-        prebuilts: [PrebuiltLibrary]?
+        prebuilts: [PrebuiltLibrary]?,
+        isMultipleMajorVersionPackage: Bool
     ) {
         self.package = package
         self.productFilter = productFilter
@@ -1482,6 +1505,7 @@ private final class ResolvedPackageBuilder: ResolvedBuilder<ResolvedPackage> {
         self.allowedToOverride = allowedToOverride
         self.platformVersionProvider = platformVersionProvider
         self.prebuilts = prebuilts
+        self.isMultipleMajorVersionPackage = isMultipleMajorVersionPackage
     }
 
     override func constructImpl() throws -> ResolvedPackage {
