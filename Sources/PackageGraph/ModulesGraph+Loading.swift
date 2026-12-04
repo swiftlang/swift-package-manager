@@ -40,7 +40,9 @@ extension ModulesGraph {
         observabilityScope: ObservabilityScope,
         productsFilter: ((Product) -> Bool)? = nil,
         modulesFilter: ((Module) -> Bool)? = nil,
-        enabledTraitsMap: EnabledTraitsMap
+        enabledTraitsMap: EnabledTraitsMap,
+        // Base identities of the packages known to be multi-major; only these are keyed by `pkg@N` in this graph.
+        multiMajorBases: Set<PackageIdentity> = []
     ) throws -> ModulesGraph {
         let observabilityScope = observabilityScope.makeChildScope(description: "Loading Package Graph")
 
@@ -91,19 +93,23 @@ extension ModulesGraph {
                     GraphLoadingNode,
                     PackageIdentity
                 >? in
-                    return try manifestMap[dependency.majorVersionIdentity].map { manifest, _ in
+                    let key = dependency.keyIdentity(multiMajorBases: multiMajorBases)
+//                    return try manifestMap[dependency.majorVersionIdentity].map { manifest, _ in
+                    return try manifestMap[key].map { manifest, _ in
                         // We are going to check the conditionally enabled traits here and enable them if
                         // required. This checks the current node and then enables the conditional
                         // dependencies of the dependency node.
 
                         return try KeyedPair(
                             GraphLoadingNode(
-                                identity: dependency.majorVersionIdentity,
+//                                identity: dependency.majorVersionIdentity,
+                                identity: key,
                                 manifest: manifest,
                                 productFilter: dependency.productFilter,
                                 enabledTraits: enabledTraitsMap[manifest]
                             ),
-                            key: dependency.majorVersionIdentity
+//                            key: dependency.majorVersionIdentity
+                            key: key
                         )
                     }
                 }
@@ -212,7 +218,8 @@ extension ModulesGraph {
             packageFileSystems: manifestMap.reduce(into: [:]) { $0[$1.key] = $1.value.fs },
             observabilityScope: observabilityScope,
             productsFilter: productsFilter,
-            modulesFilter: modulesFilter
+            modulesFilter: modulesFilter,
+            multiMajorBases: multiMajorBases
         )
 
         let rootPackages = resolvedPackages.filter { root.manifests.values.contains($0.manifest) }
@@ -395,7 +402,8 @@ private func createResolvedPackages(
     packageFileSystems: [PackageIdentity: FileSystem],
     observabilityScope: ObservabilityScope,
     productsFilter: ((Product) -> Bool)?,
-    modulesFilter: ((Module) -> Bool)?
+    modulesFilter: ((Module) -> Bool)?,
+    multiMajorBases: Set<PackageIdentity>
 ) throws -> IdentifiableSet<ResolvedPackage> {
     // Create package builder objects from the input manifests.
     let packageBuilders: [ResolvedPackageBuilder] = nodes.compactMap { node in
@@ -451,14 +459,17 @@ private func createResolvedPackages(
             packageBuilder.enabledTraits
         ).forEach { dependency in
             let dependencyPackageRef = dependency.majorVersionPackageRef
+            // Scoped (`pkg@N`) only for packages known to be multi-major; every other package keeps its plain identity.
+            let packageKey = dependency.keyIdentity(multiMajorBases: multiMajorBases)
 
             // Otherwise, look it up by its identity.
-            if let resolvedPackage = packagesByIdentity[dependency.majorVersionIdentity] {
+//            if let resolvedPackage = packagesByIdentity[dependency.majorVersionIdentity] {
+            if let resolvedPackage = packagesByIdentity[packageKey] {
                 let otherBuckets = packagesByIdentity.keys.filter {
-                    $0 != dependency.majorVersionIdentity && $0.withoutMajor() == dependency.majorVersionIdentity.withoutMajor()
+                    $0 != packageKey && $0.withoutMajor() == packageKey.withoutMajor()
                 }
                 if !otherBuckets.isEmpty {
-                    MultiMajorVersions.log("[MultiMajor][3-Graph] '\(package.identity)' -> '\(dependency.majorVersionIdentity)' (other buckets: \(otherBuckets.map(\.description).sorted().joined(separator: ", ")))")
+                    MultiMajorVersions.log("[MultiMajor][3-Graph] '\(package.identity)' -> '\(packageKey)' (other buckets: \(otherBuckets.map(\.description).sorted().joined(separator: ", ")))")
                 }
                 // check if this resolved package already listed in the dependencies
                 // this means that the dependencies share the same identity
@@ -466,7 +477,7 @@ private func createResolvedPackages(
                 guard dependencies[resolvedPackage.package.identity] == nil else {
                     let error = PackageGraphError.dependencyAlreadySatisfiedByIdentifier(
                         package: package.identity.description,
-                        identity: dependency.majorVersionIdentity,
+                        identity: packageKey,
                         dependencyLocation: dependencyPackageRef.canonicalLocation.description,
                         otherDependencyLocation: resolvedPackage.package.manifest.canonicalPackageLocation.description
                     )
@@ -493,7 +504,7 @@ private func createResolvedPackages(
                     packageObservabilityScope
                         .emit(
                             debug: (
-                                "Conflicting identity for \(dependency.majorVersionIdentity): " +
+                                "Conflicting identity for \(packageKey): " +
                                 "chains of dependencies for \(dependencyPackageRef.locationString): " +
                                 "\(String(describing: dependenciesPaths))"
                             )
@@ -501,14 +512,14 @@ private func createResolvedPackages(
                     packageObservabilityScope
                         .emit(
                             debug: (
-                                "Conflicting identity for \(dependency.majorVersionIdentity): " +
+                                "Conflicting identity for \(packageKey): " +
                                 "chains of dependencies for \(resolvedPackage.package.manifest.packageLocation): " +
                                 "\(String(describing: otherDependenciesPaths))"
                             )
                         )
                     let error = PackageGraphError.dependencyAlreadySatisfiedByIdentifier(
                         package: package.identity.description,
-                        identity: dependency.majorVersionIdentity,
+                        identity: packageKey,
                         dependencyLocation: dependencyPackageRef.canonicalLocation.description,
                         otherDependencyLocation: resolvedPackage.package.manifest.canonicalPackageLocation.description,
                         dependencyPath: (dependenciesPaths.first ?? []).map(\.description),
@@ -560,13 +571,13 @@ private func createResolvedPackages(
                 // checks if two dependencies have the same implicit (identity based) name which can cause module based
                 // dependency package lookup issue
                 if let previouslyResolvedPackage =
-                    dependenciesByNameForModuleDependencyResolution[dependency.majorVersionIdentity.description]
+                    dependenciesByNameForModuleDependencyResolution[packageKey.description]
                 {
                     let error = PackageGraphError.dependencyAlreadySatisfiedByName(
                         package: package.identity.description,
                         dependencyLocation: dependencyPackageRef.locationString,
                         otherDependencyURL: previouslyResolvedPackage.package.manifest.packageLocation,
-                        name: dependency.majorVersionIdentity.description
+                        name: packageKey.description
                     )
                     return packageObservabilityScope.emit(error)
                 }

@@ -352,7 +352,9 @@ extension Workspace {
                         return try manifestsMap[package.identity].map { manifest in
 
 //                            let enabledTraitsSet = workspace.enabledTraitsMap[dependency.identity]
-                            let enabledTraitsSet = workspace.enabledTraitsMap[dependency.majorVersionIdentity]
+//                            let enabledTraitsSet = workspace.enabledTraitsMap[dependency.majorVersionIdentity]
+                            // Keyed by the same identity as the node, so a package that isn't multi-major reads its plain entry.
+                            let enabledTraitsSet = workspace.enabledTraitsMap[package.identity]
 
                             return try GraphLoadingNode(
 //                                identity: dependency.identity,
@@ -665,10 +667,13 @@ extension Workspace {
                 for: node.item.productFilter,
                 node.item.enabledTraits
             )
+            // Scoped identities (`pkg@N`) only exist in the managed dependencies for packages known to be multi-major.
+            let multiMajorBases = await self.state.multiMajorBases
             let dependenciesToLoad = dependenciesRequired//.map(\.packageRef)
-                .filter { !loadedManifests.keys.contains($0.majorVersionIdentity) }
+//                .filter { !loadedManifests.keys.contains($0.majorVersionIdentity) }
+                .filter { !loadedManifests.keys.contains($0.keyIdentity(multiMajorBases: multiMajorBases)) }
                 .map({
-                    if let major = $0.maxSupportedMajorVersion {
+                    if let major = $0.maxSupportedMajorVersion, multiMajorBases.contains($0.identity) {
                         return $0.packageRef.scoped(toMajor: major)
                     } else {
                         return $0.packageRef
@@ -681,9 +686,11 @@ extension Workspace {
             )
             dependenciesManifests.forEach { loadedManifests[$0.key] = $0.value }
             return try dependenciesRequired.compactMap { dependency in
-                var useMajorVersionIdentity: Bool = dependency.identity != dependency.majorVersionIdentity
+//                var useMajorVersionIdentity: Bool = dependency.identity != dependency.majorVersionIdentity
+                let key = dependency.keyIdentity(multiMajorBases: multiMajorBases)
 
-                return try loadedManifests[useMajorVersionIdentity ? dependency.majorVersionIdentity : dependency.identity].flatMap { manifest in
+//                return try loadedManifests[useMajorVersionIdentity ? dependency.majorVersionIdentity : dependency.identity].flatMap { manifest in
+                return try loadedManifests[key].flatMap { manifest in
                     // we also compare the location as this function may attempt to load
                     // dependencies that have the same identity but from a different location
                     // which is an error case we diagnose an report about in the GraphLoading part which
@@ -691,13 +698,17 @@ extension Workspace {
                     return manifest.canonicalPackageLocation == dependency.packageRef.canonicalLocation ?
                         try KeyedPair(
                             GraphLoadingNode(
-                                identity: useMajorVersionIdentity ? dependency.majorVersionIdentity : dependency.identity,
+//                                identity: useMajorVersionIdentity ? dependency.majorVersionIdentity : dependency.identity,
+                                identity: key,
                                 manifest: manifest,
                                 productFilter: dependency.productFilter,
 //                                enabledTraits: self.enabledTraitsMap[dependency.identity]
-                                enabledTraits: self.enabledTraitsMap[dependency.majorVersionIdentity]
+//                                enabledTraits: self.enabledTraitsMap[dependency.majorVersionIdentity]
+                                // Same key as the node's identity, which is what the traits-stable check below compares against.
+                                enabledTraits: self.enabledTraitsMap[key]
                             ),
-                            key: useMajorVersionIdentity ? dependency.majorVersionIdentity : dependency.identity
+//                            key: useMajorVersionIdentity ? dependency.majorVersionIdentity : dependency.identity
+                            key: key
                         ) :
                         nil
                 }

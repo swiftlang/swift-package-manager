@@ -1048,6 +1048,7 @@ extension Workspace {
         }
 
         // Load the graph.
+        let multiMajorBases = await self.state.multiMajorBases
         let packageGraph = try ModulesGraph.load(
             root: manifests.root,
             identityResolver: self.identityResolver,
@@ -1063,7 +1064,8 @@ extension Workspace {
             testEntryPointPath: testEntryPointPath,
             fileSystem: self.fileSystem,
             observabilityScope: observabilityScope,
-            enabledTraitsMap: self.enabledTraitsMap
+            enabledTraitsMap: self.enabledTraitsMap,
+            multiMajorBases: multiMajorBases
         )
 
         try self.validateSignatures(

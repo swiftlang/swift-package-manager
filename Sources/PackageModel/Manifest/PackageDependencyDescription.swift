@@ -322,6 +322,13 @@ public enum PackageDependency: Equatable, Hashable, Sendable {
         }
     }
 
+    /// The identity to use as a lookup key once resolution is done: major-scoped (`pkg@N`) only for a package known to
+    /// be multi-major, otherwise the plain identity. Scoped identities inside PubGrub are a solver detail; nothing
+    /// outside it should key a package that only ever has one major by `pkg@N`.
+    public func keyIdentity(multiMajorBases: Set<PackageIdentity>) -> PackageIdentity {
+        multiMajorBases.contains(self.identity) ? self.majorVersionIdentity : self.identity
+    }
+
     public func filtered(by productFilter: ProductFilter) -> Self {
         switch self {
         case .fileSystem(let settings):
