@@ -384,9 +384,9 @@ final class PubGrubTests: XCTestCase {
         switch result {
         case .failure(let error):
             XCTFail("Unexpected error: \(error)")
-        case .success(let bindings):
-            XCTAssertEqual(bindings.count, 1)
-            let foo = bindings.first { $0.package.identity == .plain("foo") }
+        case .success(let resolution):
+            XCTAssertEqual(resolution.bindings.count, 1)
+            let foo = resolution.bindings.first { $0.package.identity == .plain("foo") }
             XCTAssertEqual(foo?.package.deprecatedName, "bar")
         }
     }
@@ -1856,7 +1856,6 @@ final class PubGrubTests: XCTestCase {
             trustPinnedVersions: true
         )
         let term = Term("package@1.2.3")
-
         let version = try await container.getBestAvailableVersion(for: term)
 
         XCTAssertEqual(version, pinnedVersion)
@@ -3397,6 +3396,16 @@ private func AssertBindings(
 
 /// Asserts that a result succeeded and contains the specified bindings.
 private func AssertResult(
+    _ result: Result<PubGrubDependencyResolver.ResolutionResult, Error>,
+    _ packages: [(identifier: String, version: BoundVersion)],
+    file: StaticString = #file,
+    line: UInt = #line
+) {
+    AssertResult(result.map(\.bindings), packages, file: file, line: line)
+}
+
+/// Asserts that a result succeeded and contains the specified bindings.
+private func AssertResult(
     _ result: Result<[DependencyResolverBinding], Error>,
     _ packages: [(identifier: String, version: BoundVersion)],
     file: StaticString = #file,
@@ -3408,6 +3417,16 @@ private func AssertResult(
     case .failure(let error):
         XCTFail("Unexpected error: \(error)", file: file, line: line)
     }
+}
+
+/// Asserts that a result failed with specified error.
+private func AssertError(
+    _ result: Result<PubGrubDependencyResolver.ResolutionResult, Error>,
+    _ expectedError: Error,
+    file: StaticString = #file,
+    line: UInt = #line
+) {
+    AssertError(result.map(\.bindings), expectedError, file: file, line: line)
 }
 
 /// Asserts that a result failed with specified error.
@@ -3951,6 +3970,12 @@ final class ContainerProviderWarmCacheTests: XCTestCase {
         cp.prefetch(containers: [ref])
 
         XCTAssertNil(provider.fetchCounts[ref.identity], "prefetch should skip packages already in warmCache")
+    }
+}
+
+extension Result where Success == PubGrubDependencyResolver.ResolutionResult {
+    var errorMsg: String? {
+        self.map(\.bindings).errorMsg
     }
 }
 

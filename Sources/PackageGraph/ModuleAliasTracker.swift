@@ -34,6 +34,15 @@ struct ModuleAliasTracker {
     /// Flag that tracks whether module aliasing is being used in the current package graph.
     public var moduleAliasingUsed: Bool = false
 
+    // MARK: Multiple major versions (prototype)
+
+    /// Every package's manifest, used to match a consumer's product reference to the dependency (and so the
+    /// major-version bucket) that it names. Populated first thing in `init(packages:)`.
+    fileprivate var manifestsByPackage: [PackageIdentity: Manifest] = [:]
+    /// For each base identity, the scoped packages present in this graph, keyed by major
+    /// (`shared` -> [1: shared@1, 2: shared@2]). Populated first thing in `init(packages:)`.
+    fileprivate var bucketsByBase: [PackageIdentity: [Int: PackageIdentity]] = [:]
+
     /// A model that stores direct module dependencies and the associated product, if any.
     public struct ModuleInfo: Identifiable, Hashable {
         /// The represented module.
@@ -111,7 +120,10 @@ struct ModuleAliasTracker {
         public init(
             product: Product,
             package: PackageIdentity,
-            packageModules: IdentifiableSet<ModuleInfo>
+            packageModules: IdentifiableSet<ModuleInfo>,
+            // Maps a product reference of this package to the product ID it refers to. Defaults to the declared-name
+            // ID; the tracker passes a bucket-aware one for the multiple-major-versions prototype.
+            productIdentity: (Module.ProductReference) -> String = { $0.identity }
         ) {
             self.productId = product.identity
             self.productName = product.name
@@ -136,7 +148,7 @@ struct ModuleAliasTracker {
             for module in allModules.values {
                 for dep in module.dependencies {
                     if case let .product(productRef, _) = dep {
-                        childProducts.insert(productRef.identity)
+                        childProducts.insert(productIdentity(productRef))
                     }
                 }
             }
@@ -270,6 +282,15 @@ struct ModuleAliasTracker {
     }
 
     public init(packages: [Package], _ observabilityScope: ObservabilityScope) throws {
+        // TODO bp (multi-major): populate the bucket maps before anything resolves a product reference. With the
+        // multiple-major-versions prototype off, `getMajor()` is empty, so `bucketsByBase` stays empty.
+        for package in packages {
+            self.manifestsByPackage[package.identity] = package.manifest
+            if let major = Int(package.identity.getMajor()) {
+                self.bucketsByBase[package.identity.withoutMajor(), default: [:]][major] = package.identity
+            }
+        }
+
         // Build the product -> module map and each package's own intra-package modules.
         packages.forEach({ package in
             self.addProductAndPackageModules(package)
@@ -283,6 +304,9 @@ struct ModuleAliasTracker {
 
         // Register every module alias declaration found across the package graph.
         try self.addAliases(packages)
+
+        // Synthesize the per-major renames for major-version packages (multiple-major-versions prototype).
+        try self.addMultiMajorAliases(packages)
 
         // Propagate aliases across the package graph, applying terminal aliases.
         let proposedAliases = self.proposeAliases(observabilityScope)
@@ -340,7 +364,8 @@ struct ModuleAliasTracker {
             let newProduct = ProductModules(
                 product: product,
                 package: package.identity,
-                packageModules: packageModules
+                packageModules: packageModules,
+                productIdentity: { self.productID(for: $0, consumer: package.identity) }
             )
             self.productModules[product.identity] = newProduct
 
@@ -427,6 +452,81 @@ struct ModuleAliasTracker {
         return false
     }
 
+    // MARK: Multiple major versions (prototype)
+
+    /// The package a consumer's product reference actually links to.
+    private func resolvedPackage(for ref: Module.ProductReference, consumer: PackageIdentity) -> PackageIdentity? {
+        // Same rule the linker's product lookup uses: match on the consumer's declared name.
+        let name = (ref.package ?? ref.name).lowercased()
+        guard let dependency = self.manifestsByPackage[consumer]?.dependencies.first(where: {
+            $0.nameForModuleDependencyResolutionOnly.lowercased() == name
+        }) else { return nil }
+
+        // Not multi-major: the dependency resolves to its ordinary identity.
+        guard let buckets = self.bucketsByBase[dependency.identity] else { return dependency.identity }
+
+        // Multi-major: the highest major that BOTH the declaration allows and actually resolved.
+        let declared = Set(dependency.supportedMajorVersions)
+        return buckets.filter { declared.contains($0.key) }.max(by: { $0.key < $1.key })?.value
+    }
+
+    /// The product ID that a consumer's product reference refers to. A reference carries the declared-name ID
+    /// (`shared_Shared`), but a major-version bucket's products are stored under the scoped package's ID
+    /// (`shared@2_Shared`, matching `Product.identity`), so a reference into a bucket is rewritten to it.
+    func productID(for ref: Module.ProductReference, consumer: PackageIdentity) -> String {
+        guard let package = self.resolvedPackage(for: ref, consumer: consumer),
+              package != package.withoutMajor()          // only rewrite scoped buckets
+        else { return ref.identity }                      // otherwise behave exactly as before
+        return package.description.lowercased() + "_" + ref.name
+    }
+
+    /// The single place that decides which packages get synthesized per-major aliases. Today that is every scoped
+    /// package. The "only when two or more buckets" rule is then one line here:
+    /// `(self.bucketsByBase[id.withoutMajor()]?.count ?? 0) > 1`.
+    private func isMultiMajorPackage(_ id: PackageIdentity) -> Bool {
+        // Only packages with two or more resolved majors need per-major aliases; a scoped package that resolved to a
+        // single major is left under its original module names (renaming it breaks C modules with hand-written
+        // module maps, e.g. swift-atomics' `_AtomicsShims`).
+        id != id.withoutMajor() && (self.bucketsByBase[id.withoutMajor()]?.count ?? 0) > 1
+    }
+
+    /// Synthesizes the rename that keeps same-named modules of different majors from colliding: every module that a
+    /// major-version package's products reach is self-renamed `<Name>_v<major>`. The existing proposal stages do the rest:
+    /// same-package dependents and the downstream consumer modules receive the mapping the same way they receive a
+    /// declared alias.
+    private mutating func addMultiMajorAliases(_ packages: [Package]) throws {
+        for package in packages where self.isMultiMajorPackage(package.identity) {
+            guard let major = Int(package.identity.getMajor()) else { continue }
+            for product in package.products {
+                guard let productInfo = self.productModules[product.identity] else { continue }
+                for reachable in productInfo.intraPackageModules.values {
+                    let id = ModuleAlias.ModuleAliasID(moduleName: reachable.name, packageIdentity: package.identity)
+                    // TODO bp: a module that already carries a user-declared alias (`moduleAliases:`) is left alone,
+                    // so the user's alias wins deterministically. It then gets no per-major collision protection.
+                    guard self.moduleAliases[id] == nil else { continue }
+
+                    let renamed = "\(reachable.name)_v\(major)"
+                    let moduleAlias = ModuleAlias(
+                        module: reachable.moduleInfo.module,
+                        products: self.vendingProducts(for: reachable.moduleInfo),
+                        package: package.identity
+                    )
+                    try moduleAlias.addAlias(
+                        renamed,
+                        oldName: reachable.name,
+                        package.identity,
+                        reachable.moduleInfo.module,
+                        Module.ProductReference(name: product.name, package: package.identity.description),
+                        package.identity
+                    )
+                    self.moduleAliases.insertIfAbsent(moduleAlias)
+                    self.moduleAliasingUsed = true
+                    MultiMajorVersions.log("[MultiMajor][4-Aliasing] '\(package.identity)' product '\(product.name)': \(reachable.name) -> \(renamed)")
+                }
+            }
+        }
+    }
+
     public mutating func addAliases(_ packages: [Package]) throws {
         // To track aliases that have not yet been resolved; this applies to aliases that
         // do not have an identifiable "chain" yet, i.e. we have no matching ModuleAlias object.
@@ -447,7 +547,7 @@ struct ModuleAliasTracker {
                     if case let .product(productRef, _) = dep,
                        let productPkg = productRef.package,
                        let aliases = productRef.moduleAliases,
-                       let modulesForProduct = self.productModules[productRef.identity]
+                       let modulesForProduct = self.productModules[self.productID(for: productRef, consumer: consumingPackage)]
                         {
                         try aliases.forEach({ alias in
                             let aliasInfo = ModuleAlias.Alias(
@@ -532,7 +632,7 @@ struct ModuleAliasTracker {
             // every package has registered its own direct aliases, regardless of which order they
             // were processed in, so whatever narrowed/disambiguated the target may now be available.
             guard let root = chain.last else { continue }
-            guard let rootProductModules = self.productModules[root.product.identity],
+            guard let rootProductModules = self.productModules[self.productID(for: root.product, consumer: root.declaringPackage)],
                   let (moduleInfo, originatingPackage) = self.resolveModule(for: root.overridenName, reachableThrough: rootProductModules) else {
                 // Genuinely unresolvable (e.g. ambiguous even after every package registered its
                 // own aliases) — this chain is silently dropped.
@@ -684,7 +784,7 @@ struct ModuleAliasTracker {
         var dependencies: Set<ModuleAlias.ModuleAliasID> = []
         for consumer in consumers {
             for case let .product(productRef, _) in consumer.dependencies {
-                guard let product = self.productModules[productRef.identity] else { continue }
+                guard let product = self.productModules[self.productID(for: productRef, consumer: moduleInfo.packageId)] else { continue }
                 let productPackageModules = self.packageModules[product.package]
                 for vendedName in product.directModules {
                     dependencies.insert(.init(moduleName: vendedName, packageIdentity: product.package))
@@ -824,7 +924,11 @@ struct ModuleAliasTracker {
         // Apply all aliases — this is what actually renames each canonical module and
         // updates every module's moduleAliases dict to its physically-compiled name.
         for moduleAlias in self.moduleAliases {
+            let originalName = moduleAlias.module.name
             moduleAlias.applyAlias()
+            if moduleAlias.module.name != originalName, self.isMultiMajorPackage(moduleAlias.package) {
+                MultiMajorVersions.log("[MultiMajor][4-Aliasing] renamed module '\(originalName)' -> '\(moduleAlias.module.name)' in '\(moduleAlias.package)'")
+            }
         }
 
         // Diagnose unapplied aliases — a declared alias that never produced a terminal

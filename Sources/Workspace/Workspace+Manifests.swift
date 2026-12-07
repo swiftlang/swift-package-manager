@@ -34,6 +34,7 @@ public import struct PackageModel.EnabledTrait
 public import struct PackageModel.EnabledTraits
 public import enum PackageModel.TraitError
 public import class PackageModel.Manifest
+public import enum PackageModel.MultiMajorVersions
 public import struct PackageModel.PackageIdentity
 public import struct PackageModel.PackageReference
 public import enum PackageModel.ProductFilter
@@ -219,12 +220,22 @@ extension Workspace {
                 )
                 return node
             } + root.dependencies.compactMap { dependency in
-                let package = dependency.packageRef
+                // Track a root dependency under its scoped identity (e.g. `shared@2`) rather than the plain one
+                // that no longer gets checked out, but only when a manifest was actually loaded under that scoped
+                // identity. An ordinary single-major dependency is still keyed by its plain identity, so scoping it
+                // unconditionally would report it as missing.
+                let scopedPackage = dependency.maxSupportedMajorVersion.map { dependency.packageRef.scoped(toMajor: $0) }
+                let package = if let scopedPackage, manifestsMap[scopedPackage.identity] != nil {
+                    scopedPackage
+                } else {
+                    dependency.packageRef
+                }
                 inputIdentities.append(package)
-                return try manifestsMap[dependency.identity].map { manifest in
+                return try manifestsMap[package.identity].map { manifest in
 
                     return try GraphLoadingNode(
-                        identity: dependency.identity,
+//                        identity: dependency.identity,
+                        identity: package.identity,
                         manifest: manifest,
                         productFilter: dependency.productFilter,
                         enabledTraits: workspace.enabledTraitsMap[manifest]
@@ -249,7 +260,16 @@ extension Workspace {
             _ = try transitiveClosure(inputNodes) { node in
                 return try node.manifest.dependenciesRequired(for: node.productFilter, node.enabledTraits)
                     .compactMap { dependency in
-                        let package = dependency.packageRef
+                        // Use the scoped identity only when a manifest was actually loaded under it (same rule as the
+                        // input nodes above); otherwise the dependency is keyed by its plain identity.
+                        let scopedPackage = dependency.maxSupportedMajorVersion.map {
+                            dependency.packageRef.scoped(toMajor: $0)
+                        }
+                        let package = if let scopedPackage, manifestsMap[scopedPackage.identity] != nil {
+                            scopedPackage
+                        } else {
+                            dependency.packageRef
+                        }
 
                         // Check if traits are guarding the dependency from being enabled.
                         // Also check whether we've enabled pruning unused dependencies.
@@ -316,12 +336,13 @@ extension Workspace {
                             }
                         }
 
-                        return try manifestsMap[dependency.identity].map { manifest in
+                        return try manifestsMap[package.identity].map { manifest in
 
-                            let enabledTraitsSet = workspace.enabledTraitsMap[dependency.identity]
+                            // Keyed by the same identity as the node, so a package that isn't multi-major reads its plain entry.
+                            let enabledTraitsSet = workspace.enabledTraitsMap[package.identity]
 
                             return try GraphLoadingNode(
-                                identity: dependency.identity,
+                                identity: package.identity,
                                 manifest: manifest,
                                 productFilter: dependency.productFilter,
                                 enabledTraits: enabledTraitsSet
@@ -368,7 +389,7 @@ extension Workspace {
                 "\(availableIdentities.map(\.identity)) | \(requiredIdentities.map(\.identity))"
             )
             // These are the missing package identities.
-            let missingIdentities = requiredIdentities.subtracting(availableIdentities)
+            var missingIdentities = requiredIdentities.subtracting(availableIdentities)
 
             return (requiredIdentities, missingIdentities, unusedIdentities)
         }
@@ -627,8 +648,17 @@ extension Workspace {
                 for: node.item.productFilter,
                 node.item.enabledTraits
             )
-            let dependenciesToLoad = dependenciesRequired.map(\.packageRef)
-                .filter { !loadedManifests.keys.contains($0.identity) }
+            // Scoped identities (`pkg@N`) only exist in the managed dependencies for packages known to be multi-major.
+            let multiMajorBases = await self.state.multiMajorBases
+            let dependenciesToLoad = dependenciesRequired//.map(\.packageRef)
+                .filter { !loadedManifests.keys.contains($0.keyIdentity(multiMajorBases: multiMajorBases)) }
+                .map({
+                    if let major = $0.maxSupportedMajorVersion, multiMajorBases.contains($0.identity) {
+                        return $0.packageRef.scoped(toMajor: major)
+                    } else {
+                        return $0.packageRef
+                    }
+                })
             try await prepopulateManagedDependencies(dependenciesToLoad)
             let dependenciesManifests = try await self.loadManagedManifests(
                 for: dependenciesToLoad,
@@ -636,7 +666,9 @@ extension Workspace {
             )
             dependenciesManifests.forEach { loadedManifests[$0.key] = $0.value }
             return try dependenciesRequired.compactMap { dependency in
-                return try loadedManifests[dependency.identity].flatMap { manifest in
+                let key = dependency.keyIdentity(multiMajorBases: multiMajorBases)
+
+                return try loadedManifests[key].flatMap { manifest in
                     // we also compare the location as this function may attempt to load
                     // dependencies that have the same identity but from a different location
                     // which is an error case we diagnose an report about in the GraphLoading part which
@@ -644,12 +676,13 @@ extension Workspace {
                     return manifest.canonicalPackageLocation == dependency.packageRef.canonicalLocation ?
                         try KeyedPair(
                             GraphLoadingNode(
-                                identity: dependency.identity,
+                                identity: key,
                                 manifest: manifest,
                                 productFilter: dependency.productFilter,
-                                enabledTraits: self.enabledTraitsMap[dependency.identity]
+                                // Same key as the node's identity, which is what the traits-stable check below compares against.
+                                enabledTraits: self.enabledTraitsMap[key]
                             ),
-                            key: dependency.identity
+                            key: key
                         ) :
                         nil
                 }
@@ -738,6 +771,7 @@ extension Workspace {
             dependencies.append((node.manifest, dependency, node.productFilter, fileSystem ?? self.fileSystem))
         }
 
+        // todo bp mulimajor manifests are seemingly missing from dependencies.
         return DependencyManifests(
             root: root,
             dependencies: dependencies,
@@ -783,6 +817,8 @@ extension Workspace {
         guard let managedDependency = await self.state.dependencies[comparingLocation: package] else {
             return nil
         }
+
+        let isMultiMajor = await self.state.isMultiMajor(identity: managedDependency.packageRef.identity)
 
         // Get the path of the package.
         let packagePath = self.path(to: managedDependency)
@@ -960,12 +996,15 @@ extension Workspace {
                     return
                 }
 
+                MultiMajorVersions.log("[MultiMajor][2-Checkouts] Unable to find dependency path for dep: \(dependency.packageRef.identity); path: \(dependencyPath)")
+
                 switch dependency.state {
                 case .sourceControlCheckout(let checkoutState):
                     // If some checkout dependency has been removed, retrieve it again.
                     _ = try await self.checkoutRepository(
                         package: dependency.packageRef,
                         at: checkoutState,
+                        isMultipleMajor: state.dependencies.isMultiMajor(dependency.packageRef.identity), // todo bp check if correct
                         observabilityScope: observabilityScope
                     )
                     observabilityScope
