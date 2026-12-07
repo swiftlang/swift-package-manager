@@ -17,13 +17,17 @@ import PackageGraph
 import PackageModel
 
 /// Builds the list of packages to audit from a loaded package graph and `Package.resolved`.
+///
+/// The graph and pins refer to mirrors where mirrors are configured, but advisories describe the original
+/// packages, so each package is audited by its original location.
 enum AuditInputBuilder {
     /// Maximum number of dependency paths recorded per package.
     static let maxPathsPerPackage = 10
 
     static func makePackages(
         graph: ModulesGraph,
-        resolvedPackages: ResolvedPackagesStore
+        resolvedPackages: ResolvedPackagesStore,
+        mirrors: DependencyMirrors
     ) -> [AuditedPackage] {
         let pins = resolvedPackages.resolvedPackages
         let paths = self.dependencyPaths(graph: graph)
@@ -34,12 +38,13 @@ enum AuditInputBuilder {
         for package in sortedPackages where !graph.isRootPackage(package) {
             let pin = pins[package.identity]
             let kind: PackageReference.Kind = pin?.packageRef.kind ?? package.manifest.packageKind
-            guard let auditKind = self.auditKind(for: kind, package: package) else { continue }
+            guard let auditKind = self.auditKind(for: kind, package: package, mirrors: mirrors) else { continue }
 
             var repositoryURLs: [String] = []
             if case .registry = auditKind {
                 repositoryURLs = package.registryMetadata?.metadata.scmRepositoryURLs?.map(\.absoluteString) ?? []
             }
+            repositoryURLs += self.originalRepositoryURLs(for: kind, mirrors: mirrors, excluding: repositoryURLs)
 
             result.append(AuditedPackage(
                 identity: package.identity,
@@ -54,12 +59,13 @@ enum AuditInputBuilder {
         let graphIdentities = Set(graph.packages.map(\.identity))
         for (identity, pin) in pins.sorted(by: { $0.key.description < $1.key.description })
         where !graphIdentities.contains(identity) {
-            guard let auditKind = self.auditKind(for: pin.packageRef.kind, package: nil) else { continue }
+            let kind = pin.packageRef.kind
+            guard let auditKind = self.auditKind(for: kind, package: nil, mirrors: mirrors) else { continue }
             result.append(AuditedPackage(
                 identity: identity,
                 kind: auditKind,
                 state: self.state(for: pin.state, kind: auditKind),
-                repositoryURLs: [],
+                repositoryURLs: self.originalRepositoryURLs(for: kind, mirrors: mirrors, excluding: []),
                 paths: []
             ))
         }
@@ -67,7 +73,11 @@ enum AuditInputBuilder {
         return result
     }
 
-    private static func auditKind(for kind: PackageReference.Kind, package: ResolvedPackage?) -> AuditedPackage.Kind? {
+    private static func auditKind(
+        for kind: PackageReference.Kind,
+        package: ResolvedPackage?,
+        mirrors: DependencyMirrors
+    ) -> AuditedPackage.Kind? {
         switch kind {
         case .root:
             return nil
@@ -77,7 +87,7 @@ enum AuditInputBuilder {
             // `URL(fileURLWithPath:)` produces a valid file URL on every platform (e.g. `file:///C:/...` on Windows).
             return .sourceControl(url: URL(fileURLWithPath: path.pathString, isDirectory: false).absoluteString)
         case .remoteSourceControl(let url):
-            return .sourceControl(url: url.absoluteString)
+            return .sourceControl(url: mirrors.original(for: url.absoluteString) ?? url.absoluteString)
         case .registry(let identity):
             var registryURL: URL?
             if case .registry(let url)? = package?.registryMetadata?.source {
@@ -85,6 +95,20 @@ enum AuditInputBuilder {
             }
             return .registry(identity: identity, registryURL: registryURL)
         }
+    }
+
+    /// The original source control URL of a registry package that mirrors one, so that it is also looked up upstream.
+    private static func originalRepositoryURLs(
+        for kind: PackageReference.Kind,
+        mirrors: DependencyMirrors,
+        excluding existing: [String]
+    ) -> [String] {
+        guard case .registry(let identity) = kind,
+              let original = mirrors.original(for: identity.description),
+              !PackageIdentity.plain(original).isRegistry,
+              !existing.contains(original)
+        else { return [] }
+        return [original]
     }
 
     private static func state(

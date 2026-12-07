@@ -279,7 +279,11 @@ struct FixClassifierTests {
             rootPaths: [AbsolutePath]? = nil
         ) async throws -> (AuditReport, [Basics.Diagnostic]) {
             let ws = try workspace.getOrCreateWorkspace()
-            let packages = AuditInputBuilder.makePackages(graph: graph, resolvedPackages: try ws.resolvedPackagesStore.load())
+            let packages = AuditInputBuilder.makePackages(
+                graph: graph,
+                resolvedPackages: try ws.resolvedPackagesStore.load(),
+                mirrors: try DependencyMirrors()
+            )
 
             var findings: [AuditFinding] = []
             for package in packages {

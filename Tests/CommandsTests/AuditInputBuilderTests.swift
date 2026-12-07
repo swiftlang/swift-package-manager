@@ -129,7 +129,11 @@ struct AuditInputBuilderTests {
             state: .version(Version(1, 0, 0), revision: "def")
         )
 
-        let packages = AuditInputBuilder.makePackages(graph: graph, resolvedPackages: store)
+        let packages = AuditInputBuilder.makePackages(
+            graph: graph,
+            resolvedPackages: store,
+            mirrors: try DependencyMirrors()
+        )
         let byID = Dictionary(uniqueKeysWithValues: packages.map { ($0.identity, $0) })
 
         #expect(byID[.plain("root")] == nil)
@@ -212,8 +216,16 @@ struct AuditInputBuilderTests {
         )
 
         let store = try emptyResolvedPackages(fs)
-        let defaultPackages = AuditInputBuilder.makePackages(graph: withDefaults, resolvedPackages: store)
-        let allPackages = AuditInputBuilder.makePackages(graph: withAll, resolvedPackages: store)
+        let defaultPackages = AuditInputBuilder.makePackages(
+            graph: withDefaults,
+            resolvedPackages: store,
+            mirrors: try DependencyMirrors()
+        )
+        let allPackages = AuditInputBuilder.makePackages(
+            graph: withAll,
+            resolvedPackages: store,
+            mirrors: try DependencyMirrors()
+        )
 
         // Without the trait the dependency edge is pruned, so Opt is not reachable from the root.
         #expect(defaultPackages.first { $0.identity == .plain("opt") }?.paths ?? [] == [])
@@ -275,7 +287,11 @@ struct AuditInputBuilderTests {
             state: .revision("1111")
         )
 
-        let packages = AuditInputBuilder.makePackages(graph: graph, resolvedPackages: store)
+        let packages = AuditInputBuilder.makePackages(
+            graph: graph,
+            resolvedPackages: store,
+            mirrors: try DependencyMirrors()
+        )
         // Graph packages sorted by identity first, then pins that are not in the graph.
         #expect(packages.map(\.identity.description) == ["branchy", "remote", "zed", "aaa-gone"])
 
@@ -283,6 +299,67 @@ struct AuditInputBuilderTests {
         #expect(packages[1].kind == .sourceControl(url: remoteURL.absoluteString))
         #expect(packages[1].state == .revision("f00d"))
         #expect(packages[2].state == .none)
+    }
+
+    // Advisories describe the original package, so a mirrored dependency must be audited by its original location.
+    @Test
+    func mirroredDependenciesAreAuditedByOriginalLocation() throws {
+        let fs = InMemoryFileSystem(
+            emptyFiles:
+                "/Root/Sources/Root/root.swift",
+            "/Nio/Sources/Nio/n.swift"
+        )
+        let originalURL = "https://github.com/apple/swift-nio.git"
+        let mirrorURL = SourceControlURL("https://mirror.example.com/apple/swift-nio.git")
+        let goneOriginalURL = "https://github.com/example/gone.git"
+        let goneMirrorURL = SourceControlURL("https://mirror.example.com/example/gone.git")
+        let registryOriginalURL = "https://github.com/example/swizzled.git"
+        let mirrors = try DependencyMirrors()
+        try mirrors.set(mirror: mirrorURL.absoluteString, for: originalURL)
+        try mirrors.set(mirror: goneMirrorURL.absoluteString, for: goneOriginalURL)
+        try mirrors.set(mirror: "acme.swizzled", for: registryOriginalURL)
+
+        // The graph is loaded with mirrors applied, so it refers to the mirror.
+        let graph = try loadModulesGraph(
+            fileSystem: fs,
+            manifests: [
+                Manifest.createRootManifest(
+                    displayName: "Root",
+                    path: "/Root",
+                    dependencies: [
+                        .remoteSourceControl(url: mirrorURL, requirement: .upToNextMajor(from: "1.0.0")),
+                    ],
+                    targets: [TargetDescription(name: "Root")]
+                ),
+                Manifest.createRemoteSourceControlManifest(
+                    displayName: "Nio", url: mirrorURL, path: "/Nio",
+                    targets: [TargetDescription(name: "Nio")]
+                ),
+            ],
+            observabilityScope: ObservabilitySystem.makeForTesting().topScope
+        )
+
+        let store = try emptyResolvedPackages(fs)
+        store.track(
+            packageRef: .remoteSourceControl(identity: .plain("swift-nio"), url: mirrorURL),
+            state: .version(Version(2, 0, 0), revision: "abc")
+        )
+        store.track(
+            packageRef: .remoteSourceControl(identity: .plain("gone"), url: goneMirrorURL),
+            state: .version(Version(1, 0, 0), revision: "def")
+        )
+        store.track(
+            packageRef: .registry(identity: .plain("acme.swizzled")),
+            state: .version(Version(1, 0, 0), revision: nil)
+        )
+
+        let packages = AuditInputBuilder.makePackages(graph: graph, resolvedPackages: store, mirrors: mirrors)
+        let byID = Dictionary(uniqueKeysWithValues: packages.map { ($0.identity, $0) })
+
+        #expect(byID[.plain("swift-nio")]?.kind == .sourceControl(url: originalURL))
+        #expect(byID[.plain("gone")]?.kind == .sourceControl(url: goneOriginalURL))
+        // A registry package that mirrors a source control URL is also looked up upstream by that URL.
+        #expect(byID[.plain("acme.swizzled")]?.repositoryURLs == [registryOriginalURL])
     }
 
     // Without pruning, the 2^25 paths would not be walked within the time limit.
@@ -324,7 +401,11 @@ struct AuditInputBuilderTests {
         )
         let store = try emptyResolvedPackages(fs)
 
-        let packages = AuditInputBuilder.makePackages(graph: graph, resolvedPackages: store)
+        let packages = AuditInputBuilder.makePackages(
+            graph: graph,
+            resolvedPackages: store,
+            mirrors: try DependencyMirrors()
+        )
 
         let deepest = try #require(packages.first { $0.identity.description == "d\(count)" })
         #expect(deepest.paths.count == AuditInputBuilder.maxPathsPerPackage)
