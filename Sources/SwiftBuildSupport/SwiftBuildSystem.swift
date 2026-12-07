@@ -950,7 +950,7 @@ public final class SwiftBuildSystem: SPMBuildCore.BuildSystem {
             // If the SwiftPM toolchain also corresponds to a toolchain registered with the lower level build system,
             // add it to the toolchain stack so component lookup stays aligned with the pinned compiler.
             let toolchainID = try await session.lookupToolchain(at: buildParameters.toolchain.toolchainDir.pathString)
-            let overrideToolchains = [buildParameters.toolchain.metalToolchainId, toolchainID?.rawValue].compactMap { $0 }
+            let overrideToolchains = [toolchainID?.rawValue, buildParameters.toolchain.metalToolchainId].compactMap { $0 }
             if !overrideToolchains.isEmpty {
                 settings["TOOLCHAINS"] = (overrideToolchains + ["$(inherited)"]).joined(separator: " ")
             }
