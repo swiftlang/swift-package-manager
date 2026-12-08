@@ -149,6 +149,11 @@ private struct SwiftBuildSystemFactory: BuildSystemFactory {
             delegate: delegate,
             scratchDirectory: self.swiftCommandState.scratchDirectory,
             shouldDisableSandbox: self.swiftCommandState.shouldDisableSandbox,
+            // Follows `--disable-build-manifest-caching`, but not the `cacheBuildManifest` argument. Callers pass
+            // `false` for that to get a native build plan, which Swift Build doesn't provide, or because their build
+            // uses one-off settings (as `swift package migrate` does). The PIF's fingerprint includes the build
+            // parameters, so a build with different settings generates the PIF again anyway.
+            cachePIF: self.swiftCommandState.options.caching.cacheBuildManifest,
         )
     }
 }

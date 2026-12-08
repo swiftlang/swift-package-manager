@@ -293,6 +293,10 @@ public final class SwiftBuildSystem: SPMBuildCore.BuildSystem {
     /// Whether to disable the use sandbox on external subcommands
     private let shouldDisableSandbox: Bool
 
+    /// Whether a build can reuse the PIF on disk instead of generating it again when nothing it's generated from has
+    /// changed (see `PIFGenerationFingerprint`).
+    private let cachePIF: Bool
+
     public var builtTestProducts: [BuiltTestProduct] {
         get async {
             do {
@@ -382,6 +386,7 @@ public final class SwiftBuildSystem: SPMBuildCore.BuildSystem {
         delegate: BuildSystemDelegate?,
         scratchDirectory: Basics.AbsolutePath, // currently used to create the symbolic links
         shouldDisableSandbox: Bool,
+        cachePIF: Bool = false,
     ) throws {
         self.buildParameters = buildParameters
         self.hostBuildParameters = hostBuildParameters
@@ -396,6 +401,7 @@ public final class SwiftBuildSystem: SPMBuildCore.BuildSystem {
         self.delegate = delegate
         self.scratchDirectory = scratchDirectory
         self.shouldDisableSandbox = shouldDisableSandbox
+        self.cachePIF = cachePIF
     }
 
     private func createREPLArguments(
@@ -1523,9 +1529,53 @@ public final class SwiftBuildSystem: SPMBuildCore.BuildSystem {
         return try await generatePIFAndAccompanyingMetadata(preserveStructure: preserveStructure).pif
     }
 
+    /// Writes the PIF to `buildParameters.pifManifest`, unless the PIF there was generated from the same inputs.
+    ///
+    /// The PIF and its fingerprint always come from this build system's own `buildParameters`;
+    /// the argument only says where to write the PIF.
     public func writePIF(buildParameters: BuildParameters) async throws {
-        let pif = try await generatePIF(preserveStructure: false)
-        try self.fileSystem.writeIfChanged(path: buildParameters.pifManifest, string: pif)
+        let pifPath = buildParameters.pifManifest
+
+        // Generating the PIF runs every build tool plugin, so skip it if the PIF on disk was generated from the same
+        // inputs. Caching is only an optimization, so if the fingerprint can't be computed, generate the PIF.
+        var fingerprint: PIFGenerationFingerprint?
+        if self.cachePIF && !self.buildParameters.printPIFManifestGraphviz {
+            do {
+                fingerprint = try PIFGenerationFingerprint(
+                    graph: try await self.getPackageGraph(),
+                    buildParameters: self.buildParameters,
+                    hostBuildParameters: self.hostBuildParameters,
+                    pluginConfiguration: self.pluginConfiguration,
+                    fileSystem: self.fileSystem
+                )
+            } catch {
+                self.observabilityScope.emit(debug: "Failed to compute the PIF fingerprint", underlyingError: error)
+            }
+            if let fingerprint,
+               self.fileSystem.exists(pifPath),
+               PIFGenerationFingerprint.recorded(forPIFAt: pifPath, fileSystem: self.fileSystem) == fingerprint
+            {
+                self.observabilityScope.emit(debug: "Reusing \(pifPath) because its inputs haven't changed")
+                return
+            }
+        }
+
+        // Remove the recorded fingerprint before writing the PIF, so a PIF is never reused with a fingerprint that
+        // wasn't recorded for it.
+        try PIFGenerationFingerprint.removeRecord(forPIFAt: pifPath, fileSystem: self.fileSystem)
+
+        let result = try await self.generatePIFAndAccompanyingMetadata(preserveStructure: false)
+        try self.fileSystem.writeIfChanged(path: pifPath, string: result.pif)
+
+        // Don't reuse a PIF generated with prebuild commands, which have to run before every build, or one whose
+        // generation reported errors.
+        if let fingerprint, !result.ranPrebuildCommands, !self.observabilityScope.errorsReported {
+            do {
+                try fingerprint.record(forPIFAt: pifPath, fileSystem: self.fileSystem)
+            } catch {
+                self.observabilityScope.emit(debug: "Failed to record the PIF fingerprint", underlyingError: error)
+            }
+        }
     }
 
     package struct LongLivedBuildServiceSession {

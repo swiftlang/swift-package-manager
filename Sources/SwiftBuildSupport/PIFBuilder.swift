@@ -31,6 +31,9 @@ public struct PIFGenerationResult {
     public var pif: String
     public var accompanyingMetadata: [PackagePIFBuilder.ModuleOrProduct]
     public var inputs: PIFGenerationInputs
+    /// Whether build tool plugins produced prebuild commands, which ran while generating the PIF. They have to run
+    /// before every build, so a PIF generated with them can't be reused for later builds.
+    public var ranPrebuildCommands: Bool
 }
 
 fileprivate func memoize<T>(to cache: inout T?, build: () async throws -> T) async rethrows -> T {
@@ -207,11 +210,15 @@ public final class PIFBuilder {
                 modulesAndProducts: modulesAndProducts,
                 pluginWorkingDirectory: self.parameters.pluginWorkingDirectory,
                 pkgConfigDirectories: self.parameters.pkgConfigDirectories
-            )
+            ),
+            ranPrebuildCommands: self.ranPrebuildCommands
         )
     }
 
     private var cachedPIF: (PIF.TopLevelObject, [PackagePIFBuilder.ModuleOrProduct])?
+
+    /// Whether any build tool plugin produced prebuild commands while constructing the PIF.
+    private var ranPrebuildCommands = false
 
     /// Compute the available build tools, and their destination build path for host for each plugin.
     private func availableBuildPluginTools(
@@ -404,6 +411,9 @@ public final class PIFBuilder {
                     }
 
                     prebuildCommands.append(contentsOf: result.prebuildCommands)
+                    if !result.prebuildCommands.isEmpty {
+                        self.ranPrebuildCommands = true
+                    }
 
                     buildCommands.append(contentsOf: result.buildCommands.map( { buildCommand in
                         var newEnv: Environment = buildCommand.configuration.environment
