@@ -878,6 +878,71 @@ struct PIFBuilderTests {
         }
     }
 
+    @Test(arguments: [ToolsVersion.v6_0, .vNext])
+    func parseAsLibraryForExecutableWithAtMain(toolsVersion: ToolsVersion) async throws {
+        let observability = ObservabilitySystem.makeForTesting()
+
+        let fs = InMemoryFileSystem(
+            emptyFiles: [
+                "/MyPkg/Sources/MyExe/Runner.swift",
+            ]
+        )
+        try fs.writeFileContents(
+            "/MyPkg/Sources/MyExe/Runner.swift",
+            string: """
+            @main
+            struct Runner {
+              static func main() {}
+            }
+            """
+        )
+
+        let graph = try loadModulesGraph(
+            fileSystem: fs,
+            manifests: [
+                .createRootManifest(
+                    displayName: "MyPkg",
+                    path: "/MyPkg",
+                    toolsVersion: toolsVersion,
+                    products: [
+                        .init(name: "MyExe", type: .executable, targets: ["MyExe"]),
+                    ],
+                    targets: [
+                        .init(name: "MyExe", type: .executable),
+                    ]
+                )
+            ],
+            observabilityScope: observability.topScope
+        )
+
+        let pifBuilder = PIFBuilder(
+            graph: graph,
+            parameters: try PIFBuilderParameters.constructDefaultParametersForTesting(
+                temporaryDirectory: AbsolutePath.root,
+                addLocalRpaths: .always
+            ),
+            fileSystem: fs,
+            observabilityScope: observability.topScope
+        )
+
+        let (pif, _) = try await pifBuilder.constructPIF(
+            buildParameters: mockBuildParameters(destination: .host, buildSystemKind: .swiftbuild)
+        )
+        #expect(!observability.hasErrorDiagnostics)
+
+        let target = try pif.workspace.project(named: "MyPkg").target(named: "MyExe-product")
+        for configuration in BuildConfiguration.allCases {
+            let settings = try target.buildConfig(named: configuration).settings
+            if toolsVersion >= .vNext {
+                #expect(settings[.SWIFT_LIBRARIES_ONLY] == "NO")
+                #expect(settings[.SWIFT_DISABLE_PARSE_AS_LIBRARY] == "YES")
+            } else {
+                #expect(settings[.SWIFT_LIBRARIES_ONLY] == "YES")
+                #expect(settings[.SWIFT_DISABLE_PARSE_AS_LIBRARY] == "NO")
+            }
+        }
+    }
+
     @Test
     func dynamicVariantWritesModuleMapImpartedByPrimaryTarget() async throws {
         let observability = ObservabilitySystem.makeForTesting()
