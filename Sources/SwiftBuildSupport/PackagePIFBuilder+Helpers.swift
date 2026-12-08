@@ -1019,7 +1019,11 @@ extension PackageGraph.ResolvedModule {
     }
 
     func addParseAsLibrarySettings(to settings: inout BuildSettings, toolsVersion: ToolsVersion, fileSystem: FileSystem) {
-        if toolsVersion > .v5_5 && [.executable, .snippet, .macro].contains(self.type) {
+        if toolsVersion >= .vNext && [.executable, .snippet, .macro].contains(self.type) {
+            // SE-0563: Starting with tools version vNext, SwiftPM no longer inspects the sources for `@main`;
+            settings[.SWIFT_LIBRARIES_ONLY] = "NO"
+            settings[.SWIFT_DISABLE_PARSE_AS_LIBRARY] = "YES"
+        } else if toolsVersion > .v5_5 && [.executable, .snippet, .macro].contains(self.type) {
             let usesAtMainAttr = self.sources.paths.contains { sourcePath in
                 (try? containsAtMain(fileSystem: fileSystem, path: sourcePath)) ?? false
             }
