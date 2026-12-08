@@ -169,7 +169,7 @@ public struct PackageGraphRoot {
                     return condition.isSatisfied(by: rootEnabledTraits.names)
                 }.map({ EnabledTrait(name: $0.name, setBy: .package(.init(identity: "root"))) })
 
-                var enabledTraitsSet = enabledTraitsMap[dep.identity]
+                var enabledTraitsSet = enabledTraitsMap[dep.majorVersionIdentity]
                 enabledTraitsSet.formUnion(enabledTraits ?? [])
 
                 return PackageContainerConstraint(
