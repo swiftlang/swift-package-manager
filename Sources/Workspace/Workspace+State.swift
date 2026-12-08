@@ -97,6 +97,21 @@ public actor WorkspaceState {
     public func remove(identity: PackageIdentity) {
         dependencies = dependencies.remove(identity)
     }
+
+    public func addMultiMajor(identity: PackageIdentity) {
+        dependencies = dependencies.addMultipleMajorDependency(identity)
+    }
+
+    public func isMultiMajor(identity: PackageIdentity) -> Bool {
+        dependencies.isMultiMajor(identity)
+    }
+
+    /// Base identities of the packages the stored dependencies hold per major. After resolution only multi-major
+    /// packages carry `pkg@N` in state, so this is exactly the flagged set, and it survives a restart. With the
+    /// multiple-major-versions prototype off `withoutMajor()` is a no-op, so the set is empty.
+    public var multiMajorBases: Set<PackageIdentity> {
+        Set(self.dependencies.map(\.packageRef.identity).filter { $0 != $0.withoutMajor() }.map { $0.withoutMajor() })
+    }
 }
 
 // MARK: - Serialization

@@ -71,7 +71,7 @@ class DependencyResolverRealWorldPerfTests: XCTestCasePerf {
             let resolver = PubGrubDependencyResolver(provider: provider, observabilityScope: ObservabilitySystem.NOOP)
             switch await resolver.solve(constraints: graph.constraints) {
             case .success(let result):
-                let result: [(container: PackageReference, version: Version)] = result.compactMap {
+                let result: [(container: PackageReference, version: Version)] = result.bindings.compactMap {
                     guard case .version(let version) = $0.boundVersion else {
                         XCTFail("Unexpected result")
                         return nil

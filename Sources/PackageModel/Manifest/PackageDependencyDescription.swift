@@ -272,6 +272,63 @@ public enum PackageDependency: Equatable, Hashable, Sendable {
         }
     }
 
+    public var supportedMajorVersions: [Int] {
+        // With the multiple-major-versions prototype off there are no major-version buckets: this empties
+        // `maxSupportedMajorVersion` and makes `majorVersionIdentity` equal to `identity`, so everything that
+        // consults them behaves as before the prototype.
+        guard MultiMajorVersions.isEnabled else { return [] }
+        switch self {
+        case .sourceControl(let settings):
+            switch settings.requirement {
+            case .exact(let version):
+                return [version.major]
+            case .range(let range):
+                var versions: [Int] = []
+                for version in range.lowerBound.major..<range.upperBound.major {
+                    versions.append(version)
+                }
+                return versions
+            case .branch, .revision:
+                return []
+            }
+        case .registry, .fileSystem:
+            return []
+        }
+    }
+
+    public var maxSupportedMajorVersion: Int? {
+        switch self {
+        case .sourceControl:
+            if let major = self.supportedMajorVersions.max() {
+                return major
+            }
+            return nil
+        case .registry, .fileSystem:
+            return nil
+        }
+    }
+
+    public var majorVersionIdentity: PackageIdentity {
+        switch self {
+        case .sourceControl:
+            let majorVersion = self.maxSupportedMajorVersion
+            if let majorVersion {
+                return .plain("\(self.identity)@\(majorVersion)")
+            } else {
+                return self.identity
+            }
+        case .registry, .fileSystem:
+            return self.identity
+        }
+    }
+
+    /// The identity to use as a lookup key once resolution is done: major-scoped (`pkg@N`) only for a package known to
+    /// be multi-major, otherwise the plain identity. Scoped identities inside PubGrub are a solver detail; nothing
+    /// outside it should key a package that only ever has one major by `pkg@N`.
+    public func keyIdentity(multiMajorBases: Set<PackageIdentity>) -> PackageIdentity {
+        multiMajorBases.contains(self.identity) ? self.majorVersionIdentity : self.identity
+    }
+
     public func filtered(by productFilter: ProductFilter) -> Self {
         switch self {
         case .fileSystem(let settings):
