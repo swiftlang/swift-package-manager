@@ -6617,6 +6617,33 @@ struct PackageCommandTests {
             }
         }
 
+        // Test that Swift Build keeps a PIF for each configuration, so alternating between them reuses each one
+        @Test(
+            .tags(
+              .Feature.Command.Build,
+              .Feature.PackageType.BuildToolPlugin
+            ),
+            .requiresSwiftConcurrencySupport,
+        )
+        func swiftBuildReusesThePIFOfEachConfiguration() async throws {
+            // The PIF depends on the configuration. Command plugins such as package-benchmark build their tools in
+            // debug and request release builds, so a single PIF shared by both would be generated again on every switch.
+            try await fixture(name: "Miscellaneous/Plugins/CommandPluginRepeatedBuilds") { fixturePath in
+                func build(_ configuration: BuildConfiguration) async throws -> Int {
+                    _ = try await executeSwiftBuild(fixturePath, configuration: configuration, buildSystem: .swiftbuild)
+                    return try setupCount(in: fixturePath)
+                }
+
+                let debug = try await build(.debug)
+                let release = try await build(.release)
+                let debugAgain = try await build(.debug)
+                let releaseAgain = try await build(.release)
+                #expect(release > debug, "the first release build should generate its own PIF")
+                #expect(debugAgain == release, "a debug build after a release build should reuse the debug PIF")
+                #expect(releaseAgain == release, "a release build after a debug build should reuse the release PIF")
+            }
+        }
+
         // Test that Swift Build never reuses a PIF generated with prebuild commands
         @Test(
             .tags(

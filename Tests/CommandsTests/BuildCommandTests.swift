@@ -1045,7 +1045,7 @@ struct BuildCommandTestCases {
                     ],
                     buildSystem: .swiftbuild
                 )
-                expectFileExists(at: tmpDir.appending("manifest.pif"))
+                expectFileExists(at: tmpDir.appending("debug.pif"))
             }
         }
     }
