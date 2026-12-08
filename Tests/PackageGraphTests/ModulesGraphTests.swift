@@ -3330,6 +3330,7 @@ struct ModulesGraphTests {
             "windows": "0.0",
             "wasi": "0.0",
             "openbsd": "0.0",
+            "freebsd": "0.0",
         ]
 
         let customXCTestMinimumDeploymentTargets = [
@@ -3602,6 +3603,7 @@ struct ModulesGraphTests {
             "windows": "0.0",
             "wasi": "0.0",
             "openbsd": "0.0",
+            "freebsd": "0.0",
         ]
 
         do {
