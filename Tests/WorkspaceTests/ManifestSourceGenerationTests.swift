@@ -511,7 +511,7 @@ final class ManifestSourceGenerationTests: XCTestCase {
 
     func testTargetPlatformConditions() async throws {
         let manifestContents = """
-            // swift-tools-version: 5.9
+            // swift-tools-version: 6.5
             // The swift-tools-version declares the minimum version of Swift required to build this package.
 
             import PackageDescription
@@ -525,7 +525,7 @@ final class ManifestSourceGenerationTests: XCTestCase {
                             .target(name: "MyLib", condition: .when(platforms: [
                                 .macOS, .macCatalyst, .iOS, .tvOS, .watchOS, .visionOS,
                                 .driverKit, .linux, .windows, .android, .wasi, .openbsd,
-                                .custom("freebsd"), .custom("toasterOS")
+                                .freebsd, .custom("toasterOS")
                             ]))
                         ]
                     ),
@@ -535,7 +535,7 @@ final class ManifestSourceGenerationTests: XCTestCase {
                 ]
             )
             """
-        try await testManifestWritingRoundTrip(manifestContents: manifestContents, toolsVersion: .v5_9)
+        try await testManifestWritingRoundTrip(manifestContents: manifestContents, toolsVersion: .v6_5)
     }
 
     func testCustomProductSourceGeneration() throws {

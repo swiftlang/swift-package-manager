@@ -71,7 +71,7 @@ public struct Platform: Equatable, Sendable {
     public static let openbsd: Platform = Platform(name: "openbsd")
 
     /// The FreeBSD platform.
-    @available(_PackageDescription, introduced: 999.0)
+    @available(_PackageDescription, introduced: 6.5)
     public static let freebsd: Platform = Platform(name: "freebsd")
 
     /// Any Apple platform.
