@@ -293,6 +293,10 @@ public final class SwiftBuildSystem: SPMBuildCore.BuildSystem {
     /// Whether to disable the use sandbox on external subcommands
     private let shouldDisableSandbox: Bool
 
+    /// Whether a build can reuse the PIF on disk instead of generating it again when nothing it's generated from has
+    /// changed (see `PIFInputsSignature`).
+    private let cachePIF: Bool
+
     public var builtTestProducts: [BuiltTestProduct] {
         get async {
             do {
@@ -382,6 +386,7 @@ public final class SwiftBuildSystem: SPMBuildCore.BuildSystem {
         delegate: BuildSystemDelegate?,
         scratchDirectory: Basics.AbsolutePath, // currently used to create the symbolic links
         shouldDisableSandbox: Bool,
+        cachePIF: Bool = false,
     ) throws {
         self.buildParameters = buildParameters
         self.hostBuildParameters = hostBuildParameters
@@ -396,6 +401,7 @@ public final class SwiftBuildSystem: SPMBuildCore.BuildSystem {
         self.delegate = delegate
         self.scratchDirectory = scratchDirectory
         self.shouldDisableSandbox = shouldDisableSandbox
+        self.cachePIF = cachePIF
     }
 
     private func createREPLArguments(
@@ -1523,9 +1529,56 @@ public final class SwiftBuildSystem: SPMBuildCore.BuildSystem {
         return try await generatePIFAndAccompanyingMetadata(preserveStructure: preserveStructure).pif
     }
 
+    /// Writes the PIF to `buildParameters.pifManifest`, unless the PIF there was generated from the same inputs.
+    ///
+    /// The PIF and its inputs signature always come from this build system's own `buildParameters`;
+    /// the argument only says where to write the PIF.
     public func writePIF(buildParameters: BuildParameters) async throws {
-        let pif = try await generatePIF(preserveStructure: false)
-        try self.fileSystem.writeIfChanged(path: buildParameters.pifManifest, string: pif)
+        let pifPath = buildParameters.pifManifest
+
+        // Generating the PIF runs every build tool plugin, so skip it if the PIF on disk was generated from the same
+        // inputs. Caching is only an optimization, so if the signature can't be computed, generate the PIF.
+        var signature: PIFInputsSignature?
+        if self.cachePIF && !self.buildParameters.printPIFManifestGraphviz {
+            do {
+                signature = try PIFInputsSignature(
+                    graph: try await self.getPackageGraph(),
+                    buildParameters: self.buildParameters,
+                    hostBuildParameters: self.hostBuildParameters,
+                    pluginConfiguration: self.pluginConfiguration,
+                    fileSystem: self.fileSystem
+                )
+            } catch {
+                self.observabilityScope.emit(
+                    debug: "Failed to compute the PIF inputs signature",
+                    underlyingError: error
+                )
+            }
+            if let signature,
+               self.fileSystem.exists(pifPath),
+               PIFInputsSignature.recorded(forPIFAt: pifPath, fileSystem: self.fileSystem) == signature
+            {
+                self.observabilityScope.emit(debug: "Reusing \(pifPath) because its inputs haven't changed")
+                return
+            }
+        }
+
+        // Remove the recorded signature before writing the PIF, so a PIF is never reused with a signature that wasn't
+        // recorded for it.
+        try PIFInputsSignature.removeRecord(forPIFAt: pifPath, fileSystem: self.fileSystem)
+
+        let result = try await self.generatePIFAndAccompanyingMetadata(preserveStructure: false)
+        try self.fileSystem.writeIfChanged(path: pifPath, string: result.pif)
+
+        // Don't reuse a PIF generated with prebuild commands, which have to run before every build, or one whose
+        // generation reported errors.
+        if let signature, !result.ranPrebuildCommands, !self.observabilityScope.errorsReported {
+            do {
+                try signature.record(forPIFAt: pifPath, fileSystem: self.fileSystem)
+            } catch {
+                self.observabilityScope.emit(debug: "Failed to record the PIF inputs signature", underlyingError: error)
+            }
+        }
     }
 
     package struct LongLivedBuildServiceSession {
