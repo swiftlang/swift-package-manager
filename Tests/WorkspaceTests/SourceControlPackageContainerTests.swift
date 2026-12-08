@@ -634,6 +634,18 @@ final class SourceControlPackageContainerTests: XCTestCase {
                 XCTAssertMatch(error.repository.description, .suffix("SomePackage"))
                 XCTAssertMatch(error.reference, "535f4cb5b4a0872fa691473e82d7b27b9894df00")
             }
+
+            // The same for a 64-character commit hash, as used by SHA-256 repositories.
+            do { _ = try await container.getDependencies(at: "535f4cb5b4a0872fa691473e82d7b27b9894df00535f4cb5b4a0872fa691473e", productFilter: .everything) }
+            catch let error as SourceControlPackageContainer.GetDependenciesError {
+                XCTAssertMatch(error.description, .prefix("could not find the commit 535f4cb5b4a0872fa691473e82d7b27b9894df00535f4cb5b4a0872fa691473e"))
+            }
+
+            // A hex string of another length is taken as a branch name.
+            do { _ = try await container.getDependencies(at: "535f4cb5b4a0872fa691473e82d7b27b9894df00535f4cb5b4a0872fa691473", productFilter: .everything) }
+            catch let error as SourceControlPackageContainer.GetDependenciesError {
+                XCTAssertMatch(error.description, .prefix("could not find a branch named ‘535f4cb5b4a0872fa691473e82d7b27b9894df00535f4cb5b4a0872fa691473’"))
+            }
         }
     }
 
