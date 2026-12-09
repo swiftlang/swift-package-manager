@@ -18,6 +18,7 @@ public import enum PackageModel.PackageDependency
 public import struct PackageModel.EnabledTrait
 public import struct PackageModel.EnabledTraits
 public import enum PackageModel.TraitError
+public import enum PackageModel.MultiMajorVersions
 public import class Basics.ObservabilityScope
 public import Basics
 
@@ -84,7 +85,9 @@ extension Workspace {
                 explicitlyEnabledTraits,
                 setBy: .package(.init(parent))
             )
-            self.enabledTraitsMap[dependency.identity] = enabledTraits
+            // Keyed by the scoped identity (`pkg@major`) so it matches the identity the dependency's manifest is loaded
+            // under (`manifest.packageIdentity`). Without the multiple-major-versions prototype this equals `identity`.
+            self.enabledTraitsMap[dependency.majorVersionIdentity] = enabledTraits
         } else {
             // Parent didn't specify traits - it wants the dependency to use its defaults.
             // Explicitly register "default" with this parent as the setter.
@@ -94,7 +97,7 @@ extension Workspace {
                 ["default"],
                 setBy: .package(.init(parent))
             )
-            self.enabledTraitsMap[dependency.identity] = defaultTraits
+            self.enabledTraitsMap[dependency.majorVersionIdentity] = defaultTraits
         }
     }
 

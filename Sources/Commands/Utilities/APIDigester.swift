@@ -335,3 +335,15 @@ extension SerializedDiagnostics.SourceLocation {
 }
 
 extension SerializedDiagnostics.SourceLocation: @retroactive DiagnosticLocation {}
+
+extension ObservabilityMetadata {
+    /// Creates metadata pointing at the location of a serialized diagnostic.
+    package static func serializedDiagnosticLocation(filename: String, line: UInt64) -> ObservabilityMetadata? {
+        guard let path = try? AbsolutePath(validating: filename) else {
+            return nil
+        }
+        var metadata = ObservabilityMetadata()
+        metadata.fileLocation = .init(path, line: line < Int.max ? Int(line) : .none)
+        return metadata
+    }
+}

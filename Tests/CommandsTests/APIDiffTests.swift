@@ -684,4 +684,28 @@ struct APIDiffTests {
             #expect(error.stdout.contains("`swift package experimental-api-diff` has been renamed to `swift package diagnose-api-breaking-changes`"))
         }
     }
+
+    @Test(
+        .tags(
+            .Feature.Command.Package.DiagnoseApiBreakingChanges,
+        ),
+    )
+    func serializedDiagnosticLocationWithFilePath() throws {
+        let file = AbsolutePath.root.appending(components: "src", "Foo.swift")
+        let metadata = try #require(
+            ObservabilityMetadata.serializedDiagnosticLocation(filename: file.pathString, line: 12)
+        )
+        #expect(metadata.fileLocation == FileLocation(file, line: 12))
+    }
+
+    @Test(
+        .tags(
+            .Feature.Command.Package.DiagnoseApiBreakingChanges,
+        ),
+        .bug("https://github.com/swiftlang/swift-package-manager/issues/10868"),
+        arguments: ["Swift.AnyHashable", "<compiler-generated>", ""],
+    )
+    func serializedDiagnosticLocationWithoutFilePath(filename: String) {
+        #expect(ObservabilityMetadata.serializedDiagnosticLocation(filename: filename, line: 2) == nil)
+    }
 }

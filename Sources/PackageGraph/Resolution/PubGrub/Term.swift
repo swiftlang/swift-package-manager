@@ -88,6 +88,8 @@ public struct Term: Equatable, Hashable {
         }
 
         guard let versionIntersection = intersection, versionIntersection != .empty else {
+            // Majors are separated up front by `scopedToHighestMajor`, so the solver never sees two majors of one
+            // package on the same node: an empty intersection is an ordinary conflict.
             return nil
         }
 
