@@ -308,7 +308,7 @@ internal final class SourceControlPackageContainer: PackageContainer, CustomStri
                     )
                 } else {
                     // Revision does not exist, so we customize the error.
-                    let isBranchRev = revision.wholeMatch(of: #/[[:xdigit:]]{40}/#) == nil
+                    let isBranchRev = revision.wholeMatch(of: #/[[:xdigit:]]{40}|[[:xdigit:]]{64}/#) == nil
                     let errorMessage = "could not find " + (isBranchRev ? "a branch named ‘\(revision)’" : "the commit \(revision)")
                     let mainBranchExists = (try? repository.resolveRevision(identifier: "main")) != nil
                     let suggestion = (revision == "master" && mainBranchExists) ? "did you mean ‘main’?" : nil          //ignore-unacceptable-language

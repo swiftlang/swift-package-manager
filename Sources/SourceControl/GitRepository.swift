@@ -480,7 +480,8 @@ public final class GitRepository: Repository, WorkingCheckout {
         ///
         /// - Returns; The hash, or nil if the identifier is invalid.
         init?<C: Collection>(asciiBytes bytes: C) where C.Iterator.Element == UInt8 {
-            if bytes.count != 40 {
+            // 40 characters for SHA-1 repositories, 64 for SHA-256.
+            if bytes.count != 40 && bytes.count != 64 {
                 return nil
             }
             for byte in bytes {
@@ -1212,8 +1213,8 @@ public final class GitRepository: Repository, WorkingCheckout {
             //   `mode type hash\tname`
             //
             // where `mode` is the 6-byte octal file mode, `type` is a 4-byte or 6-byte
-            // type ("blob", "tree", "commit"), `hash` is the hash, and the remainder of
-            // the entry is the file name.
+            // type ("blob", "tree", "commit"), `hash` is the 40-byte (SHA-1) or 64-byte
+            // (SHA-256) hash, and the remainder of the entry is the file name.
             let bytes = ByteString(encodingAsUTF8: entry)
             let expectedBytesCount = 6 + 1 + 4 + 1 + 40 + 1
             guard bytes.count > expectedBytesCount,
@@ -1221,7 +1222,7 @@ public final class GitRepository: Repository, WorkingCheckout {
                   // Search for the second space since `type` is of variable length.
                   let secondSpace = bytes.contents[6 + 1 ..< bytes.contents.endIndex].firstIndex(of: UInt8(ascii: " ")),
                   bytes.contents[secondSpace] == UInt8(ascii: " "),
-                  bytes.contents[secondSpace + 1 + 40] == UInt8(ascii: "\t")
+                  let tab = bytes.contents[(secondSpace + 1)...].firstIndex(of: UInt8(ascii: "\t"))
             else {
                 throw GitInterfaceError.malformedResponse("unexpected tree entry '\(entry)' in '\(text)'")
             }
@@ -1231,8 +1232,8 @@ public final class GitRepository: Repository, WorkingCheckout {
                 (acc << 3) | (Int(char) - Int(UInt8(ascii: "0")))
             }
             guard let type = Tree.Entry.EntryType(mode: mode),
-                  let hash = Hash(asciiBytes: bytes.contents[(secondSpace + 1) ..< (secondSpace + 1 + 40)]),
-                  let name = ByteString(bytes.contents[(secondSpace + 1 + 40 + 1) ..< bytes.count]).validDescription
+                  let hash = Hash(asciiBytes: bytes.contents[(secondSpace + 1) ..< tab]),
+                  let name = ByteString(bytes.contents[(tab + 1) ..< bytes.count]).validDescription
             else {
                 throw GitInterfaceError.malformedResponse("unexpected tree entry '\(entry)' in '\(text)'")
             }
