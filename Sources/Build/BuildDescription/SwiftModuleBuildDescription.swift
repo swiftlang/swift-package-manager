@@ -815,6 +815,17 @@ public final class SwiftModuleBuildDescription {
     }
 
     func writeOutputFileMap(to path: AbsolutePath) throws {
+        try self.writeOutputFileMap(self.outputFileMapContents(), to: path)
+    }
+
+    func writeOutputFileMap(_ contents: String, to path: AbsolutePath) throws {
+        try fileSystem.createDirectory(path.parentDirectory, recursive: true)
+        try self.fileSystem.writeFileContents(path, bytes: .init(encodingAsUTF8: contents), atomically: true)
+    }
+
+    /// Returns the contents of the output file map. Also creates the directories for the SIL, IR and optimization
+    /// record outputs it requests, and reports where they are written.
+    func outputFileMapContents() throws -> String {
         let primateDepsPath = self.tempsPath.appending("primary.swiftdeps")
 
         var content =
@@ -986,8 +997,7 @@ public final class SwiftModuleBuildDescription {
             observabilityScope.emit(info: "Writing optimization records to: \(self.tempsPath)")
         }
 
-        try fileSystem.createDirectory(path.parentDirectory, recursive: true)
-        try self.fileSystem.writeFileContents(path, bytes: .init(encodingAsUTF8: content), atomically: true)
+        return content
     }
 
     /// Returns the path for SIL output file.

@@ -28,6 +28,7 @@ public enum WriteAuxiliary {
         EntitlementPlist.self,
         LinkFileList.self,
         SourcesFileList.self,
+        OutputFileMap.self,
         SwiftGetVersion.self,
         XCTestInfoPlist.self,
         EmbeddedResources.self,
@@ -110,6 +111,25 @@ public enum WriteAuxiliary {
                 .joined(separator: "\n")
             contents.append("\n")
             return contents
+        }
+    }
+
+    public struct OutputFileMap: AuxiliaryFileType {
+        public static let name = "output-file-map"
+
+        public static func computeInputs(contents: String) -> [Node] {
+            [.virtual(Self.name), .virtual(contents)]
+        }
+
+        public static func getFileContents(inputs: [Node]) throws -> String {
+            guard let contents = inputs.last?.extractedVirtualNodeName else {
+                throw Error.undefinedContents
+            }
+            return contents
+        }
+
+        private enum Error: Swift.Error {
+            case undefinedContents
         }
     }
 
@@ -293,6 +313,13 @@ public struct LLBuildManifest {
         let inputs = WriteAuxiliary.SourcesFileList.computeInputs(sources: sources)
         let tool = WriteAuxiliaryFile(inputs: inputs, outputFilePath: sourcesFileListPath)
         let name = sourcesFileListPath.pathString
+        addCommand(name: name, tool: tool)
+    }
+
+    public mutating func addWriteOutputFileMapCommand(contents: String, outputFileMapPath: Basics.AbsolutePath) {
+        let inputs = WriteAuxiliary.OutputFileMap.computeInputs(contents: contents)
+        let tool = WriteAuxiliaryFile(inputs: inputs, outputFilePath: outputFileMapPath)
+        let name = outputFileMapPath.pathString
         addCommand(name: name, tool: tool)
     }
 
