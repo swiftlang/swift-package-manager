@@ -523,6 +523,17 @@ extension ProductSetting.IOSAppInfo.AppCategory {
 }
 #endif
 
+extension PackageModel.ProductDeprecation.PackageLocator {
+    init(_ locator: Serialization.Product.Deprecation.PackageLocator) {
+        switch locator {
+        case .url(let url):
+            self = .url(url)
+        case .registry(let id):
+            self = .registry(id: id)
+        }
+    }
+}
+
 extension ProductDescription {
     init(_ product: Serialization.Product) throws {
         let productType: ProductType
@@ -539,11 +550,11 @@ extension ProductDescription {
             let modelReplacement = wire.replacement.map { r -> PackageModel.ProductDeprecation.Replacement in
                 switch r {
                 case .renamed(let product, let package):
-                    return .renamed(product, package: package)
+                    return .renamed(product, package: package.map(PackageModel.ProductDeprecation.PackageLocator.init))
                 }
             }
             return PackageModel.ProductDeprecation(
-                message: wire.message,
+                reason: wire.reason,
                 replacement: modelReplacement,
             )
         }

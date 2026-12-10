@@ -1547,16 +1547,16 @@ private final class ResolvedPackageBuilder: ResolvedBuilder<ResolvedPackage> {
 /// Formats the diagnostic text for a deprecated product consumed by a target,
 /// matching the wording specified in the proposal:
 ///
-/// `product 'X' from package 'Y' is unsupported[: <message> [Use 'N' instead.| Use 'N' from package 'P' instead.]]`
+/// `product 'X' from package 'Y' is deprecated[: <reason> [Use 'N' instead.| Use 'N' from package 'P' instead.| Use 'N' from the package at 'U' instead.]]`
 internal func formatProductDeprecationDiagnostic(
     product: Product,
     producingPackage: PackageIdentity,
     deprecation: ProductDeprecation,
 ) -> String {
-    var text = "product '\(product.name)' from package '\(producingPackage.description)' is unsupported"
+    var text = "product '\(product.name)' from package '\(producingPackage.description)' is deprecated"
     var trailing: [String] = []
-    if let message = deprecation.message, !message.isEmpty {
-        trailing.append(message)
+    if let reason = deprecation.reason, !reason.isEmpty {
+        trailing.append(reason)
     }
     if let replacement = deprecation.replacement {
         trailing.append(replacement.formattedInstruction)

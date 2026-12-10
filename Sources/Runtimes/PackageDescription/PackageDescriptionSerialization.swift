@@ -261,8 +261,47 @@ enum Serialization {
         }
 
         struct Deprecation: Codable {
+            enum PackageLocator: Codable, Equatable {
+                case url(String)
+                case registry(id: String)
+
+                private enum CodingKeys: String, CodingKey {
+                    case kind
+                    case url
+                    case id
+                }
+
+                private enum Kind: String, Codable {
+                    case url
+                    case registry
+                }
+
+                func encode(to encoder: Encoder) throws {
+                    var container = encoder.container(keyedBy: CodingKeys.self)
+                    switch self {
+                    case .url(let url):
+                        try container.encode(Kind.url, forKey: .kind)
+                        try container.encode(url, forKey: .url)
+                    case .registry(let id):
+                        try container.encode(Kind.registry, forKey: .kind)
+                        try container.encode(id, forKey: .id)
+                    }
+                }
+
+                init(from decoder: Decoder) throws {
+                    let container = try decoder.container(keyedBy: CodingKeys.self)
+                    let kind = try container.decode(Kind.self, forKey: .kind)
+                    switch kind {
+                    case .url:
+                        self = .url(try container.decode(String.self, forKey: .url))
+                    case .registry:
+                        self = .registry(id: try container.decode(String.self, forKey: .id))
+                    }
+                }
+            }
+
             enum Replacement: Codable {
-                case renamed(_ product: String, package: String? = nil)
+                case renamed(_ product: String, package: PackageLocator? = nil)
 
                 private enum CodingKeys: String, CodingKey {
                     case kind
@@ -291,13 +330,13 @@ enum Serialization {
                     case .renamed:
                         self = .renamed(
                             try container.decode(String.self, forKey: .product),
-                            package: try container.decodeIfPresent(String.self, forKey: .package),
+                            package: try container.decodeIfPresent(PackageLocator.self, forKey: .package),
                         )
                     }
                 }
             }
 
-            let message: String?
+            let reason: String?
             let replacement: Replacement?
         }
 

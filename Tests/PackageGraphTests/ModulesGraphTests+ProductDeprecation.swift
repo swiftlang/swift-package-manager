@@ -74,7 +74,7 @@ extension ModulesGraphTests {
                                 type: .library(.automatic),
                                 targets: ["PaperLegacy"],
                                 deprecation: ProductDeprecation(
-                                    message: "PaperLegacy is superseded by Paper.",
+                                    reason: "PaperLegacy is superseded by Paper.",
                                     replacement: .renamed("Paper"),
                                 ),
                             ),
@@ -90,7 +90,7 @@ extension ModulesGraphTests {
 
             try expectDiagnostics(observability.diagnostics) { result in
                 result.check(
-                    diagnostic: "product 'PaperLegacy' from package 'producer' is unsupported: PaperLegacy is superseded by Paper. Use 'Paper' instead.",
+                    diagnostic: "product 'PaperLegacy' from package 'producer' is deprecated: PaperLegacy is superseded by Paper. Use 'Paper' instead.",
                     severity: .warning,
                 )
             }
@@ -134,8 +134,8 @@ extension ModulesGraphTests {
                                 type: .executable,
                                 targets: ["paper-tool-old"],
                                 deprecation: ProductDeprecation(
-                                    message: "Migrate to the standalone paper-tools package.",
-                                    replacement: .renamed("paper-tool", package: "paper-tools"),
+                                    reason: "Migrate to the standalone paper-tools package.",
+                                    replacement: .renamed("paper-tool", package: .registry(id: "paper-tools")),
                                 ),
                             ),
                         ],
@@ -149,7 +149,7 @@ extension ModulesGraphTests {
 
             try expectDiagnostics(observability.diagnostics) { result in
                 result.check(
-                    diagnostic: "product 'paper-tool-old' from package 'producer' is unsupported: Migrate to the standalone paper-tools package. Use 'paper-tool' from package 'paper-tools' instead.",
+                    diagnostic: "product 'paper-tool-old' from package 'producer' is deprecated: Migrate to the standalone paper-tools package. Use 'paper-tool' from package 'paper-tools' instead.",
                     severity: .warning,
                 )
             }
@@ -193,7 +193,7 @@ extension ModulesGraphTests {
                                 type: .library(.automatic),
                                 targets: ["PaperExperimental"],
                                 deprecation: ProductDeprecation(
-                                    message: "PaperExperimental is going away with no replacement.",
+                                    reason: "PaperExperimental is going away with no replacement.",
                                     replacement: nil,
                                 ),
                             ),
@@ -208,7 +208,7 @@ extension ModulesGraphTests {
 
             try expectDiagnostics(observability.diagnostics) { result in
                 result.check(
-                    diagnostic: "product 'PaperExperimental' from package 'producer' is unsupported: PaperExperimental is going away with no replacement.",
+                    diagnostic: "product 'PaperExperimental' from package 'producer' is deprecated: PaperExperimental is going away with no replacement.",
                     severity: .warning,
                 )
             }
@@ -252,7 +252,7 @@ extension ModulesGraphTests {
                                 type: .library(.automatic),
                                 targets: ["Bare"],
                                 deprecation: ProductDeprecation(
-                                    message: nil,
+                                    reason: nil,
                                     replacement: nil,
                                 ),
                             ),
@@ -267,7 +267,7 @@ extension ModulesGraphTests {
 
             try expectDiagnostics(observability.diagnostics) { result in
                 result.check(
-                    diagnostic: "product 'Bare' from package 'producer' is unsupported",
+                    diagnostic: "product 'Bare' from package 'producer' is deprecated",
                     severity: .warning,
                 )
             }
@@ -293,7 +293,7 @@ extension ModulesGraphTests {
                                 type: .library(.automatic),
                                 targets: ["PaperLegacy"],
                                 deprecation: ProductDeprecation(
-                                    message: "old",
+                                    reason: "old",
                                     replacement: .renamed("New"),
                                 ),
                             ),
@@ -354,7 +354,7 @@ extension ModulesGraphTests {
                                 type: .library(.automatic),
                                 targets: ["Old"],
                                 deprecation: ProductDeprecation(
-                                    message: "gone",
+                                    reason: "gone",
                                     replacement: nil,
                                 ),
                             ),
@@ -369,7 +369,7 @@ extension ModulesGraphTests {
 
             try expectDiagnostics(observability.diagnostics) { result in
                 result.check(
-                    diagnostic: "product 'Old' from package 'producer' is unsupported: gone",
+                    diagnostic: "product 'Old' from package 'producer' is deprecated: gone",
                     severity: .error,
                 )
             }
@@ -415,7 +415,7 @@ extension ModulesGraphTests {
                                 type: .library(.automatic),
                                 targets: ["Old"],
                                 deprecation: ProductDeprecation(
-                                    message: "gone",
+                                    reason: "gone",
                                     replacement: nil,
                                 ),
                             ),
@@ -431,7 +431,7 @@ extension ModulesGraphTests {
 
             try expectDiagnostics(observability.diagnostics) { result in
                 result.check(
-                    diagnostic: "product 'Old' from package 'producer' is unsupported: gone",
+                    diagnostic: "product 'Old' from package 'producer' is deprecated: gone",
                     severity: .error,
                 )
             }
@@ -477,7 +477,7 @@ extension ModulesGraphTests {
                                 type: .plugin,
                                 targets: ["OldPlugin"],
                                 deprecation: ProductDeprecation(
-                                    message: nil,
+                                    reason: nil,
                                     replacement: .renamed("NewPlugin"),
                                 ),
                             ),
@@ -496,7 +496,7 @@ extension ModulesGraphTests {
 
             try expectDiagnostics(observability.diagnostics) { result in
                 result.check(
-                    diagnostic: "product 'OldPlugin' from package 'producer' is unsupported: Use 'NewPlugin' instead.",
+                    diagnostic: "product 'OldPlugin' from package 'producer' is deprecated: Use 'NewPlugin' instead.",
                     severity: .warning,
                 )
             }
@@ -550,7 +550,7 @@ extension ModulesGraphTests {
                                 type: .library(.automatic),
                                 targets: ["Old"],
                                 deprecation: ProductDeprecation(
-                                    message: "gone",
+                                    reason: "gone",
                                     replacement: nil,
                                 ),
                             ),
@@ -565,7 +565,7 @@ extension ModulesGraphTests {
 
             try expectDiagnostics(observability.diagnostics) { result in
                 result.check(
-                    diagnostic: "product 'Old' from package 'producer' is unsupported: gone",
+                    diagnostic: "product 'Old' from package 'producer' is deprecated: gone",
                     severity: .warning,
                 )
             }
@@ -621,7 +621,7 @@ extension ModulesGraphTests {
                                 type: .library(.automatic),
                                 targets: ["Old"],
                                 deprecation: ProductDeprecation(
-                                    message: "gone",
+                                    reason: "gone",
                                     replacement: nil,
                                 ),
                             ),
@@ -636,7 +636,7 @@ extension ModulesGraphTests {
 
             try expectDiagnostics(observability.diagnostics) { result in
                 result.check(
-                    diagnostic: "product 'Old' from package 'producer' is unsupported: gone",
+                    diagnostic: "product 'Old' from package 'producer' is deprecated: gone",
                     severity: .warning,
                 )
             }
@@ -689,7 +689,7 @@ extension ModulesGraphTests {
                                 type: .library(.automatic),
                                 targets: ["Old"],
                                 deprecation: ProductDeprecation(
-                                    message: "gone",
+                                    reason: "gone",
                                     replacement: nil,
                                 ),
                             ),
@@ -704,7 +704,7 @@ extension ModulesGraphTests {
 
             try expectDiagnostics(observability.diagnostics) { result in
                 result.check(
-                    diagnostic: "product 'Old' from package 'producer' is unsupported: gone",
+                    diagnostic: "product 'Old' from package 'producer' is deprecated: gone",
                     severity: .warning,
                 )
             }
@@ -763,7 +763,7 @@ extension ModulesGraphTests {
                                 type: .library(.automatic),
                                 targets: ["Old"],
                                 deprecation: ProductDeprecation(
-                                    message: "gone",
+                                    reason: "gone",
                                     replacement: nil,
                                 ),
                             ),
@@ -779,11 +779,11 @@ extension ModulesGraphTests {
             // One error (from ConsumerStrict) and one warning (from ConsumerLoose).
             try expectDiagnostics(observability.diagnostics) { result in
                 result.checkUnordered(
-                    diagnostic: "product 'Old' from package 'producer' is unsupported: gone",
+                    diagnostic: "product 'Old' from package 'producer' is deprecated: gone",
                     severity: .error,
                 )
                 result.checkUnordered(
-                    diagnostic: "product 'Old' from package 'producer' is unsupported: gone",
+                    diagnostic: "product 'Old' from package 'producer' is deprecated: gone",
                     severity: .warning,
                 )
             }
@@ -845,7 +845,7 @@ extension ModulesGraphTests {
                                 type: .library(.automatic),
                                 targets: ["OldA"],
                                 deprecation: ProductDeprecation(
-                                    message: "OldA is gone.",
+                                    reason: "OldA is gone.",
                                     replacement: .renamed("NewA"),
                                 ),
                             ),
@@ -854,7 +854,7 @@ extension ModulesGraphTests {
                                 type: .library(.automatic),
                                 targets: ["OldB"],
                                 deprecation: ProductDeprecation(
-                                    message: "OldB is gone.",
+                                    reason: "OldB is gone.",
                                     replacement: .renamed("NewB"),
                                 ),
                             ),
@@ -873,11 +873,11 @@ extension ModulesGraphTests {
             // own escalation setting.
             try expectDiagnostics(observability.diagnostics) { result in
                 result.checkUnordered(
-                    diagnostic: "product 'OldA' from package 'producer' is unsupported: OldA is gone. Use 'NewA' instead.",
+                    diagnostic: "product 'OldA' from package 'producer' is deprecated: OldA is gone. Use 'NewA' instead.",
                     severity: .error,
                 )
                 result.checkUnordered(
-                    diagnostic: "product 'OldB' from package 'producer' is unsupported: OldB is gone. Use 'NewB' instead.",
+                    diagnostic: "product 'OldB' from package 'producer' is deprecated: OldB is gone. Use 'NewB' instead.",
                     severity: .warning,
                 )
             }
@@ -930,7 +930,7 @@ extension ModulesGraphTests {
                                 type: .library(.automatic),
                                 targets: ["Old"],
                                 deprecation: ProductDeprecation(
-                                    message: "gone",
+                                    reason: "gone",
                                     replacement: nil,
                                 ),
                             ),
@@ -946,7 +946,7 @@ extension ModulesGraphTests {
 
             try expectDiagnostics(observability.diagnostics) { result in
                 result.check(
-                    diagnostic: "product 'Old' from package 'producer' is unsupported: gone",
+                    diagnostic: "product 'Old' from package 'producer' is deprecated: gone",
                     severity: .error,
                 )
             }
@@ -972,7 +972,7 @@ extension ModulesGraphTests {
                                 type: .library(.automatic),
                                 targets: ["Old"],
                                 deprecation: ProductDeprecation(
-                                    message: "gone",
+                                    reason: "gone",
                                     replacement: nil,
                                 ),
                             ),

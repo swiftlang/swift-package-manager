@@ -11,24 +11,24 @@ let package = Package(
         .library(
             name: "PaperLegacy",
             targets: ["PaperLegacy"],
-            deprecated: .unsupported(
-                message: "PaperLegacy is superseded by Paper.",
+            availability: .deprecated(
+                reason: "PaperLegacy is superseded by Paper.",
                 replacement: .renamed("Paper"),
             ),
         ),
         .library(
             name: "PaperExperimental",
             targets: ["PaperExperimental"],
-            deprecated: .unsupported(
-                message: "PaperExperimental is going away with no replacement.",
+            availability: .deprecated(
+                reason: "PaperExperimental is going away with no replacement.",
             ),
         ),
         .executable(
             name: "paper-tool-old",
             targets: ["paper-tool-old"],
-            deprecated: .unsupported(
-                message: "Migrate to the standalone paper-tools package.",
-                replacement: .renamed("paper-tool", package: "paper-tools"),
+            availability: .deprecated(
+                reason: "Migrate to the standalone paper-tools package.",
+                replacement: .renamed("paper-tool", in: .registry(id: "paper-tools")),
             ),
         ),
     ],

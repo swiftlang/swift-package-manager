@@ -167,8 +167,8 @@ final class PackageDescriptionNextLoadingTests: PackageDescriptionLoadingTests {
                     .library(
                         name: "Old",
                         targets: ["Old"],
-                        deprecated: .unsupported(
-                            message: "Use New instead.",
+                        availability: .deprecated(
+                            reason: "Use New instead.",
                             replacement: .renamed("New")
                         )
                     ),
@@ -185,7 +185,7 @@ final class PackageDescriptionNextLoadingTests: PackageDescriptionLoadingTests {
         let product = try XCTUnwrap(manifest.products.first)
         XCTAssertEqual(product.name, "Old")
         let deprecation = try XCTUnwrap(product.deprecation)
-        XCTAssertEqual(deprecation.message, "Use New instead.")
+        XCTAssertEqual(deprecation.reason, "Use New instead.")
         XCTAssertEqual(deprecation.replacement, .renamed("New"))
     }
 
@@ -198,9 +198,9 @@ final class PackageDescriptionNextLoadingTests: PackageDescriptionLoadingTests {
                     .library(
                         name: "Old",
                         targets: ["Old"],
-                        deprecated: .unsupported(
-                            message: "Migrate to OtherPkg.",
-                            replacement: .renamed("OtherProduct", package: "other-pkg")
+                        availability: .deprecated(
+                            reason: "Migrate to OtherPkg.",
+                            replacement: .renamed("OtherProduct", in: .registry(id: "other-pkg"))
                         )
                     ),
                 ],
@@ -217,11 +217,11 @@ final class PackageDescriptionNextLoadingTests: PackageDescriptionLoadingTests {
         let deprecation = try XCTUnwrap(product.deprecation)
         XCTAssertEqual(
             deprecation.replacement,
-            .renamed("OtherProduct", package: "other-pkg")
+            .renamed("OtherProduct", package: .registry(id: "other-pkg"))
         )
     }
 
-    func testProductDeprecationOnLibraryWithoutReplacement() async throws {
+    func testProductDeprecationOnLibraryWithCrossPackageURLReplacement() async throws {
         let content = """
             import PackageDescription
             let package = Package(
@@ -230,8 +230,9 @@ final class PackageDescriptionNextLoadingTests: PackageDescriptionLoadingTests {
                     .library(
                         name: "Old",
                         targets: ["Old"],
-                        deprecated: .unsupported(
-                            message: "Retired with no replacement."
+                        availability: .deprecated(
+                            reason: "Migrate to OtherPkg.",
+                            replacement: .renamed("OtherProduct", in: .url("https://example.com/other-pkg"))
                         )
                     ),
                 ],
@@ -246,11 +247,13 @@ final class PackageDescriptionNextLoadingTests: PackageDescriptionLoadingTests {
 
         let product = try XCTUnwrap(manifest.products.first)
         let deprecation = try XCTUnwrap(product.deprecation)
-        XCTAssertEqual(deprecation.message, "Retired with no replacement.")
-        XCTAssertNil(deprecation.replacement)
+        XCTAssertEqual(
+            deprecation.replacement,
+            .renamed("OtherProduct", package: .url("https://example.com/other-pkg"))
+        )
     }
 
-    func testProductDeprecationOnLibraryWithEmptyUnsupported() async throws {
+    func testProductDeprecationOnLibraryWithoutReplacement() async throws {
         let content = """
             import PackageDescription
             let package = Package(
@@ -259,7 +262,9 @@ final class PackageDescriptionNextLoadingTests: PackageDescriptionLoadingTests {
                     .library(
                         name: "Old",
                         targets: ["Old"],
-                        deprecated: .unsupported()
+                        availability: .deprecated(
+                            reason: "Retired with no replacement."
+                        )
                     ),
                 ],
                 targets: [
@@ -273,7 +278,34 @@ final class PackageDescriptionNextLoadingTests: PackageDescriptionLoadingTests {
 
         let product = try XCTUnwrap(manifest.products.first)
         let deprecation = try XCTUnwrap(product.deprecation)
-        XCTAssertNil(deprecation.message)
+        XCTAssertEqual(deprecation.reason, "Retired with no replacement.")
+        XCTAssertNil(deprecation.replacement)
+    }
+
+    func testProductDeprecationOnLibraryWithEmptyDeprecated() async throws {
+        let content = """
+            import PackageDescription
+            let package = Package(
+                name: "Test",
+                products: [
+                    .library(
+                        name: "Old",
+                        targets: ["Old"],
+                        availability: .deprecated()
+                    ),
+                ],
+                targets: [
+                    .target(name: "Old"),
+                ]
+            )
+            """
+        let observability = ObservabilitySystem.makeForTesting()
+        let (manifest, _) = try await loadAndValidateManifest(content, observabilityScope: observability.topScope)
+        XCTAssertNoDiagnostics(observability.diagnostics)
+
+        let product = try XCTUnwrap(manifest.products.first)
+        let deprecation = try XCTUnwrap(product.deprecation)
+        XCTAssertNil(deprecation.reason)
         XCTAssertNil(deprecation.replacement)
     }
 
@@ -286,9 +318,9 @@ final class PackageDescriptionNextLoadingTests: PackageDescriptionLoadingTests {
                     .executable(
                         name: "old-tool",
                         targets: ["old-tool"],
-                        deprecated: .unsupported(
-                            message: "Use new-tool instead.",
-                            replacement: .renamed("new-tool", package: "tools")
+                        availability: .deprecated(
+                            reason: "Use new-tool instead.",
+                            replacement: .renamed("new-tool", in: .registry(id: "tools"))
                         )
                     ),
                 ],
@@ -304,10 +336,10 @@ final class PackageDescriptionNextLoadingTests: PackageDescriptionLoadingTests {
         let product = try XCTUnwrap(manifest.products.first)
         XCTAssertEqual(product.type, .executable)
         let deprecation = try XCTUnwrap(product.deprecation)
-        XCTAssertEqual(deprecation.message, "Use new-tool instead.")
+        XCTAssertEqual(deprecation.reason, "Use new-tool instead.")
         XCTAssertEqual(
             deprecation.replacement,
-            .renamed("new-tool", package: "tools")
+            .renamed("new-tool", package: .registry(id: "tools"))
         )
     }
 
@@ -320,8 +352,8 @@ final class PackageDescriptionNextLoadingTests: PackageDescriptionLoadingTests {
                     .plugin(
                         name: "OldPlugin",
                         targets: ["OldPlugin"],
-                        deprecated: .unsupported(
-                            message: "Use NewPlugin instead.",
+                        availability: .deprecated(
+                            reason: "Use NewPlugin instead.",
                             replacement: .renamed("NewPlugin")
                         )
                     ),
@@ -344,7 +376,7 @@ final class PackageDescriptionNextLoadingTests: PackageDescriptionLoadingTests {
         XCTAssertEqual(deprecation.replacement, .renamed("NewPlugin"))
     }
 
-    func testProductWithoutDeprecatedParameterHasNilDeprecation() async throws {
+    func testProductWithDefaultAvailabilityHasNilDeprecation() async throws {
         let content = """
             import PackageDescription
             let package = Package(

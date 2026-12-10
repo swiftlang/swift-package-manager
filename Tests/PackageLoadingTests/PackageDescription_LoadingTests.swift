@@ -32,7 +32,7 @@ struct PackageDescriptionLoadingTestsST {
             ToolsVersion.v6_4,
         ]
     )
-    func productDeprecatedParameterUnavailableAtV6_2(
+    func productAvailabilityParameterUnavailableAtV6_2(
         toolVersion: ToolsVersion,
     ) async throws {
         let content = """
@@ -43,7 +43,7 @@ struct PackageDescriptionLoadingTestsST {
                     .library(
                         name: "Foo",
                         targets: ["Foo"],
-                        deprecated: .unsupported(message: "not yet available")
+                        availability: .deprecated(reason: "not yet available")
                     ),
                 ],
                 targets: [

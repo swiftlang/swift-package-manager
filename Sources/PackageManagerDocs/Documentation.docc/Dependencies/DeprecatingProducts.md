@@ -12,11 +12,12 @@ retired entirely. Swift Package Manager lets you record that intent
 directly in `Package.swift`, so consumers see a diagnostic at build time
 and can survey the state of their dependency graph on demand.
 
-Use the `deprecated:` parameter on `.library(...)`, `.executable(...)`, or
-`.plugin(...)` to mark a product as unsupported. The parameter accepts a
-value produced by `Product.Deprecation.unsupported(message:replacement:)`.
-Both `message:` and `replacement:` are optional — omit them both to signal
-a bare "unsupported" state with no additional guidance.
+Use the `availability:` parameter on `.library(...)`, `.executable(...)`, or
+`.plugin(...)` to describe a product's availability state. The parameter
+accepts a `Product.Availability` value and defaults to `.available`. Mark a
+product as deprecated with `Product.Availability.deprecated(reason:replacement:)`.
+Both `reason:` and `replacement:` are optional — omit them both to signal a
+bare "deprecated" state with no additional guidance.
 
 ```swift
 // swift-tools-version: 6.5
@@ -31,8 +32,8 @@ let package = Package(
         .library(
             name: "PaperLegacy",
             targets: ["PaperLegacy"],
-            deprecated: .unsupported(
-                message: "PaperLegacy is superseded by Paper.",
+            availability: .deprecated(
+                reason: "PaperLegacy is superseded by Paper.",
                 replacement: .renamed("Paper")
             )
         ),
@@ -41,8 +42,8 @@ let package = Package(
         .library(
             name: "PaperExperimental",
             targets: ["PaperExperimental"],
-            deprecated: .unsupported(
-                message: "PaperExperimental is going away with no replacement."
+            availability: .deprecated(
+                reason: "PaperExperimental is going away with no replacement."
             )
         ),
 
@@ -50,9 +51,9 @@ let package = Package(
         .executable(
             name: "paper-tool-old",
             targets: ["paper-tool-old"],
-            deprecated: .unsupported(
-                message: "Migrate to the standalone paper-tools package.",
-                replacement: .renamed("paper-tool", package: "paper-tools")
+            availability: .deprecated(
+                reason: "Migrate to the standalone paper-tools package.",
+                replacement: .renamed("paper-tool", in: .registry(id: "paper-tools"))
             )
         ),
     ],
@@ -65,20 +66,23 @@ let package = Package(
 )
 ```
 
-The `deprecated:` parameter is optional and defaults to `nil`. Existing
-packages are unaffected.
+The `availability:` parameter is optional and defaults to `.available`.
+Existing packages are unaffected.
 
 ### Describing the replacement
 
-`Product.Deprecation.Replacement` has a single factory,
-`.renamed(_ product:package:)`, that identifies the product a consumer
-should adopt in place of the unsupported product.
+`Product.Availability.Replacement` has a single factory,
+`.renamed(_ product:in:)`, that identifies the product a consumer
+should adopt in place of the deprecated product.
 
-- Omit `package:` when the replacement lives in the same package as the
+- Omit `in:` when the replacement lives in the same package as the
   deprecated product. Example: `.renamed("Paper")`.
-- Pass `package:` when the replacement lives in a different package that
-  consumers must already depend on. Example:
-  `.renamed("paper-tool", package: "paper-tools")`.
+- Pass `in:` when the replacement lives in a different package. The
+  locator identifies that package by the same vocabulary
+  `Package.Dependency` uses — `.url(_:)` for source control or
+  `.registry(id:)` for the package registry — independent of whether the
+  current package already depends on it. Example:
+  `.renamed("paper-tool", in: .registry(id: "paper-tools"))`.
 
 Swift Package Manager does not verify that a replacement product actually
 exists in the referenced package — unresolved names are surfaced as-is in
@@ -90,13 +94,15 @@ Swift compiler.
 When a consumer package's target depends on a deprecated product, Swift
 Package Manager emits a warning through its diagnostic system during graph
 resolution. `swift build`, `swift test` and `swift package resolve` all
-surface the diagnostic. The warning text is derived from the `message:`
+surface the diagnostic. The warning text is derived from the `reason:`
 (if any) and the `replacement:` locator:
 
 - Same-package replacement — appended sentence: `Use 'X' instead.`
-- Cross-package replacement — appended sentence:
+- Cross-package replacement, registry locator — appended sentence:
   `Use 'X' from package 'P' instead.`
-- No replacement — no additional sentence; the message alone is emitted.
+- Cross-package replacement, URL locator — appended sentence:
+  `Use 'X' from the package at 'U' instead.`
+- No replacement — no additional sentence; the reason alone is emitted.
 
 The warning is emitted once per consuming target that references the
 deprecated product. It is emitted by SwiftPM itself (not by the Swift
@@ -115,7 +121,7 @@ object on each deprecated product, with the following shape:
 
 ```json
 {
-  "message": "PaperLegacy is superseded by Paper.",
+  "reason": "PaperLegacy is superseded by Paper.",
   "replacement": {
     "kind": "renamed",
     "product": "Paper"
@@ -125,13 +131,15 @@ object on each deprecated product, with the following shape:
 
 The `replacement` object always has `kind: "renamed"` and a `product`
 string. A `package` field is present only when the replacement lives in a
-different package. Products without a `deprecated:` argument have no
+different package, and is itself a discriminated locator object — either
+`{ "kind": "url", "url": "..." }` or `{ "kind": "registry", "id": "..." }`.
+Products with `availability: .available` (the default) have no
 `deprecation` key in the dumped JSON, so existing consumers of
 `dump-package` output are unaffected.
 
 ## Tools-version requirement
 
-Manifests that declare `deprecated:` require a Swift tools-version of
+Manifests that declare `availability:` require a Swift tools-version of
 `6.5` or later. Older tools versions parse the manifest without
 recognizing the parameter, matching how other version-gated `Package.swift`
 API is handled.

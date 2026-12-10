@@ -63,15 +63,15 @@ public class Product {
     /// The name of the package product.
     public let name: String
 
-    /// The deprecation declared for this product, if any.
-    let deprecation: Deprecation?
+    /// The availability state declared for this product.
+    let availability: Availability
 
     init(
         name: String,
-        deprecation: Deprecation? = nil,
+        availability: Availability = .available,
     ) {
         self.name = name
-        self.deprecation = deprecation
+        self.availability = availability
     }
 
     /// The executable product of a Swift package.
@@ -87,13 +87,13 @@ public class Product {
             name: String,
             targets: [String],
             settings: [ProductSetting],
-            deprecation: Deprecation? = nil,
+            availability: Availability = .available,
         ) {
             self.targets = targets
             self.settings = settings
             super.init(
                 name: name,
-                deprecation: deprecation,
+                availability: availability,
             )
         }
     }
@@ -121,13 +121,13 @@ public class Product {
             name: String,
             type: LibraryType? = nil,
             targets: [String],
-            deprecation: Deprecation? = nil,
+            availability: Availability = .available,
         ) {
             self.type = type
             self.targets = targets
             super.init(
                 name: name,
-                deprecation: deprecation,
+                availability: availability,
             )
         }
     }
@@ -140,12 +140,12 @@ public class Product {
         init(
             name: String,
             targets: [String],
-            deprecation: Deprecation? = nil,
+            availability: Availability = .available,
         ) {
             self.targets = targets
             super.init(
                 name: name,
-                deprecation: deprecation,
+                availability: availability,
             )
         }
     }
@@ -219,15 +219,15 @@ public class Product {
     }
 
     /// Creates a library product that a package consumer can adopt, with an optional
-    /// deprecation declaration.
+    /// availability declaration.
     ///
     /// - Parameters:
     ///   - name: The name of the library product.
     ///   - type: The optional type of the library.
     ///   - targets: The targets that are bundled into the library product.
-    ///   - deprecated: An optional ``Product/Deprecation`` value describing the deprecation
-    ///     state of the product. When set, consumers of the product see a warning at
-    ///     build time.
+    ///   - availability: The ``Product/Availability`` state of the product. Defaults to
+    ///     ``Product/Availability/available``. When deprecated, consumers of the product
+    ///     see a warning at build time.
     ///
     /// - Returns: A `Product` instance.
     @available(_PackageDescription, introduced: 999.0)
@@ -235,94 +235,101 @@ public class Product {
         name: String,
         type: Library.LibraryType? = nil,
         targets: [String],
-        deprecated: Deprecation? = nil,
+        availability: Availability = .available,
     ) -> Product {
         return Library(
             name: name,
             type: type,
             targets: targets,
-            deprecation: deprecated,
+            availability: availability,
         )
     }
 
-    /// Creates an executable package product with an optional deprecation declaration.
+    /// Creates an executable package product with an optional availability declaration.
     ///
     /// - Parameters:
     ///   - name: The name of the executable product.
     ///   - targets: The targets to bundle into an executable product.
-    ///   - deprecated: An optional ``Product/Deprecation`` value describing the deprecation
-    ///     state of the product.
+    ///   - availability: The ``Product/Availability`` state of the product. Defaults to
+    ///     ``Product/Availability/available``.
     /// - Returns: A `Product` instance.
     @available(_PackageDescription, introduced: 999.0)
     public static func executable(
         name: String,
         targets: [String],
-        deprecated: Deprecation? = nil,
+        availability: Availability = .available,
     ) -> Product {
         return Executable(
             name: name,
             targets: targets,
             settings: [],
-            deprecation: deprecated,
+            availability: availability,
         )
     }
 
-    /// Defines a plugin product with an optional deprecation declaration.
+    /// Defines a plugin product with an optional availability declaration.
     ///
     /// - Parameters:
     ///   - name: The name of the plugin product.
     ///   - targets: The plugin targets to vend as a product.
-    ///   - deprecated: An optional ``Product/Deprecation`` value describing the deprecation
-    ///     state of the product.
+    ///   - availability: The ``Product/Availability`` state of the product. Defaults to
+    ///     ``Product/Availability/available``.
     /// - Returns: A `Product` instance.
     @available(_PackageDescription, introduced: 999.0)
     public static func plugin(
         name: String,
         targets: [String],
-        deprecated: Deprecation? = nil,
+        availability: Availability = .available,
     ) -> Product {
         return Plugin(
             name: name,
             targets: targets,
-            deprecation: deprecated,
+            availability: availability,
         )
     }
 }
 
 extension Product {
-    /// Describes the deprecation state of a package product.
+    /// Describes the availability state of a package product.
     ///
-    /// Values of this type are constructed exclusively through the static factory below.
+    /// Values of this type are constructed exclusively through the static factories below.
     /// The type intentionally exposes no public properties so future evolution can add
-    /// deprecation metadata without a source or ABI break.
-    public struct Deprecation: Sendable, Equatable {
+    /// new availability states (for example, an "unmaintained" state) without a source or
+     public struct Availability: Sendable, Equatable {
         // Storage is internal so PackageDescriptionSerializationConversion can read it.
-        internal let message: String?
+        internal let reason: String?
         internal let replacement: Replacement?
+        internal let isDeprecated: Bool
 
-        /// Marks a product as unsupported.
+        /// The default state: the product is available and not deprecated.
+        public static var available: Availability {
+            Availability(reason: nil, replacement: nil, isDeprecated: false)
+        }
+
+        /// Marks a product as deprecated.
         ///
         /// - Parameters:
-        ///   - message: A human-readable explanation of the deprecation.
+        ///   - reason: A human-readable explanation of the deprecation.
         ///   - replacement: An optional locator identifying the product consumers should
         ///     adopt instead. When `nil`, the product is retired with no advertised
         ///     replacement.
-        public static func unsupported(
-            message: String? = nil,
+        public static func deprecated(
+            reason: String? = nil,
             replacement: Replacement? = nil,
-        ) -> Deprecation {
-            return Deprecation(
-                message: message,
+        ) -> Availability {
+            return Availability(
+                reason: reason,
                 replacement: replacement,
+                isDeprecated: true,
             )
         }
 
-        /// Identifies the product a consumer should adopt in place of an unsupported product.
+        /// Identifies the product a consumer should adopt in place of a deprecated product.
         ///
-        /// Values of this type are constructed exclusively through the static factories below.
+        /// Values of this type are constructed exclusively through the static factory below.
         public struct Replacement: Sendable, Equatable {
             internal enum Storage: Sendable, Equatable {
-                case renamed(product: String, package: String?)
+                case renamed(product: String, package: PackageLocator?)
             }
             internal let storage: Storage
 
@@ -330,15 +337,37 @@ extension Product {
             ///
             /// - Parameters:
             ///   - product: The name of the replacement product.
-            ///   - package: The identity of the package that vends the replacement.
+            ///   - package: A locator identifying the package that vends the replacement.
             ///     Omit (or pass `nil`) when the replacement lives in the same
             ///     package as the deprecated product.
             public static func renamed(
                 _ product: String,
-                package: String? = nil,
+                in package: PackageLocator? = nil,
             ) -> Replacement {
                 return Replacement(storage: .renamed(product: product, package: package))
             }
+        }
+    }
+
+    /// Identifies a package by the same vocabulary `Package.Dependency` uses, independent
+    /// of whether the current package already depends on it.
+    ///
+    /// Values of this type are constructed exclusively through the static factories below.
+    public struct PackageLocator: Sendable, Equatable {
+        internal enum Storage: Sendable, Equatable {
+            case url(String)
+            case registry(id: String)
+        }
+        internal let storage: Storage
+
+        /// A package identified by source-control URL.
+        public static func url(_ url: String) -> PackageLocator {
+            return PackageLocator(storage: .url(url))
+        }
+
+        /// A package identified by registry identity (`scope.name`).
+        public static func registry(id: String) -> PackageLocator {
+            return PackageLocator(storage: .registry(id: id))
         }
     }
 }

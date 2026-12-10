@@ -41,13 +41,15 @@ struct ProductDeprecationSerializationTests {
     func replacementCrossPackageEncodesToWireFormat() throws {
         let replacement: Serialization.Product.Deprecation.Replacement = .renamed(
             "prod",
-            package: "pkg",
+            package: .registry(id: "pkg"),
         )
         let encoded = try JSONEncoder().encode(replacement)
         let json = try #require(try JSONSerialization.jsonObject(with: encoded) as? [String: Any])
         #expect(json["kind"] as? String == "renamed")
         #expect(json["product"] as? String == "prod")
-        #expect(json["package"] as? String == "pkg")
+        let package = try #require(json["package"] as? [String: Any])
+        #expect(package["kind"] as? String == "registry")
+        #expect(package["id"] as? String == "pkg")
     }
 
     @Test
@@ -68,7 +70,7 @@ struct ProductDeprecationSerializationTests {
 
     @Test
     func replacementCrossPackageDecodesFromWireFormat() throws {
-        let json = #"{"kind":"renamed","product":"prod","package":"pkg"}"#
+        let json = #"{"kind":"renamed","product":"prod","package":{"kind":"registry","id":"pkg"}}"#
         let data = Data(json.utf8)
         let decoded = try JSONDecoder().decode(
             Serialization.Product.Deprecation.Replacement.self,
@@ -79,7 +81,7 @@ struct ProductDeprecationSerializationTests {
             return
         }
         #expect(product == "prod")
-        #expect(package == "pkg")
+        #expect(package == .registry(id: "pkg"))
     }
 
     @Test
@@ -102,7 +104,7 @@ struct ProductDeprecationSerializationTests {
     func replacementCrossPackageRoundTrips() throws {
         let original: Serialization.Product.Deprecation.Replacement = .renamed(
             "q",
-            package: "p",
+            package: .url("https://example.com/p"),
         )
         let encoded = try JSONEncoder().encode(original)
         let decoded = try JSONDecoder().decode(
@@ -114,15 +116,15 @@ struct ProductDeprecationSerializationTests {
             return
         }
         #expect(product == "q")
-        #expect(package == "p")
+        #expect(package == .url("https://example.com/p"))
     }
 
     // MARK: - Serialization.Product.Deprecation Codable
 
     @Test
-    func deprecationWithMessageAndReplacementRoundTrips() throws {
+    func deprecationWithReasonAndReplacementRoundTrips() throws {
         let original = Serialization.Product.Deprecation(
-            message: "Use New instead.",
+            reason: "Use New instead.",
             replacement: .renamed("New"),
         )
         let encoded = try JSONEncoder().encode(original)
@@ -130,7 +132,7 @@ struct ProductDeprecationSerializationTests {
             Serialization.Product.Deprecation.self,
             from: encoded,
         )
-        #expect(decoded.message == "Use New instead.")
+        #expect(decoded.reason == "Use New instead.")
         let replacement = try #require(decoded.replacement)
         guard case .renamed(let product, let package) = replacement else {
             Issue.record("expected .renamed replacement, got \(replacement)")
@@ -141,9 +143,9 @@ struct ProductDeprecationSerializationTests {
     }
 
     @Test
-    func deprecationWithMessageOnlyRoundTrips() throws {
+    func deprecationWithReasonOnlyRoundTrips() throws {
         let original = Serialization.Product.Deprecation(
-            message: "Retired.",
+            reason: "Retired.",
             replacement: nil,
         )
         let encoded = try JSONEncoder().encode(original)
@@ -151,14 +153,14 @@ struct ProductDeprecationSerializationTests {
             Serialization.Product.Deprecation.self,
             from: encoded,
         )
-        #expect(decoded.message == "Retired.")
+        #expect(decoded.reason == "Retired.")
         #expect(decoded.replacement == nil)
     }
 
     @Test
     func deprecationEmptyRoundTrips() throws {
         let original = Serialization.Product.Deprecation(
-            message: nil,
+            reason: nil,
             replacement: nil,
         )
         let encoded = try JSONEncoder().encode(original)
@@ -166,7 +168,7 @@ struct ProductDeprecationSerializationTests {
             Serialization.Product.Deprecation.self,
             from: encoded,
         )
-        #expect(decoded.message == nil)
+        #expect(decoded.reason == nil)
         #expect(decoded.replacement == nil)
     }
 
@@ -190,13 +192,13 @@ struct ProductDeprecationSerializationTests {
             name: "OldLib",
             productType: .library(type: .automatic),
             deprecation: .init(
-                message: "Use NewLib instead.",
+                reason: "Use NewLib instead.",
                 replacement: .renamed("NewLib"),
             ),
         )
         let model = try ProductDescription(wire)
         let deprecation = try #require(model.deprecation)
-        #expect(deprecation.message == "Use NewLib instead.")
+        #expect(deprecation.reason == "Use NewLib instead.")
         #expect(deprecation.replacement == .renamed("NewLib"))
     }
 
@@ -206,14 +208,29 @@ struct ProductDeprecationSerializationTests {
             name: "old-tool",
             productType: .executable,
             deprecation: .init(
-                message: "Migrate to new-tool.",
-                replacement: .renamed("new-tool", package: "tools"),
+                reason: "Migrate to new-tool.",
+                replacement: .renamed("new-tool", package: .registry(id: "tools")),
             ),
         )
         let model = try ProductDescription(wire)
         let deprecation = try #require(model.deprecation)
-        #expect(deprecation.message == "Migrate to new-tool.")
-        #expect(deprecation.replacement == .renamed("new-tool", package: "tools"))
+        #expect(deprecation.reason == "Migrate to new-tool.")
+        #expect(deprecation.replacement == .renamed("new-tool", package: .registry(id: "tools")))
+    }
+
+    @Test
+    func wireProductWithCrossPackageURLReplacementConvertsToModel() throws {
+        let wire = makeWireProduct(
+            name: "old-tool",
+            productType: .executable,
+            deprecation: .init(
+                reason: "Migrate to new-tool.",
+                replacement: .renamed("new-tool", package: .url("https://example.com/tools")),
+            ),
+        )
+        let model = try ProductDescription(wire)
+        let deprecation = try #require(model.deprecation)
+        #expect(deprecation.replacement == .renamed("new-tool", package: .url("https://example.com/tools")))
     }
 
     @Test
@@ -222,13 +239,13 @@ struct ProductDeprecationSerializationTests {
             name: "Retired",
             productType: .library(type: .automatic),
             deprecation: .init(
-                message: "Gone.",
+                reason: "Gone.",
                 replacement: nil,
             ),
         )
         let model = try ProductDescription(wire)
         let deprecation = try #require(model.deprecation)
-        #expect(deprecation.message == "Gone.")
+        #expect(deprecation.reason == "Gone.")
         #expect(deprecation.replacement == nil)
     }
 
@@ -238,13 +255,13 @@ struct ProductDeprecationSerializationTests {
             name: "Foo",
             productType: .library(type: .automatic),
             deprecation: .init(
-                message: nil,
+                reason: nil,
                 replacement: nil,
             ),
         )
         let model = try ProductDescription(wire)
         let deprecation = try #require(model.deprecation)
-        #expect(deprecation.message == nil)
+        #expect(deprecation.reason == nil)
         #expect(deprecation.replacement == nil)
     }
 
@@ -254,14 +271,14 @@ struct ProductDeprecationSerializationTests {
             name: "OldPlugin",
             productType: .plugin,
             deprecation: .init(
-                message: nil,
+                reason: nil,
                 replacement: .renamed("NewPlugin"),
             ),
         )
         let model = try ProductDescription(wire)
         #expect(model.type == .plugin)
         let deprecation = try #require(model.deprecation)
-        #expect(deprecation.message == nil)
+        #expect(deprecation.reason == nil)
         #expect(deprecation.replacement == .renamed("NewPlugin"))
     }
 
@@ -273,7 +290,7 @@ struct ProductDeprecationSerializationTests {
             name: "OldLib",
             productType: .library(type: .automatic),
             deprecation: .init(
-                message: "Use NewLib instead.",
+                reason: "Use NewLib instead.",
                 replacement: .renamed("NewLib"),
             ),
         )
@@ -284,7 +301,7 @@ struct ProductDeprecationSerializationTests {
 
         #expect(model.name == "OldLib")
         let deprecation = try #require(model.deprecation)
-        #expect(deprecation.message == "Use NewLib instead.")
+        #expect(deprecation.reason == "Use NewLib instead.")
         #expect(deprecation.replacement == .renamed("NewLib"))
     }
 

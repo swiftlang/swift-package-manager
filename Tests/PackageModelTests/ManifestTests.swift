@@ -1311,7 +1311,7 @@ class ManifestTests: XCTestCase {
                 type: .library(.automatic),
                 targets: ["PaperLegacy"],
                 deprecation: ProductDeprecation(
-                    message: "PaperLegacy is superseded by Paper.",
+                    reason: "PaperLegacy is superseded by Paper.",
                     replacement: .renamed("Paper"),
                 ),
             ),
@@ -1320,8 +1320,8 @@ class ManifestTests: XCTestCase {
                 type: .executable,
                 targets: ["paper-tool-old"],
                 deprecation: ProductDeprecation(
-                    message: "Migrate to the standalone paper-tools package.",
-                    replacement: .renamed("paper-tool", package: "paper-tools"),
+                    reason: "Migrate to the standalone paper-tools package.",
+                    replacement: .renamed("paper-tool", package: .registry(id: "paper-tools")),
                 ),
             ),
             ProductDescription(
@@ -1329,7 +1329,7 @@ class ManifestTests: XCTestCase {
                 type: .library(.automatic),
                 targets: ["PaperExperimental"],
                 deprecation: ProductDeprecation(
-                    message: "PaperExperimental is going away with no replacement.",
+                    reason: "PaperExperimental is going away with no replacement.",
                     replacement: nil,
                 ),
             ),
@@ -1367,7 +1367,7 @@ class ManifestTests: XCTestCase {
 
         let renamedProduct = try XCTUnwrap(byName["PaperLegacy"])
         let renamedDeprecation = try XCTUnwrap(renamedProduct["deprecation"] as? [String: Any])
-        XCTAssertEqual(renamedDeprecation["message"] as? String, "PaperLegacy is superseded by Paper.")
+        XCTAssertEqual(renamedDeprecation["reason"] as? String, "PaperLegacy is superseded by Paper.")
         let renamedReplacement = try XCTUnwrap(renamedDeprecation["replacement"] as? [String: Any])
         XCTAssertEqual(renamedReplacement["kind"] as? String, "renamed")
         XCTAssertEqual(renamedReplacement["product"] as? String, "Paper")
@@ -1377,13 +1377,15 @@ class ManifestTests: XCTestCase {
         let crossPackageDeprecation = try XCTUnwrap(crossPackageProduct["deprecation"] as? [String: Any])
         let crossPackageReplacement = try XCTUnwrap(crossPackageDeprecation["replacement"] as? [String: Any])
         XCTAssertEqual(crossPackageReplacement["kind"] as? String, "renamed")
-        XCTAssertEqual(crossPackageReplacement["package"] as? String, "paper-tools")
+        let crossPackageLocator = try XCTUnwrap(crossPackageReplacement["package"] as? [String: Any])
+        XCTAssertEqual(crossPackageLocator["kind"] as? String, "registry")
+        XCTAssertEqual(crossPackageLocator["id"] as? String, "paper-tools")
         XCTAssertEqual(crossPackageReplacement["product"] as? String, "paper-tool")
 
         let noReplacementProduct = try XCTUnwrap(byName["PaperExperimental"])
         let noReplacementDeprecation = try XCTUnwrap(noReplacementProduct["deprecation"] as? [String: Any])
         XCTAssertEqual(
-            noReplacementDeprecation["message"] as? String,
+            noReplacementDeprecation["reason"] as? String,
             "PaperExperimental is going away with no replacement.",
         )
         XCTAssertNil(noReplacementDeprecation["replacement"])

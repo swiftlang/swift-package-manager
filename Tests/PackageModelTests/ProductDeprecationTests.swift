@@ -34,7 +34,7 @@ struct ProductDeprecationTests {
     @Test
     func productDescriptionWithDeprecationRenamed() throws {
         let deprecation = ProductDeprecation(
-            message: "Use Bar instead.",
+            reason: "Use Bar instead.",
             replacement: .renamed("Bar")
         )
         let product = try ProductDescription(
@@ -44,15 +44,15 @@ struct ProductDeprecationTests {
             deprecation: deprecation,
         )
         let productDeprecation = try #require(product.deprecation)
-        #expect(productDeprecation.message == "Use Bar instead.")
+        #expect(productDeprecation.reason == "Use Bar instead.")
         #expect(productDeprecation.replacement == .renamed("Bar"))
     }
 
     @Test
     func productDescriptionWithDeprecationInOtherPackage() throws {
         let deprecation = ProductDeprecation(
-            message: "Migrate to other-package.",
-            replacement: .renamed("OtherProduct", package: "other-package")
+            reason: "Migrate to other-package.",
+            replacement: .renamed("OtherProduct", package: .registry(id: "other-package"))
         )
         let product = try ProductDescription(
             name: "Foo",
@@ -61,12 +61,15 @@ struct ProductDeprecationTests {
             deprecation: deprecation,
         )
         let productDeprecation = try #require(product.deprecation)
-        #expect(productDeprecation.replacement == .renamed("OtherProduct", package: "other-package"))
+        #expect(productDeprecation.replacement == .renamed("OtherProduct", package: .registry(id: "other-package")))
     }
 
     @Test
-    func productDescriptionWithDeprecationNoMessageNoReplacement() throws {
-        let deprecation = ProductDeprecation(message: nil, replacement: nil)
+    func productDescriptionWithDeprecationInOtherPackageByURL() throws {
+        let deprecation = ProductDeprecation(
+            reason: "Migrate to other-package.",
+            replacement: .renamed("OtherProduct", package: .url("https://example.com/other-package"))
+        )
         let product = try ProductDescription(
             name: "Foo",
             type: .library(.automatic),
@@ -74,7 +77,25 @@ struct ProductDeprecationTests {
             deprecation: deprecation,
         )
         let productDeprecation = try #require(product.deprecation)
-        #expect(productDeprecation.message == nil)
+        #expect(
+            productDeprecation.replacement == .renamed(
+                "OtherProduct",
+                package: .url("https://example.com/other-package"),
+            ),
+        )
+    }
+
+    @Test
+    func productDescriptionWithDeprecationNoReasonNoReplacement() throws {
+        let deprecation = ProductDeprecation(reason: nil, replacement: nil)
+        let product = try ProductDescription(
+            name: "Foo",
+            type: .library(.automatic),
+            targets: ["Foo"],
+            deprecation: deprecation,
+        )
+        let productDeprecation = try #require(product.deprecation)
+        #expect(productDeprecation.reason == nil)
         #expect(productDeprecation.replacement == nil)
     }
 
@@ -92,7 +113,7 @@ struct ProductDeprecationTests {
     @Test
     func productDescriptionRoundTripRenamedReplacement() throws {
         let deprecation = ProductDeprecation(
-            message: "Use Bar instead.",
+            reason: "Use Bar instead.",
             replacement: .renamed("Bar")
         )
         let product = try ProductDescription(
@@ -105,15 +126,15 @@ struct ProductDeprecationTests {
         let decoded = try JSONDecoder().decode(ProductDescription.self, from: encoded)
 
         let decodedDeprecation = try #require(decoded.deprecation)
-        #expect(decodedDeprecation.message == "Use Bar instead.")
+        #expect(decodedDeprecation.reason == "Use Bar instead.")
         #expect(decodedDeprecation.replacement == .renamed("Bar"))
     }
 
     @Test
     func productDescriptionRoundTripCrossPackageReplacement() throws {
         let deprecation = ProductDeprecation(
-            message: "Move to other package.",
-            replacement: .renamed("prod", package: "pkg")
+            reason: "Move to other package.",
+            replacement: .renamed("prod", package: .registry(id: "pkg"))
         )
         let product = try ProductDescription(
             name: "Foo",
@@ -124,12 +145,12 @@ struct ProductDeprecationTests {
         let encoded = try JSONEncoder().encode(product)
         let decoded = try JSONDecoder().decode(ProductDescription.self, from: encoded)
         let decodedDeprecation = try #require(decoded.deprecation)
-        #expect(decodedDeprecation.replacement == .renamed("prod", package: "pkg"))
+        #expect(decodedDeprecation.replacement == .renamed("prod", package: .registry(id: "pkg")))
     }
 
     @Test
-    func productDescriptionRoundTripNoMessageNoReplacement() throws {
-        let deprecation = ProductDeprecation(message: nil, replacement: nil)
+    func productDescriptionRoundTripNoReasonNoReplacement() throws {
+        let deprecation = ProductDeprecation(reason: nil, replacement: nil)
         let product = try ProductDescription(
             name: "Foo",
             type: .library(.automatic),
@@ -139,7 +160,7 @@ struct ProductDeprecationTests {
         let encoded = try JSONEncoder().encode(product)
         let decoded = try JSONDecoder().decode(ProductDescription.self, from: encoded)
         let decodedDeprecation = try #require(decoded.deprecation)
-        #expect(decodedDeprecation.message == nil)
+        #expect(decodedDeprecation.reason == nil)
         #expect(decodedDeprecation.replacement == nil)
     }
 
@@ -167,13 +188,25 @@ struct ProductDeprecationTests {
     }
 
     @Test
-    func replacementCrossPackageEncodesAsKindProductAndPackage() throws {
-        let replacement: ProductDeprecation.Replacement = .renamed("prod", package: "pkg")
+    func replacementCrossPackageByRegistryEncodesAsKindProductAndPackageLocator() throws {
+        let replacement: ProductDeprecation.Replacement = .renamed("prod", package: .registry(id: "pkg"))
         let encoded = try JSONEncoder().encode(replacement)
         let json = try #require(try JSONSerialization.jsonObject(with: encoded) as? [String: Any])
         #expect(json["kind"] as? String == "renamed")
         #expect(json["product"] as? String == "prod")
-        #expect(json["package"] as? String == "pkg")
+        let package = try #require(json["package"] as? [String: Any])
+        #expect(package["kind"] as? String == "registry")
+        #expect(package["id"] as? String == "pkg")
+    }
+
+    @Test
+    func replacementCrossPackageByURLEncodesAsKindProductAndPackageLocator() throws {
+        let replacement: ProductDeprecation.Replacement = .renamed("prod", package: .url("https://example.com/pkg"))
+        let encoded = try JSONEncoder().encode(replacement)
+        let json = try #require(try JSONSerialization.jsonObject(with: encoded) as? [String: Any])
+        let package = try #require(json["package"] as? [String: Any])
+        #expect(package["kind"] as? String == "url")
+        #expect(package["url"] as? String == "https://example.com/pkg")
     }
 
     @Test
@@ -185,28 +218,36 @@ struct ProductDeprecationTests {
     }
 
     @Test
-    func replacementDecodesCrossPackageWireFormat() throws {
-        let json = #"{"kind":"renamed","product":"prod","package":"pkg"}"#
+    func replacementDecodesCrossPackageRegistryWireFormat() throws {
+        let json = #"{"kind":"renamed","product":"prod","package":{"kind":"registry","id":"pkg"}}"#
         let data = Data(json.utf8)
         let decoded = try JSONDecoder().decode(ProductDeprecation.Replacement.self, from: data)
-        #expect(decoded == .renamed("prod", package: "pkg"))
+        #expect(decoded == .renamed("prod", package: .registry(id: "pkg")))
+    }
+
+    @Test
+    func replacementDecodesCrossPackageURLWireFormat() throws {
+        let json = #"{"kind":"renamed","product":"prod","package":{"kind":"url","url":"https://example.com/pkg"}}"#
+        let data = Data(json.utf8)
+        let decoded = try JSONDecoder().decode(ProductDeprecation.Replacement.self, from: data)
+        #expect(decoded == .renamed("prod", package: .url("https://example.com/pkg")))
     }
 
     // MARK: - Hashable and Equatable
 
     @Test
     func productDeprecationEquality() {
-        let a = ProductDeprecation(message: "m", replacement: .renamed("N"))
-        let b = ProductDeprecation(message: "m", replacement: .renamed("N"))
-        let c = ProductDeprecation(message: "m", replacement: .renamed("Other"))
+        let a = ProductDeprecation(reason: "m", replacement: .renamed("N"))
+        let b = ProductDeprecation(reason: "m", replacement: .renamed("N"))
+        let c = ProductDeprecation(reason: "m", replacement: .renamed("Other"))
         #expect(a == b)
         #expect(a != c)
     }
 
     @Test
     func productDeprecationHashable() {
-        let a = ProductDeprecation(message: "m", replacement: .renamed("N"))
-        let b = ProductDeprecation(message: "m", replacement: .renamed("N"))
+        let a = ProductDeprecation(reason: "m", replacement: .renamed("N"))
+        let b = ProductDeprecation(reason: "m", replacement: .renamed("N"))
         var set = Set<ProductDeprecation>()
         set.insert(a)
         set.insert(b)

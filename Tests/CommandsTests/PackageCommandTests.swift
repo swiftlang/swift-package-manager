@@ -1289,27 +1289,29 @@ struct PackageCommandTests {
             // `PaperLegacy` uses `.renamed("Paper")` (same-package).
             let paperLegacy = try #require(byName["PaperLegacy"])
             let legacyDeprecation = try #require(paperLegacy["deprecation"] as? [String: Any])
-            #expect(legacyDeprecation["message"] as? String == "PaperLegacy is superseded by Paper.")
+            #expect(legacyDeprecation["reason"] as? String == "PaperLegacy is superseded by Paper.")
             let legacyReplacement = try #require(legacyDeprecation["replacement"] as? [String: Any])
             #expect(legacyReplacement["kind"] as? String == "renamed")
             #expect(legacyReplacement["product"] as? String == "Paper")
             #expect(legacyReplacement["package"] == nil)
 
-            // `PaperExperimental` has a message but no replacement.
+            // `PaperExperimental` has a reason but no replacement.
             let experimental = try #require(byName["PaperExperimental"])
             let experimentalDeprecation = try #require(experimental["deprecation"] as? [String: Any])
             #expect(
-                experimentalDeprecation["message"] as? String
+                experimentalDeprecation["reason"] as? String
                     == "PaperExperimental is going away with no replacement.",
             )
             #expect(experimentalDeprecation["replacement"] == nil)
 
-            // `paper-tool-old` uses `.renamed(_:package:)` (cross-package).
+            // `paper-tool-old` uses `.renamed(_:in:)` (cross-package).
             let tool = try #require(byName["paper-tool-old"])
             let toolDeprecation = try #require(tool["deprecation"] as? [String: Any])
             let toolReplacement = try #require(toolDeprecation["replacement"] as? [String: Any])
             #expect(toolReplacement["kind"] as? String == "renamed")
-            #expect(toolReplacement["package"] as? String == "paper-tools")
+            let toolPackageLocator = try #require(toolReplacement["package"] as? [String: Any])
+            #expect(toolPackageLocator["kind"] as? String == "registry")
+            #expect(toolPackageLocator["id"] as? String == "paper-tools")
             #expect(toolReplacement["product"] as? String == "paper-tool")
         }
     }

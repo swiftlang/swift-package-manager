@@ -50,28 +50,74 @@ public struct ProductDescription: Hashable, Codable, Sendable {
 
 /// The deprecation state of a product declared in a package manifest.
 public struct ProductDeprecation: Hashable, Codable, Sendable {
-    /// The product a consumer should adopt in place of an unsupported product.
+    /// The product a consumer should adopt in place of a deprecated product.
     ///
     /// This enum is non-frozen: additional cases may be introduced in future evolution.
     public enum Replacement: Hashable, Sendable {
         /// The replacement product. When `package` is nil the replacement lives
-        /// in the same package as the deprecated product; otherwise it lives in
-        /// the named package (which the consumer must already depend on).
-        case renamed(_ product: String, package: String? = nil)
+        /// in the same package as the deprecated product; otherwise `package`
+        /// locates it, independent of whether the consumer already depends on it.
+        case renamed(_ product: String, package: PackageLocator? = nil)
+    }
+
+    /// Identifies a package by URL or registry identity. Mirrors
+    /// `Product.Availability.PackageLocator` from `PackageDescription`.
+    ///
+    /// This enum is non-frozen: additional location kinds may be introduced in future
+    /// evolution.
+    public enum PackageLocator: Hashable, Sendable {
+        case url(String)
+        case registry(id: String)
     }
 
     /// An author-supplied human-readable explanation of the deprecation.
-    public let message: String?
+    public let reason: String?
 
-    /// The product a consumer should adopt in place of the unsupported product.
+    /// The product a consumer should adopt in place of the deprecated product.
     public let replacement: Replacement?
 
     public init(
-        message: String?,
+        reason: String?,
         replacement: Replacement?,
     ) {
-        self.message = message
+        self.reason = reason
         self.replacement = replacement
+    }
+}
+
+extension ProductDeprecation.PackageLocator: Codable {
+    private enum CodingKeys: String, CodingKey {
+        case kind
+        case url
+        case id
+    }
+
+    private enum Kind: String, Codable {
+        case url
+        case registry
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        switch self {
+        case .url(let url):
+            try container.encode(Kind.url, forKey: .kind)
+            try container.encode(url, forKey: .url)
+        case .registry(let id):
+            try container.encode(Kind.registry, forKey: .kind)
+            try container.encode(id, forKey: .id)
+        }
+    }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        let kind = try container.decode(Kind.self, forKey: .kind)
+        switch kind {
+        case .url:
+            self = .url(try container.decode(String.self, forKey: .url))
+        case .registry:
+            self = .registry(id: try container.decode(String.self, forKey: .id))
+        }
     }
 }
 
@@ -103,7 +149,7 @@ extension ProductDeprecation.Replacement: Codable {
         case .renamed:
             self = .renamed(
                 try container.decode(String.self, forKey: .product),
-                package: try container.decodeIfPresent(String.self, forKey: .package),
+                package: try container.decodeIfPresent(ProductDeprecation.PackageLocator.self, forKey: .package),
             )
         }
     }
@@ -116,8 +162,10 @@ extension ProductDeprecation.Replacement {
         switch self {
         case .renamed(let product, nil):
             return "Use '\(product)' instead."
-        case .renamed(let product, let package?):
-            return "Use '\(product)' from package '\(package)' instead."
+        case .renamed(let product, .registry(let id)?):
+            return "Use '\(product)' from package '\(id)' instead."
+        case .renamed(let product, .url(let url)?):
+            return "Use '\(product)' from the package at '\(url)' instead."
         }
     }
 }

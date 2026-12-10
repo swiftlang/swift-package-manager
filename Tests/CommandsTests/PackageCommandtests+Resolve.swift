@@ -41,13 +41,13 @@ extension PackageCommandTests.PackageResolveCommandTests {
                 ) { error in
                     #expect(
                         error.stderr.contains(
-                            "error: 'consumer': product 'PaperExperimental' from package 'producer' is unsupported: PaperExperimental is going away with no replacement.",
+                            "error: 'consumer': product 'PaperExperimental' from package 'producer' is deprecated: PaperExperimental is going away with no replacement.",
                         ),
                         "stdout:\n\(error.stdout)",
                     )
                      #expect(
                         error.stderr.contains(
-                            "warning: 'consumer': product 'PaperLegacy' from package 'producer' is unsupported: PaperLegacy is superseded by Paper. Use 'Paper' instead."
+                            "warning: 'consumer': product 'PaperLegacy' from package 'producer' is deprecated: PaperLegacy is superseded by Paper. Use 'Paper' instead."
                         ),
                         "stdout:\n\(error.stdout)",
                     )
@@ -76,7 +76,7 @@ extension PackageCommandTests.PackageResolveCommandTests {
                 ) { error in
                     #expect(
                         error.stderr.contains(
-                            "error: 'consumer': product 'PaperLegacy' from package 'producer' is unsupported: PaperLegacy is superseded by Paper. Use 'Paper' instead."
+                            "error: 'consumer': product 'PaperLegacy' from package 'producer' is deprecated: PaperLegacy is superseded by Paper. Use 'Paper' instead."
                         ),
                         "stdout:\n\(error.stdout)",
                     )
@@ -98,7 +98,7 @@ extension PackageCommandTests.PackageResolveCommandTests {
                     extraArgs: ["resolve"],
                     buildSystem: buildSystem,
                 )
-                #expect(!stderr.contains("is unsupported"))
+                #expect(!stderr.contains("is deprecated"))
             }
         }
     }
