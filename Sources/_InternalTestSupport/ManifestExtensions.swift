@@ -203,7 +203,7 @@ extension Manifest {
             displayName: displayName,
             path: path,
             packageKind: .registry,
-            packageIdentity: .plain(displayName.lowercased()),
+            packageIdentity: identity,
             packageLocation: identity.description,
             defaultLocalization: defaultLocalization,
             platforms: platforms,

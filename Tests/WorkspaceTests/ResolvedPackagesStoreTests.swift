@@ -190,7 +190,7 @@ final class ResolvedPackagesStoreTests: XCTestCase {
         )
 
         let store = try ResolvedPackagesStore(packageResolvedFile: packageResolvedFile, workingDirectory: .root, fileSystem: fs, mirrors: .init())
-        XCTAssertEqual(store.resolvedPackages.keys.map { $0.description }.sorted(), ["clang_c", "commandant"])
+        XCTAssertEqual(Set(store.resolvedPackages.keys), ["clang_c", "commandant"])
     }
 
     func testLoadingSchema2() throws {

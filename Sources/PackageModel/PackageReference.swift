@@ -93,8 +93,7 @@ public struct PackageReference {
     }
 
     /// The identity of the package.
-//    public let identity: PackageIdentity
-    public let identity: PURL
+    public let identity: PackageIdentity
 
     /// The name of the package, if available.
     // soft deprecated 11/21

@@ -1630,7 +1630,7 @@ struct PackageCommandTests {
                     configuration: config,
                     buildSystem: buildSystem,
                 )
-                #expect(result.stdout == "playingcard\nfisheryates\n")
+                #expect(result.stdout == "PlayingCard\nFisherYates\n")
             }
         }
 
@@ -2208,10 +2208,10 @@ struct PackageCommandTests {
                 let pathSep = "/"
             #endif
             let expectedLines: [Substring] = [
-                "\"\(pathSep)PackageA\" [label=\"packagea\\n\(pathSep)PackageA\\nunspecified\"]",
-                "\"\(pathSep)PackageB\" [label=\"packageb\\n\(pathSep)PackageB\\nunspecified\"]",
-                "\"\(pathSep)PackageC\" [label=\"packagec\\n\(pathSep)PackageC\\nunspecified\"]",
-                "\"\(pathSep)PackageD\" [label=\"packaged\\n\(pathSep)PackageD\\nunspecified\"]",
+                "\"\(pathSep)PackageA\" [label=\"PackageA\\n\(pathSep)PackageA\\nunspecified\"]",
+                "\"\(pathSep)PackageB\" [label=\"PackageB\\n\(pathSep)PackageB\\nunspecified\"]",
+                "\"\(pathSep)PackageC\" [label=\"PackageC\\n\(pathSep)PackageC\\nunspecified\"]",
+                "\"\(pathSep)PackageD\" [label=\"PackageD\\n\(pathSep)PackageD\\nunspecified\"]",
                 "\"\(pathSep)PackageA\" -> \"\(pathSep)PackageB\"",
                 "\"\(pathSep)PackageA\" -> \"\(pathSep)PackageC\"",
                 "\"\(pathSep)PackageB\" -> \"\(pathSep)PackageC\"",
@@ -7218,9 +7218,9 @@ struct PackageCommandTests {
                         switch buildSystem {
                         case .native:
                             #expect(stdout.contains("MyLibrary:"))
-                            #expect(stdout.contains(AbsolutePath("/mypackage/MyLibrary").pathString))
+                            #expect(stdout.contains(AbsolutePath("/MyPackage/MyLibrary").pathString))
                             #expect(stdout.contains("MyCommand:"))
-                            #expect(stdout.contains(AbsolutePath("/mypackage/MyCommand").pathString))
+                            #expect(stdout.contains(AbsolutePath("/MyPackage/MyCommand").pathString))
                         case .swiftbuild:
                             #expect(stdout.contains("MyLibrary:"))
                             #expect(stdout.contains(AbsolutePath("/MyLibrary.symbolgraphs").pathString))
@@ -7242,9 +7242,9 @@ struct PackageCommandTests {
                         switch buildSystem {
                         case .native:
                             #expect(stdout.contains("MyLibrary:"))
-                            #expect(stdout.contains(AbsolutePath("/mypackage/MyLibrary").pathString))
+                            #expect(stdout.contains(AbsolutePath("/MyPackage/MyLibrary").pathString))
                             #expect(!stdout.contains("MyCommand:"))
-                            #expect(!stdout.contains(AbsolutePath("/mypackage/MyCommand").pathString))
+                            #expect(!stdout.contains(AbsolutePath("/MyPackage/MyCommand").pathString))
                         case .swiftbuild:
                             #expect(stdout.contains("MyLibrary:"))
                             #expect(stdout.contains(AbsolutePath("/MyLibrary.symbolgraphs").pathString))

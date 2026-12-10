@@ -241,7 +241,7 @@ struct PURLTests {
             version: "1.0.0"
         )
 
-        let interpolated = "Package URL: \(purl)"
+        let interpolated = "Package URL: \(purl.purlString)"
         #expect(interpolated == "Package URL: pkg:swift/MyPackage@1.0.0")
     }
 

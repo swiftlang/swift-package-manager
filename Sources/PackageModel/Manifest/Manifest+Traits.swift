@@ -344,16 +344,14 @@ extension Manifest {
     ///    - lowercasedKeys: A flag that determines whether the keys in the resulting dictionary are lowercased.
     /// - Returns: A dictionary that maps the name of a `TargetDescription` to a list of its dependencies that are
     /// guarded by traits.
-    public func traitGuardedTargetDependencies(
-        lowercasedKeys: Bool = false
-    ) -> [String: [TargetDescription.Dependency]] {
+    public func traitGuardedTargetDependencies() -> [String: [TargetDescription.Dependency]] {
         self.targets.reduce(into: [String: [TargetDescription.Dependency]]()) { depMap, target in
             let traitGuardedTargetDependencies = traitGuardedTargetDependencies(
                 for: target
             )
 
             traitGuardedTargetDependencies.forEach {
-                guard let package = lowercasedKeys ? $0.key.package?.lowercased() : $0.key.package else { return }
+                guard let package = $0.key.package else { return }
                 depMap[package, default: []].append($0.key)
             }
         }

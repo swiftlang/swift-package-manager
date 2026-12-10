@@ -547,7 +547,7 @@ extension TargetDescription.Dependency {
         case .product(let name, let package, let moduleAliases, let condition):
             var package: String? = package
             if let packageName = package {
-                package = try identityResolver.mappedIdentity(for: .plain(packageName)).description
+                package = try identityResolver.resolveIdentity(for: .plain(packageName)).description
             }
             self = .product(name: name, package: package, moduleAliases: moduleAliases, condition: condition.map { .init($0) })
         case .byName(let name, let condition):

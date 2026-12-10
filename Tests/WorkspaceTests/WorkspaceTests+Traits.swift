@@ -403,7 +403,7 @@ extension WorkspaceTests {
 
         try await workspace.checkPackageGraphFailure(roots: ["Foo"], deps: deps) { diagnostics in
             testDiagnostics(diagnostics) { result in
-                result.check(diagnostic: .equal("Trait 'TraitNotFound' enabled by package 'foo' (Foo) is not declared by package 'baz' (Baz). The available traits declared by this package are: TraitFound."), severity: .error)
+                result.check(diagnostic: .equal("Trait 'TraitNotFound' enabled by package 'Foo' (Foo) is not declared by package 'Baz' (Baz). The available traits declared by this package are: TraitFound."), severity: .error)
             }
         }
         await workspace.checkManagedDependencies { result in
@@ -466,7 +466,7 @@ extension WorkspaceTests {
 
         try await workspace.checkPackageGraphFailure(roots: ["Foo"], deps: deps) { diagnostics in
             testDiagnostics(diagnostics) { result in
-                result.check(diagnostic: .equal("Trait 'TraitNotFound' enabled by command-line trait configuration is not declared by package 'foo' (Foo). The available traits declared by this package are: Trait1, Trait2, default."), severity: .error)
+                result.check(diagnostic: .equal("Trait 'TraitNotFound' enabled by command-line trait configuration is not declared by package 'Foo' (Foo). The available traits declared by this package are: Trait1, Trait2, default."), severity: .error)
             }
         }
     }
@@ -2719,7 +2719,7 @@ extension WorkspaceTests {
             testDiagnostics(diagnostics) { result in
                 result.check(
                     diagnostic: .contains(
-                        "Package 'root' (Root) enables traits [Logging] on package 'traitfulpackage' (TraitfulPackage) that declares no traits. The package will be built with its default traits."
+                        "Package 'Root' (Root) enables traits [Logging] on package 'TraitfulPackage' (TraitfulPackage) that declares no traits. The package will be built with its default traits."
                     ),
                     severity: .warning
                 )
@@ -2770,7 +2770,7 @@ extension WorkspaceTests {
         try await workspace.checkPackageGraphFailure(roots: ["Root"], deps: []) { diagnostics in
             testDiagnostics(diagnostics) { result in
                 result.check(
-                    diagnostic: .contains("Disabled default traits by package 'root' (Root) on package 'traitlesspackage' (TraitlessPackage) that declares no traits."),
+                    diagnostic: .contains("Disabled default traits by package 'Root' (Root) on package 'TraitlessPackage' (TraitlessPackage) that declares no traits."),
                     severity: .error
                 )
             }
@@ -2823,7 +2823,7 @@ extension WorkspaceTests {
                 testDiagnostics(diagnostics) { result in
                     result.check(
                         diagnostic: .contains(
-                            "on package 'traitlesspackage' (TraitlessPackage) that declares no traits. The package will be built with its default traits."
+                            "on package 'TraitlessPackage' (TraitlessPackage) that declares no traits. The package will be built with its default traits."
                         ),
                         severity: .warning
                     )

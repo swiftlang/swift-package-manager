@@ -17,7 +17,6 @@ import struct Foundation.URL
 import class PackageLoading.ManifestLoader
 import class PackageModel.Manifest
 import struct PackageModel.PackageIdentity
-import struct PackageModel.PackageReference
 import struct PackageModel.Registry
 import class PackageRegistry.RegistryClient
 import class PackageRegistry.RegistryDownloadsManager

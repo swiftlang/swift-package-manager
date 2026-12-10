@@ -100,16 +100,16 @@ extension ManifestLoader {
         let packageLocation: String
         switch packageKind {
         case .root(let path):
-            packageIdentity = try identityResolver.resolveIdentity(for: .root(path))
+            packageIdentity = try identityResolver.resolveIdentity(for: PackageIdentity(root: path))
             packageLocation = path.pathString
         case .fileSystem(let path):
-            packageIdentity = try identityResolver.resolveIdentity(for: .fileSystem(path))
+            packageIdentity = try identityResolver.resolveIdentity(for: PackageIdentity(fileSystem: path))
             packageLocation = path.pathString
         case .localSourceControl(let path):
-            packageIdentity = try identityResolver.resolveIdentity(for: .localSourceControl(path))
+            packageIdentity = try identityResolver.resolveIdentity(for: PackageIdentity(localSourceControl: path))
             packageLocation = path.pathString
         case .remoteSourceControl(let url):
-            packageIdentity = try identityResolver.resolveIdentity(for: .remoteSourceControl(url))
+            packageIdentity = try identityResolver.resolveIdentity(for: PackageIdentity(remoteSourceControl: url))
             packageLocation = url.absoluteString
         case .registry:
             // A registry package's identity is not recoverable from its kind alone.
@@ -145,16 +145,16 @@ extension ManifestLoader {
         let packageLocation: String
         switch packageKind {
         case .root(let path):
-            packageIdentity = try identityResolver.resolveIdentity(for: .root(path))
+            packageIdentity = try identityResolver.resolveIdentity(for: PackageIdentity(root: path))
             packageLocation = path.pathString
         case .fileSystem(let path):
-            packageIdentity = try identityResolver.resolveIdentity(for: .fileSystem(path))
+            packageIdentity = try identityResolver.resolveIdentity(for: PackageIdentity(fileSystem: path))
             packageLocation = path.pathString
         case .localSourceControl(let path):
-            packageIdentity = try identityResolver.resolveIdentity(for: .localSourceControl(path))
+            packageIdentity = try identityResolver.resolveIdentity(for: PackageIdentity(localSourceControl: path))
             packageLocation = path.pathString
         case .remoteSourceControl(let url):
-            packageIdentity = try identityResolver.resolveIdentity(for: .remoteSourceControl(url))
+            packageIdentity = try identityResolver.resolveIdentity(for: PackageIdentity(remoteSourceControl: url))
             packageLocation = url.absoluteString
         case .registry:
             // A registry package's identity is not recoverable from its kind alone.

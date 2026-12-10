@@ -144,7 +144,7 @@ extension TargetDescription.Dependency {
         case .product(let name, let package, let moduleAliases, let condition):
             return .product(
                 name: name,
-                package: try package.flatMap { try identityResolver.mappedIdentity(for: .plain($0)).description },
+                package: try package.flatMap { try identityResolver.resolveIdentity(for: .plain($0)).description },
                 moduleAliases: moduleAliases,
                 condition: condition
             )

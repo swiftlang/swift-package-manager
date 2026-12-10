@@ -835,7 +835,7 @@ struct ModulesGraphTests {
 
         try expectDiagnostics(observability.diagnostics) { result in
             result.check(
-                diagnostic: "multiple packages ('bar', 'foo') declare targets with a conflicting name: 'Bar’; target names need to be unique across the package graph",
+                diagnostic: "multiple packages ('Bar', 'Foo') declare targets with a conflicting name: 'Bar’; target names need to be unique across the package graph",
                 severity: .error
             )
         }
@@ -903,7 +903,7 @@ struct ModulesGraphTests {
 
         try expectDiagnostics(observability.diagnostics) { result in
             result.check(
-                diagnostic: "multiple packages ('first', 'fourth', 'second', 'third') declare targets with a conflicting name: 'First’; target names need to be unique across the package graph",
+                diagnostic: "multiple packages ('First', 'Fourth', 'Second', 'Third') declare targets with a conflicting name: 'First’; target names need to be unique across the package graph",
                 severity: .error
             )
         }
@@ -982,11 +982,11 @@ struct ModulesGraphTests {
 
         try expectDiagnostics(observability.diagnostics) { result in
             result.checkUnordered(
-                diagnostic: "multiple packages ('fourth', 'third') declare targets with a conflicting name: 'Bar’; target names need to be unique across the package graph",
+                diagnostic: "multiple packages ('Fourth', 'Third') declare targets with a conflicting name: 'Bar’; target names need to be unique across the package graph",
                 severity: .error
             )
             result.checkUnordered(
-                diagnostic: "multiple packages ('first', 'second') declare targets with a conflicting name: 'Foo’; target names need to be unique across the package graph",
+                diagnostic: "multiple packages ('First', 'Second') declare targets with a conflicting name: 'Foo’; target names need to be unique across the package graph",
                 severity: .error
             )
         }
@@ -1063,7 +1063,7 @@ struct ModulesGraphTests {
 
         try expectDiagnostics(observability.diagnostics) { result in
             result.check(
-                diagnostic: "multiple packages ('first', 'fourth') declare targets with a conflicting name: 'First’; target names need to be unique across the package graph",
+                diagnostic: "multiple packages ('First', 'Fourth') declare targets with a conflicting name: 'First’; target names need to be unique across the package graph",
                 severity: .error
             )
         }
@@ -1114,7 +1114,7 @@ struct ModulesGraphTests {
 
         try expectDiagnostics(observability.diagnostics) { result in
             result.check(
-                diagnostic: .contains("multiple similar targets 'Bar', 'Foo' appear in package 'first' and 'second'"),
+                diagnostic: .contains("multiple similar targets 'Bar', 'Foo' appear in package 'First' and 'Second'"),
                 severity: .error
             )
         }
@@ -1186,7 +1186,7 @@ struct ModulesGraphTests {
         try expectDiagnostics(observability.diagnostics) { result in
             result.check(
                 diagnostic: .contains(
-                    "multiple similar targets 'Bar', 'Baz', 'Foo' and 2 others appear in package 'first' and 'second'"
+                    "multiple similar targets 'Bar', 'Baz', 'Foo' and 2 others appear in package 'First' and 'Second'"
                 ),
                 severity: .error
             )
@@ -1240,7 +1240,7 @@ struct ModulesGraphTests {
         try expectDiagnostics(observability.diagnostics) { result in
             result.check(
                 diagnostic: .contains(
-                    "multiple similar targets 'Bar', 'Foo' appear in registry package 'test.second' and source control package 'first'"
+                    "multiple similar targets 'Bar', 'Foo' appear in registry package 'test.second' and source control package 'First'"
                 ),
                 severity: .error
             )
@@ -1353,7 +1353,7 @@ struct ModulesGraphTests {
 
         try expectDiagnostics(observability.diagnostics) { result in
             result.check(
-                diagnostic: "product 'Barx' required by package 'foo' target 'FooTarget' not found.",
+                diagnostic: "product 'Barx' required by package 'Foo' target 'FooTarget' not found.",
                 severity: .error
             )
         }
@@ -1613,7 +1613,7 @@ struct ModulesGraphTests {
 
         try expectDiagnostics(observability.diagnostics) { result in
             result.check(
-                diagnostic: "product 'Qux' required by package 'foo' target 'Foo' not found.",
+                diagnostic: "product 'Qux' required by package 'Foo' target 'Foo' not found.",
                 severity: .error
             )
         }
@@ -1648,7 +1648,7 @@ struct ModulesGraphTests {
 
         try expectDiagnostics(observability.diagnostics) { result in
             result.check(
-                diagnostic: "product 'Foo' is declared in the same package 'foo' and can't be used as a dependency for target 'FooTests'.",
+                diagnostic: "product 'Foo' is declared in the same package 'Foo' and can't be used as a dependency for target 'FooTests'.",
                 severity: .error
             )
         }
@@ -1733,7 +1733,7 @@ struct ModulesGraphTests {
 
         try expectDiagnostics(observability.diagnostics) { result in
             result.check(
-                diagnostic: "product 'Barx' required by package 'foo' target 'FooTarget' not found in package 'Bar'.",
+                diagnostic: "product 'Barx' required by package 'Foo' target 'FooTarget' not found in package 'Bar'.",
                 severity: .error
             )
         }
@@ -1765,7 +1765,7 @@ struct ModulesGraphTests {
 
         try expectDiagnostics(observability.diagnostics) { result in
             result.check(
-                diagnostic: "product 'Barx' required by package 'foo' target 'FooTarget' not found.",
+                diagnostic: "product 'Barx' required by package 'Foo' target 'FooTarget' not found.",
                 severity: .error
             )
         }
@@ -1958,7 +1958,7 @@ struct ModulesGraphTests {
         )
 
         try expectDiagnostics(observability.diagnostics) { result in
-            let diagnostic = try #require(result.check(diagnostic: "dependency 'baz' is not used by any target", severity: .warning))
+            let diagnostic = try #require(result.check(diagnostic: "dependency 'Baz' is not used by any target", severity: .warning))
             let metadata = try #require(diagnostic.metadata)
             #expect(metadata.packageIdentity == "foo")
             let packageKind = try #require(metadata.packageKind)
@@ -2133,7 +2133,7 @@ struct ModulesGraphTests {
 
         try expectDiagnostics(observability.diagnostics) { result in
             result.check(
-                diagnostic: "multiple packages ('dep2', 'start') declare targets with a conflicting name: 'Foo’; target names need to be unique across the package graph",
+                diagnostic: "multiple packages ('Dep2', 'Start') declare targets with a conflicting name: 'Foo’; target names need to be unique across the package graph",
                 severity: .error
             )
         }
@@ -2192,7 +2192,7 @@ struct ModulesGraphTests {
             )
         } throws: { error in
             let error = try #require(error as? PackageGraphError)
-            return error.description == "multiple packages (\'bar\' (at '\(barPkg)'), \'baz\' (at '\(bazPkg)')) declare products with a conflicting name: \'Bar’; product names need to be unique across the package graph"
+            return error.description == "multiple packages (\'Bar\' (at '\(barPkg)'), \'Baz\' (at '\(bazPkg)')) declare products with a conflicting name: \'Bar’; product names need to be unique across the package graph"
         }
     }
 
@@ -2620,11 +2620,11 @@ struct ModulesGraphTests {
         )
 
         try expectDiagnostics(observability.diagnostics) { result in
-            result.check(diagnostic: "dependency 'b' is not used by any target", severity: .warning)
-            result.check(diagnostic: "dependency 'c' is not used by any target", severity: .warning)
-            result.check(diagnostic: "dependency 'd' is not used by any target", severity: .warning)
-            result.check(diagnostic: "dependency 'e' is not used by any target", severity: .warning)
-            result.check(diagnostic: "dependency 'f' is not used by any target", severity: .warning)
+            result.check(diagnostic: "dependency 'B' is not used by any target", severity: .warning)
+            result.check(diagnostic: "dependency 'C' is not used by any target", severity: .warning)
+            result.check(diagnostic: "dependency 'D' is not used by any target", severity: .warning)
+            result.check(diagnostic: "dependency 'E' is not used by any target", severity: .warning)
+            result.check(diagnostic: "dependency 'F' is not used by any target", severity: .warning)
         }
     }
 
@@ -2710,7 +2710,7 @@ struct ModulesGraphTests {
         try expectDiagnostics(observability.diagnostics) { result in
             result.check(
                 diagnostic: """
-                product 'Unknown' required by package 'foo' target 'Foo' not found.
+                product 'Unknown' required by package 'Foo' target 'Foo' not found.
                 """,
                 severity: .error
             )
@@ -2799,7 +2799,7 @@ struct ModulesGraphTests {
         try expectDiagnostics(observability.diagnostics) { result in
             result.check(
                 diagnostic: """
-                product 'Unknown' required by package 'foo' target 'Foo' not found.
+                product 'Unknown' required by package 'Foo' target 'Foo' not found.
                 """,
                 severity: .error
             )

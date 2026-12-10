@@ -266,8 +266,8 @@ struct DependencyResolutionTests {
                     #expect(output.stderr.contains("Fetching \(prefix.appending("Foo").pathString)\n"))
                     #expect(output.stderr.contains("Fetching \(prefix.appending("Bar").pathString)\n"))
                     // results are in stdout
-                    #expect(output.stdout.contains("foo<\(prefix.appending("Foo").pathString)@unspecified"))
-                    #expect(output.stdout.contains("bar<\(prefix.appending("Bar").pathString)@unspecified"))
+                    #expect(output.stdout.contains("Foo<\(prefix.appending("Foo").pathString)@unspecified"))
+                    #expect(output.stdout.contains("Bar<\(prefix.appending("Bar").pathString)@unspecified"))
 
                     let resolvedPackages: String = try localFileSystem.readFileContents(packageResolvedPath)
                     #expect(resolvedPackages.contains(prefix.appending("Foo").escapedPathString))
@@ -312,13 +312,13 @@ struct DependencyResolutionTests {
                     #expect(output.stderr.contains("Fetching \(prefix.appending("BarMirror").pathString)\n"))
                     #expect(!output.stderr.contains("Fetching \(prefix.appending("Bar").pathString)\n"))
                     // result are in stdout
-                    #expect(output.stdout.contains("foo<\(prefix.appending("Foo").pathString)@unspecified"))
+                    #expect(output.stdout.contains("Foo<\(prefix.appending("Foo").pathString)@unspecified"))
                     #expect(
                         output.stdout.contains(
-                            "barmirror<\(prefix.appending("BarMirror").pathString)@unspecified"
+                            "BarMirror<\(prefix.appending("BarMirror").pathString)@unspecified"
                         )
                     )
-                    #expect(!output.stdout.contains("bar<\(prefix.appending("Bar").pathString)@unspecified"))
+                    #expect(!output.stdout.contains("Bar<\(prefix.appending("Bar").pathString)@unspecified"))
 
                     // rdar://52529014 mirrors should not be reflected in `Package.resolved` file
                     let resolvedPackages: String = try localFileSystem.readFileContents(packageResolvedPath)

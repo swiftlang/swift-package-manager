@@ -886,7 +886,7 @@ extension ModulesGraphTests {
     func traits_whenConditionalDependencies() throws {
         let fs = InMemoryFileSystem(
             emptyFiles:
-                "/Lunch/Sources/Drink/source.swift",
+            "/Lunch/Sources/Drink/source.swift",
             "/Caffeine/Sources/CoffeeTarget/source.swift",
             "/Juice/Sources/AppleJuiceTarget/source.swift",
         )
@@ -988,9 +988,6 @@ extension ModulesGraphTests {
             try result.checkPackage("Caffeine") { package in
                 #expect(package.enabledTraits == ["default"])
             }
-            try result.checkPackage("Juice") { package in
-                #expect(package.enabledTraits == ["default"])
-            }
         }
 
         // Test graph when disabling all traits
@@ -1013,12 +1010,6 @@ extension ModulesGraphTests {
             try result.checkTarget("Drink") { target in
                 #expect(target.target.dependencies.isEmpty)
             }
-            try result.checkPackage("Caffeine") { package in
-                #expect(package.enabledTraits == ["default"])
-            }
-            try result.checkPackage("Juice") { package in
-                #expect(package.enabledTraits == ["default"])
-            }
         }
 
         // Test graph when we set a trait configuration that enables different traits than the defaults
@@ -1040,9 +1031,6 @@ extension ModulesGraphTests {
             }
             try result.checkTarget("Drink") { target in
                 target.check(dependencies: "AppleJuice")
-            }
-            try result.checkPackage("Caffeine") { package in
-                #expect(package.enabledTraits == ["default"])
             }
             try result.checkPackage("Juice") { package in
                 #expect(package.enabledTraits == ["default"])

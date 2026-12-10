@@ -54,7 +54,7 @@ public struct DefaultDependencyMapper: DependencyMapper {
         } else if parseScheme(mappedLocationString) != nil {
             // mapped to a URL, we assume a remote SCM location
             let url = SourceControlURL(mappedLocationString)
-            let identity = try self.identityResolver.resolveIdentity(for: .remoteSourceControl(url))
+            let identity = try self.identityResolver.resolveIdentity(for: PackageIdentity(remoteSourceControl: url))
             return .remoteSourceControl(
                 identity: identity,
                 nameForTargetDependencyResolutionOnly: dependency.nameForTargetDependencyResolutionOnly,
@@ -68,7 +68,7 @@ public struct DefaultDependencyMapper: DependencyMapper {
         } else {
             // mapped to a path, we assume a local SCM location
             let localPath = try AbsolutePath(validating: mappedLocationString)
-            let identity = try self.identityResolver.resolveIdentity(for: .localSourceControl(localPath))
+            let identity = try self.identityResolver.resolveIdentity(for: PackageIdentity(localSourceControl: localPath))
             return .localSourceControl(
                 identity: identity,
                 nameForTargetDependencyResolutionOnly: dependency.nameForTargetDependencyResolutionOnly,

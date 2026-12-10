@@ -143,7 +143,10 @@ public final class Manifest: Sendable {
         pruneDependencies: Bool = false
     ) {
         self.displayName = displayName
-        self.packageIdentity = packageIdentity
+        // The identity carries the kind of the package it names, so it can be passed to the identity resolver as is.
+        self.packageIdentity = packageIdentity.kind == nil
+            ? PackageIdentity(packageIdentity, kind: packageKind)
+            : packageIdentity
         self.path = path
         self.packageKind = packageKind
         self.packageLocation = packageLocation
@@ -216,7 +219,8 @@ public final class Manifest: Sendable {
             return []
         }
 
-        let traitGuardedDeps = self.traitGuardedTargetDependencies(lowercasedKeys: true)
+//        let traitGuardedDeps = self.traitGuardedTargetDependencies(lowercasedKeys: true)
+        let traitGuardedDeps = self.traitGuardedTargetDependencies()
         let explicitlyEnabledTraits = try? self.enabledTraits(using: enabledTraits)
 
         guard self.toolsVersion >= .v5_2 && !self.packageKind.isRoot else {

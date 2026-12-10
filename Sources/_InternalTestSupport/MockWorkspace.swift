@@ -253,6 +253,7 @@ public final class MockWorkspace {
 
             let packageLocation: String
             let packageKind: PackageIdentity.Kind
+            let packageIdentity: PackageIdentity
             let packageVersions: [String?] = isRoot ? [nil] : package.versions
 
             var sourceControlSpecifier: RepositorySpecifier? = nil
@@ -264,19 +265,23 @@ public final class MockWorkspace {
                 packageLocation = packagePath.pathString
                 packageKind = .root(packagePath)
                 sourceControlSpecifier = RepositorySpecifier(path: packagePath)
+                packageIdentity = PackageIdentity(root: packagePath)
             case (_, .fileSystem(let path)):
                 packageLocation = self.packagesDir.appending(path).pathString
                 packageKind = .fileSystem(packagePath)
                 sourceControlSpecifier = RepositorySpecifier(path: self.packagesDir.appending(path))
+                packageIdentity = PackageIdentity(fileSystem: packagePath)
             case (_, .sourceControl(let url)):
                 packageLocation = url.absoluteString
                 packageKind = .remoteSourceControl(url)
                 sourceControlSpecifier = RepositorySpecifier(url: url)
+                packageIdentity = PackageIdentity(remoteSourceControl: url)
             case (_, .registry(let identity, let alternativeURLs, _)):
                 packageLocation = identity.description
                 packageKind = .registry
                 registryIdentity = identity
                 registryAlternativeURLs = alternativeURLs
+                packageIdentity = identity
             }
 
             // Create modules on disk.
@@ -327,7 +332,7 @@ public final class MockWorkspace {
                     displayName: package.name,
                     path: packagePath,
                     packageKind: packageKind,
-                    packageIdentity: .plain(package.name.lowercased()),
+                    packageIdentity: packageIdentity,
                     packageLocation: packageLocation,
                     platforms: package.platforms,
                     version: v,
@@ -1014,7 +1019,8 @@ public final class MockWorkspace {
         }
 
         public func check(dependency package: String, at state: State, file: StaticString = #file, line: UInt = #line) {
-            guard let pin = store.resolvedPackages.first(where: { $0.key.description == package })?.value else {
+            let query = PackageIdentity.plain(package)
+            guard let pin = store.resolvedPackages.first(where: { query.pattern().matches($0.key) })?.value else {
                 XCTFail("Pin for \(package) not found", file: file, line: line)
                 return
             }

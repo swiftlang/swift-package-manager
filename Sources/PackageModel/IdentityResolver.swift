@@ -15,13 +15,13 @@ import Foundation
 
 // TODO: refactor this when adding registry support
 public protocol IdentityResolver {
-    func resolveIdentity(for packageKind: PackageReference.Kind) throws -> PackageIdentity
-    // `resolveIdentity(for: SourceControlURL)` and `resolveIdentity(for: AbsolutePath)` now live as nested functions
-    // inside `resolveIdentity(for: PackageReference.Kind)`, where the kind is known.
-    // func resolveIdentity(for url: SourceControlURL) throws -> PackageIdentity
-    // func resolveIdentity(for path: AbsolutePath) throws -> PackageIdentity
+    /// The effective identity of a package once mirrors are applied.
+    ///
+    /// - An identity that carries a kind (and so a location) has its location mapped through the mirrors and the
+    ///   identity rebuilt from the mapped location.
+    /// - A name-only identity (no kind), such as a `.product(package:)` name, is mapped by name.
+    func resolveIdentity(for identity: PackageIdentity) throws -> PackageIdentity
     func mappedLocation(for location: String) -> String
-    func mappedIdentity(for identity: PackageIdentity) throws -> PackageIdentity
 }
 
 public struct DefaultIdentityResolver: IdentityResolver {
@@ -36,9 +36,13 @@ public struct DefaultIdentityResolver: IdentityResolver {
         self.identityMapper = identityMapper
     }
 
-    public func resolveIdentity(for packageKind: PackageReference.Kind) throws -> PackageIdentity {
-        // The former `resolveIdentity(for: SourceControlURL)`. A source control URL that a mirror maps to a local
-        // path is local source control; otherwise it is remote.
+    public func resolveIdentity(for identity: PackageIdentity) throws -> PackageIdentity {
+        guard let kind = identity.kind else {
+            // A name-only identity (e.g. a `.product(package:)` name) has no location to map,
+            // so it is mapped by name through the mirrors' identity index.
+            return try self.identityMapper(identity)
+        }
+
         func resolve(url: SourceControlURL) -> PackageIdentity {
             let location = self.mappedLocation(for: url.absoluteString)
             if let path = try? AbsolutePath(validating: location) {
@@ -48,9 +52,6 @@ public struct DefaultIdentityResolver: IdentityResolver {
             }
         }
 
-        // The former `resolveIdentity(for: AbsolutePath)`. The switch below knows the kind of the package, so it
-        // supplies the typed initializer to use if the mapped location is still a path. If a mirror turned the path
-        // into a URL, it is remote source control.
         func resolve(path: AbsolutePath, as makeIdentity: (AbsolutePath) -> PackageIdentity) -> PackageIdentity {
             let location = self.mappedLocation(for: path.pathString)
             if let mappedPath = try? AbsolutePath(validating: location) {
@@ -60,7 +61,7 @@ public struct DefaultIdentityResolver: IdentityResolver {
             }
         }
 
-        switch packageKind {
+        switch kind {
         case .root(let path):
             return resolve(path: path, as: { PackageIdentity(root: $0) })
         case .fileSystem(let path):
@@ -69,16 +70,12 @@ public struct DefaultIdentityResolver: IdentityResolver {
             return resolve(path: path, as: { PackageIdentity(localSourceControl: $0) })
         case .remoteSourceControl(let url):
             return resolve(url: url)
-        case .registry(let identity):
-            return PackageIdentity(registry: identity)
+        case .registry:
+            return identity
         }
     }
 
     public func mappedLocation(for location: String) -> String {
         self.locationMapper(location)
-    }
-
-    public func mappedIdentity(for identity: PackageIdentity) throws -> PackageIdentity {
-        try self.identityMapper(identity)
     }
 }

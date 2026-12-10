@@ -44,7 +44,7 @@ public struct MockDependency {
             guard let mappedPath = try? AbsolutePath(validating: mappedLocation) else {
                 throw StringError("invalid mapping of '\(path)' to '\(mappedLocation)', no requirement information available.")
             }
-            let identity = try identityResolver.resolveIdentity(for: .fileSystem(mappedPath))
+            let identity = try identityResolver.resolveIdentity(for: PackageIdentity(fileSystem: mappedPath))
             return .fileSystem(
                 identity: identity,
                 deprecatedName: self.deprecatedName,
@@ -58,7 +58,7 @@ public struct MockDependency {
             guard let mappedPath = try? AbsolutePath(validating: mappedLocation) else {
                 throw StringError("invalid mapping of '\(path)' to '\(mappedLocation)', no requirement information available.")
             }
-            let identity = try identityResolver.resolveIdentity(for: .localSourceControl(mappedPath))
+            let identity = try identityResolver.resolveIdentity(for: PackageIdentity(localSourceControl: mappedPath))
             return .localSourceControl(
                 identity: identity,
                 deprecatedName: self.deprecatedName,
@@ -89,7 +89,7 @@ public struct MockDependency {
 
             } else {
                 let mappedURL = SourceControlURL(mappedLocation)
-                let identity = try identityResolver.resolveIdentity(for: .remoteSourceControl(mappedURL))
+                let identity = try identityResolver.resolveIdentity(for: PackageIdentity(remoteSourceControl: mappedURL))
                 return .remoteSourceControl(
                     identity: identity,
                     deprecatedName: self.deprecatedName,
@@ -111,7 +111,7 @@ public struct MockDependency {
                 )
             } else {
                 let mappedURL = SourceControlURL(mappedLocation)
-                let identity = try identityResolver.resolveIdentity(for: .remoteSourceControl(mappedURL))
+                let identity = try identityResolver.resolveIdentity(for: PackageIdentity(remoteSourceControl: mappedURL))
                 let requirement: SourceControlRequirement
                 switch _requirement {
                 case .exact(let value):

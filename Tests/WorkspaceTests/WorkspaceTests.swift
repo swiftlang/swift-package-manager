@@ -101,35 +101,35 @@ final class WorkspaceTests: XCTestCase {
         // Check the load-package callbacks.
         XCTAssertMatch(
             workspace.delegate.events,
-            ["will load manifest for root package: \(sandbox.appending(components: "roots", "Foo")) (identity: foo)"]
+            ["will load manifest for root package: \(sandbox.appending(components: "roots", "Foo")) (identity: Foo)"]
         )
         XCTAssertMatch(
             workspace.delegate.events,
-            ["did load manifest for root package: \(sandbox.appending(components: "roots", "Foo")) (identity: foo)"]
+            ["did load manifest for root package: \(sandbox.appending(components: "roots", "Foo")) (identity: Foo)"]
         )
 
         XCTAssertMatch(
             workspace.delegate.events,
             [
-                "will load manifest for localSourceControl package: \(sandbox.appending(components: "pkgs", "Quix")) (identity: quix)",
+                "will load manifest for localSourceControl package: \(sandbox.appending(components: "pkgs", "Quix")) (identity: Quix)",
             ]
         )
         XCTAssertMatch(
             workspace.delegate.events,
             [
-                "did load manifest for localSourceControl package: \(sandbox.appending(components: "pkgs", "Quix")) (identity: quix)",
+                "did load manifest for localSourceControl package: \(sandbox.appending(components: "pkgs", "Quix")) (identity: Quix)",
             ]
         )
         XCTAssertMatch(
             workspace.delegate.events,
             [
-                "will load manifest for localSourceControl package: \(sandbox.appending(components: "pkgs", "Baz")) (identity: baz)",
+                "will load manifest for localSourceControl package: \(sandbox.appending(components: "pkgs", "Baz")) (identity: Baz)",
             ]
         )
         XCTAssertMatch(
             workspace.delegate.events,
             [
-                "did load manifest for localSourceControl package: \(sandbox.appending(components: "pkgs", "Baz")) (identity: baz)",
+                "did load manifest for localSourceControl package: \(sandbox.appending(components: "pkgs", "Baz")) (identity: Baz)",
             ]
         )
 
@@ -1466,7 +1466,7 @@ final class WorkspaceTests: XCTestCase {
         XCTAssertEqual(
             result.result,
             .required(reason: .other(
-                "Dependencies could not be resolved because no versions of \'c\' match the requirement 2.0.0..<3.0.0 and root depends on \'c\' 2.0.0..<3.0.0."
+                "Dependencies could not be resolved because no versions of \'C\' match the requirement 2.0.0..<3.0.0 and root depends on \'C\' 2.0.0..<3.0.0."
             ))
         )
     }
@@ -2231,7 +2231,7 @@ final class WorkspaceTests: XCTestCase {
         // Check failure.
         await workspace.checkResolve(pkg: "Foo", roots: ["Root"], version: "1.3.0") { diagnostics in
             testDiagnostics(diagnostics) { result in
-                result.check(diagnostic: .contains("'foo' 1.3.0"), severity: .error)
+                result.check(diagnostic: .contains("'Foo' 1.3.0"), severity: .error)
             }
         }
         await workspace.checkManagedDependencies { result in
@@ -2283,7 +2283,7 @@ final class WorkspaceTests: XCTestCase {
                 result.check(packages: "Foo", "Root")
             }
             testDiagnostics(diagnostics) { result in
-                result.check(diagnostic: .contains("dependency 'foo' is missing; cloning again"), severity: .warning)
+                result.check(diagnostic: .contains("dependency 'Foo' is missing; cloning again"), severity: .warning)
             }
         }
     }
@@ -2324,7 +2324,7 @@ final class WorkspaceTests: XCTestCase {
 
         try await workspace.checkPackageGraph(roots: ["Root"]) { _, diagnostics in
             testDiagnostics(diagnostics) { result in
-                result.check(diagnostic: .contains("'foo' 1.0.0..<2.0.0"), severity: .error)
+                result.check(diagnostic: .contains("'Foo' 1.0.0..<2.0.0"), severity: .error)
             }
         }
     }
@@ -2377,7 +2377,7 @@ final class WorkspaceTests: XCTestCase {
             testDiagnostics(diagnostics) { result in
                 let diagnostic = result.check(
                     diagnostic: .equal(
-                        "package 'bar' is using Swift tools version 4.1.0 but the installed version is 4.0.0"
+                        "package 'Bar' is using Swift tools version 4.1.0 but the installed version is 4.0.0"
                     ),
                     severity: .error
                 )
@@ -2388,7 +2388,7 @@ final class WorkspaceTests: XCTestCase {
             testDiagnostics(diagnostics) { result in
                 let diagnostic = result.check(
                     diagnostic: .equal(
-                        "package 'bar' is using Swift tools version 4.1.0 but the installed version is 4.0.0"
+                        "package 'Bar' is using Swift tools version 4.1.0 but the installed version is 4.0.0"
                     ),
                     severity: .error
                 )
@@ -2399,7 +2399,7 @@ final class WorkspaceTests: XCTestCase {
             testDiagnostics(diagnostics) { result in
                 let diagnostic = result.check(
                     diagnostic: .equal(
-                        "package 'baz' is using Swift tools version 3.1.0 which is no longer supported; consider using '// swift-tools-version:4.0' to specify the current tools version"
+                        "package 'Baz' is using Swift tools version 3.1.0 which is no longer supported; consider using '// swift-tools-version:4.0' to specify the current tools version"
                     ),
                     severity: .error
                 )
@@ -2481,7 +2481,7 @@ final class WorkspaceTests: XCTestCase {
         // Try re-editing foo.
         await workspace.checkEdit(packageIdentity: "foo") { diagnostics in
             testDiagnostics(diagnostics) { result in
-                result.check(diagnostic: .equal("dependency 'foo' already in edit mode"), severity: .error)
+                result.check(diagnostic: .equal("dependency 'Foo' already in edit mode"), severity: .error)
             }
         }
         await workspace.checkManagedDependencies { result in
@@ -2632,7 +2632,7 @@ final class WorkspaceTests: XCTestCase {
             testDiagnostics(diagnostics) { result in
                 result.check(
                     diagnostic: .equal(
-                        "dependency 'foo' was being edited but is missing; falling back to original checkout"
+                        "dependency 'Foo' was being edited but is missing; falling back to original checkout"
                     ),
                     severity: .warning
                 )
@@ -3129,7 +3129,7 @@ final class WorkspaceTests: XCTestCase {
         )
         try await badWorkspace.checkPackageGraph(roots: ["Root"], deps: deps) { _, diagnostics in
             testDiagnostics(diagnostics) { result in
-                result.check(diagnostic: .contains("'bar' 1.1.0"), severity: .error)
+                result.check(diagnostic: .contains("'Bar' 1.1.0"), severity: .error)
             }
         }
     }
@@ -3342,12 +3342,12 @@ final class WorkspaceTests: XCTestCase {
         // Test that its not possible to edit or resolve this package.
         await workspace.checkEdit(packageIdentity: "Bar") { diagnostics in
             testDiagnostics(diagnostics) { result in
-                result.check(diagnostic: .contains("local dependency 'bar' can't be edited"), severity: .error)
+                result.check(diagnostic: .contains("local dependency 'Bar' can't be edited"), severity: .error)
             }
         }
         await workspace.checkResolve(pkg: "Bar", roots: ["Foo"], version: "1.0.0") { diagnostics in
             testDiagnostics(diagnostics) { result in
-                result.check(diagnostic: .contains("local dependency 'bar' can't be resolved"), severity: .error)
+                result.check(diagnostic: .contains("local dependency 'Bar' can't be resolved"), severity: .error)
             }
         }
     }
@@ -3408,7 +3408,7 @@ final class WorkspaceTests: XCTestCase {
             }
             testDiagnostics(diagnostics) { result in
                 result.check(
-                    diagnostic: .contains("'bar' {1.0.0..<1.5.0, 1.5.1..<2.0.0} cannot be used"),
+                    diagnostic: .contains("'Bar' {1.0.0..<1.5.0, 1.5.1..<2.0.0} cannot be used"),
                     severity: .error
                 )
             }
@@ -5356,7 +5356,8 @@ final class WorkspaceTests: XCTestCase {
             let resolvedPackagesStore = try ws.resolvedPackagesStore.load()
             let fooPin = try XCTUnwrap(
                 resolvedPackagesStore.resolvedPackages.values
-                    .first(where: { $0.packageRef.identity.description == "foo" })
+                    .first(where: {
+                        PackageIdentity.plain("foo").pattern().matches($0.packageRef.identity) })
             )
 
             let fooRepo = try workspace.repositoryProvider
@@ -5846,7 +5847,7 @@ final class WorkspaceTests: XCTestCase {
             testDiagnostics(diagnostics) { result in
                 result.check(
                     diagnostic: .equal(
-                        "package 'foo' is required using a revision-based requirement and it depends on local package 'local', which is not supported"
+                        "package 'Foo' is required using a revision-based requirement and it depends on local package 'Local', which is not supported"
                     ),
                     severity: .error
                 )
@@ -6449,9 +6450,9 @@ final class WorkspaceTests: XCTestCase {
             XCTAssertNoDiagnostics(diagnostics)
 
             // Ensure that the artifacts have been properly extracted
-            XCTAssertTrue(fs.isDirectory(sandbox.appending(components: [".build", "artifacts", "a", "A1", "A1.xcframework"])))
-            XCTAssertTrue(fs.isDirectory(sandbox.appending(components: [".build", "artifacts", "a", "A2", "A2.artifactbundle"])))
-            XCTAssertTrue(fs.isDirectory(sandbox.appending(components: [".build", "artifacts", "b", "B", "B.xcframework"])))
+            XCTAssertTrue(fs.isDirectory(sandbox.appending(components: [".build", "artifacts", "A", "A1", "A1.xcframework"])))
+            XCTAssertTrue(fs.isDirectory(sandbox.appending(components: [".build", "artifacts", "A", "A2", "A2.artifactbundle"])))
+            XCTAssertTrue(fs.isDirectory(sandbox.appending(components: [".build", "artifacts", "B", "B", "B.xcframework"])))
 
             // Ensure that the original archives have been untouched
             XCTAssertTrue(fs.exists(a1FrameworkArchivePath))
@@ -6460,15 +6461,15 @@ final class WorkspaceTests: XCTestCase {
 
             // Ensure that the temporary folders have been properly created
             XCTAssertEqual(archiver.extractions.map(\.destinationPath.parentDirectory).sorted(), [
-                sandbox.appending(components: [".build", "artifacts", "extract", "a", "A1"]),
-                sandbox.appending(components: [".build", "artifacts", "extract", "a", "A2"]),
-                sandbox.appending(components: [".build", "artifacts", "extract", "b", "B"]),
+                sandbox.appending(components: [".build", "artifacts", "extract", "A", "A1"]),
+                sandbox.appending(components: [".build", "artifacts", "extract", "A", "A2"]),
+                sandbox.appending(components: [".build", "artifacts", "extract", "B", "B"]),
             ])
 
             // Ensure that the temporary directories have been removed
-            XCTAssertTrue(try! fs.getDirectoryContents(sandbox.appending(components: [".build", "artifacts", "extract", "a", "A1"])).isEmpty)
-            XCTAssertTrue(try! fs.getDirectoryContents(sandbox.appending(components: [".build", "artifacts", "extract", "a", "A2"])).isEmpty)
-            XCTAssertTrue(try! fs.getDirectoryContents(sandbox.appending(components: [".build", "artifacts", "extract", "b", "B"])).isEmpty)
+            XCTAssertTrue(try! fs.getDirectoryContents(sandbox.appending(components: [".build", "artifacts", "extract", "A", "A1"])).isEmpty)
+            XCTAssertTrue(try! fs.getDirectoryContents(sandbox.appending(components: [".build", "artifacts", "extract", "A", "A2"])).isEmpty)
+            XCTAssertTrue(try! fs.getDirectoryContents(sandbox.appending(components: [".build", "artifacts", "extract", "B", "B"])).isEmpty)
         }
 
         await workspace.checkManagedArtifacts { result in
@@ -6476,19 +6477,19 @@ final class WorkspaceTests: XCTestCase {
                 packageIdentity: .plain("a"),
                 targetName: "A1",
                 source: .local(checksum: "a1"),
-                path: workspace.artifactsDir.appending(components: "a", "A1", "A1.xcframework")
+                path: workspace.artifactsDir.appending(components: "A", "A1", "A1.xcframework")
             )
             result.check(
                 packageIdentity: .plain("a"),
                 targetName: "A2",
                 source: .local(checksum: "a2"),
-                path: workspace.artifactsDir.appending(components: "a", "A2", "A2.artifactbundle")
+                path: workspace.artifactsDir.appending(components: "A", "A2", "A2.artifactbundle")
             )
             result.check(
                 packageIdentity: .plain("b"),
                 targetName: "B",
                 source: .local(checksum: "b0"),
-                path: workspace.artifactsDir.appending(components: "b", "B", "B.xcframework")
+                path: workspace.artifactsDir.appending(components: "B", "B", "B.xcframework")
             )
         }
     }
@@ -6722,31 +6723,31 @@ final class WorkspaceTests: XCTestCase {
             XCTAssertTrue(fs.exists(a4FrameworkArchivePath))
 
             // Ensure that the new artifacts have been properly extracted
-            XCTAssertTrue(try fs.exists(AbsolutePath(validating: "\(sandbox)/.build/artifacts/a/A1/\(a1FrameworkName)")))
+            XCTAssertTrue(try fs.exists(AbsolutePath(validating: "\(sandbox)/.build/artifacts/A/A1/\(a1FrameworkName)")))
             XCTAssertTrue(
                 try fs
                     .exists(
-                        AbsolutePath(validating: "\(sandbox)/.build/artifacts/a/A3/\(a3FrameworkName)/local-archived")
+                        AbsolutePath(validating: "\(sandbox)/.build/artifacts/A/A3/\(a3FrameworkName)/local-archived")
                     )
             )
             XCTAssertTrue(
                 try fs
-                    .exists(AbsolutePath(validating: "\(sandbox)/.build/artifacts/a/A4/\(a4FrameworkName)/remote"))
+                    .exists(AbsolutePath(validating: "\(sandbox)/.build/artifacts/A/A4/\(a4FrameworkName)/remote"))
             )
 
             // Ensure that the old artifacts have been removed
-            XCTAssertFalse(try fs.exists(AbsolutePath(validating: "\(sandbox)/.build/artifacts/a/A2/\(a2FrameworkName)")))
+            XCTAssertFalse(try fs.exists(AbsolutePath(validating: "\(sandbox)/.build/artifacts/A/A2/\(a2FrameworkName)")))
             XCTAssertFalse(
                 try fs
-                    .exists(AbsolutePath(validating: "\(sandbox)/.build/artifacts/a/A3/\(a3FrameworkName)/remote"))
+                    .exists(AbsolutePath(validating: "\(sandbox)/.build/artifacts/A/A3/\(a3FrameworkName)/remote"))
             )
             XCTAssertFalse(
                 try fs
                     .exists(
-                        AbsolutePath(validating: "\(sandbox)/.build/artifacts/a/A4/\(a4FrameworkName)/local-archived")
+                        AbsolutePath(validating: "\(sandbox)/.build/artifacts/A/A4/\(a4FrameworkName)/local-archived")
                     )
             )
-            XCTAssertFalse(try fs.exists(AbsolutePath(validating: "\(sandbox)/.build/artifacts/a/A5/\(a5FrameworkName)")))
+            XCTAssertFalse(try fs.exists(AbsolutePath(validating: "\(sandbox)/.build/artifacts/A/A5/\(a5FrameworkName)")))
         }
 
         await workspace.checkManagedArtifacts { result in
@@ -6754,7 +6755,7 @@ final class WorkspaceTests: XCTestCase {
                 packageIdentity: .plain("a"),
                 targetName: "A1",
                 source: .local(checksum: "a1"),
-                path: workspace.artifactsDir.appending(components: "a", "A1", a1FrameworkName)
+                path: workspace.artifactsDir.appending(components: "A", "A1", a1FrameworkName)
             )
             result.check(
                 packageIdentity: .plain("a"),
@@ -6766,13 +6767,13 @@ final class WorkspaceTests: XCTestCase {
                 packageIdentity: .plain("a"),
                 targetName: "A3",
                 source: .local(checksum: "a3"),
-                path: workspace.artifactsDir.appending(components: "a", "A3", a3FrameworkName)
+                path: workspace.artifactsDir.appending(components: "A", "A3", a3FrameworkName)
             )
             result.check(
                 packageIdentity: .plain("a"),
                 targetName: "A4",
                 source: .remote(url: "https://a.com/a4.zip", checksum: "a4"),
-                path: workspace.artifactsDir.appending(components: "a", "A4", a4FrameworkName)
+                path: workspace.artifactsDir.appending(components: "A", "A4", a4FrameworkName)
             )
         }
     }
@@ -6951,13 +6952,13 @@ final class WorkspaceTests: XCTestCase {
                 packageIdentity: .plain("root"),
                 targetName: "A1",
                 source: .local(checksum: "a1"),
-                path: workspace.artifactsDir.appending(components: "root", "A1", "foo.xcframework")
+                path: workspace.artifactsDir.appending(components: "Root", "A1", "foo.xcframework")
             )
             result.check(
                 packageIdentity: .plain("root"),
                 targetName: "A2",
                 source: .local(checksum: "a2"),
-                path: workspace.artifactsDir.appending(components: "root", "A2", "bar.artifactbundle")
+                path: workspace.artifactsDir.appending(components: "Root", "A2", "bar.artifactbundle")
             )
         }
     }
@@ -7021,14 +7022,14 @@ final class WorkspaceTests: XCTestCase {
                     packageRef: rootRef,
                     targetName: "A1",
                     source: .local(checksum: "old-checksum"),
-                    path: workspace.artifactsDir.appending(components: "root", "A1", "A1.xcframework"),
+                    path: workspace.artifactsDir.appending(components: "Root", "A1", "A1.xcframework"),
                     kind: .xcframework
                 ),
                 .init(
                     packageRef: rootRef,
                     targetName: "A2",
                     source: .local(checksum: "a2"),
-                    path: workspace.artifactsDir.appending(components: "root", "A2", "A2.xcframework"),
+                    path: workspace.artifactsDir.appending(components: "Root", "A2", "A2.xcframework"),
                     kind: .xcframework
                 ),
             ]
@@ -7047,7 +7048,7 @@ final class WorkspaceTests: XCTestCase {
         try await workspace.checkPackageGraph(roots: ["Root"]) { _, _ in
             // Ensure that only the artifact archive with the changed checksum has been extracted
             XCTAssertEqual(archiver.extractions.map(\.destinationPath.parentDirectory).sorted(), [
-                sandbox.appending(components: [".build", "artifacts", "extract", "root", "A1"]),
+                sandbox.appending(components: [".build", "artifacts", "extract", "Root", "A1"]),
             ])
         }
 
@@ -7056,13 +7057,13 @@ final class WorkspaceTests: XCTestCase {
                 packageIdentity: .plain("root"),
                 targetName: "A1",
                 source: .local(checksum: "a1"),
-                path: workspace.artifactsDir.appending(components: "root", "A1", "A1.xcframework")
+                path: workspace.artifactsDir.appending(components: "Root", "A1", "A1.xcframework")
             )
             result.check(
                 packageIdentity: .plain("root"),
                 targetName: "A2",
                 source: .local(checksum: "a2"),
-                path: workspace.artifactsDir.appending(components: "root", "A2", "A2.xcframework")
+                path: workspace.artifactsDir.appending(components: "Root", "A2", "A2.xcframework")
             )
         }
     }
@@ -7141,17 +7142,17 @@ final class WorkspaceTests: XCTestCase {
         try fs.writeFileContents(archivesPath.appending("nested2.zip"), bytes: ByteString([0x3]))
 
         // ensure that the artifacts do not exist yet
-        XCTAssertFalse(fs.isDirectory(sandbox.appending(components: [".build", "artifacts", "root", "flat", "flat.xcframework"])))
-        XCTAssertFalse(fs.isDirectory(sandbox.appending(components: [".build", "artifacts", "root", "nested", "nested.artifactbundle"])))
-        XCTAssertFalse(fs.isDirectory(sandbox.appending(components: [".build", "artifacts", "root", "nested2", "nested2.xcframework"])))
+        XCTAssertFalse(fs.isDirectory(sandbox.appending(components: [".build", "artifacts", "Root", "flat", "flat.xcframework"])))
+        XCTAssertFalse(fs.isDirectory(sandbox.appending(components: [".build", "artifacts", "Root", "nested", "nested.artifactbundle"])))
+        XCTAssertFalse(fs.isDirectory(sandbox.appending(components: [".build", "artifacts", "Root", "nested2", "nested2.xcframework"])))
 
         try await workspace.checkPackageGraph(roots: ["Root"]) { _, diagnostics in
             XCTAssertNoDiagnostics(diagnostics)
-            XCTAssert(fs.isDirectory(sandbox.appending(components: [".build", "artifacts", "root"])))
+            XCTAssert(fs.isDirectory(sandbox.appending(components: [".build", "artifacts", "Root"])))
             XCTAssertEqual(archiver.extractions.map(\.destinationPath.parentDirectory).sorted(), [
-                sandbox.appending(components: [".build", "artifacts", "extract", "root", "flat"]),
-                sandbox.appending(components: [".build", "artifacts", "extract", "root", "nested"]),
-                sandbox.appending(components: [".build", "artifacts", "extract", "root", "nested2"]),
+                sandbox.appending(components: [".build", "artifacts", "extract", "Root", "flat"]),
+                sandbox.appending(components: [".build", "artifacts", "extract", "Root", "nested"]),
+                sandbox.appending(components: [".build", "artifacts", "extract", "Root", "nested2"]),
             ])
         }
 
@@ -7160,19 +7161,19 @@ final class WorkspaceTests: XCTestCase {
                 packageIdentity: .plain("root"),
                 targetName: "flat",
                 source: .local(checksum: "01"),
-                path: workspace.artifactsDir.appending(components: "root", "flat", "flat.xcframework")
+                path: workspace.artifactsDir.appending(components: "Root", "flat", "flat.xcframework")
             )
             result.check(
                 packageIdentity: .plain("root"),
                 targetName: "nested",
                 source: .local(checksum: "02"),
-                path: workspace.artifactsDir.appending(components: "root", "nested", "nested.xcframework")
+                path: workspace.artifactsDir.appending(components: "Root", "nested", "nested.xcframework")
             )
             result.check(
                 packageIdentity: .plain("root"),
                 targetName: "nested2",
                 source: .local(checksum: "03"),
-                path: workspace.artifactsDir.appending(components: "root", "nested2", "nested2.xcframework")
+                path: workspace.artifactsDir.appending(components: "Root", "nested2", "nested2.xcframework")
             )
         }
     }
@@ -7395,8 +7396,8 @@ final class WorkspaceTests: XCTestCase {
 
         try await workspace.checkPackageGraph(roots: ["Root"]) { _, diagnostics in
             XCTAssertNoDiagnostics(diagnostics)
-            XCTAssert(fs.isDirectory(sandbox.appending(components: [".build", "artifacts", "a"])))
-            XCTAssert(fs.isDirectory(sandbox.appending(components: [".build", "artifacts", "b"])))
+            XCTAssert(fs.isDirectory(sandbox.appending(components: [".build", "artifacts", "A"])))
+            XCTAssert(fs.isDirectory(sandbox.appending(components: [".build", "artifacts", "B"])))
             XCTAssertEqual(downloads.map(\.key.absoluteString).sorted(), [
                 "https://a.com/a1.zip",
                 "https://a.com/a2.zip",
@@ -7408,9 +7409,9 @@ final class WorkspaceTests: XCTestCase {
                 ByteString([0xB0]).hexadecimalRepresentation,
             ])
             XCTAssertEqual(archiver.extractions.map(\.destinationPath.parentDirectory).sorted(), [
-                sandbox.appending(components: [".build", "artifacts", "extract", "a", "A1"]),
-                sandbox.appending(components: [".build", "artifacts", "extract", "a", "A2"]),
-                sandbox.appending(components: [".build", "artifacts", "extract", "b", "B"]),
+                sandbox.appending(components: [".build", "artifacts", "extract", "A", "A1"]),
+                sandbox.appending(components: [".build", "artifacts", "extract", "A", "A2"]),
+                sandbox.appending(components: [".build", "artifacts", "extract", "B", "B"]),
             ])
             XCTAssertEqual(
                 downloads.map(\.value).sorted(),
@@ -7426,7 +7427,7 @@ final class WorkspaceTests: XCTestCase {
                     url: "https://a.com/a1.zip",
                     checksum: "a1"
                 ),
-                path: workspace.artifactsDir.appending(components: "a", "A1", "A1.xcframework")
+                path: workspace.artifactsDir.appending(components: "A", "A1", "A1.xcframework")
             )
             result.check(
                 packageIdentity: .plain("a"),
@@ -7435,7 +7436,7 @@ final class WorkspaceTests: XCTestCase {
                     url: "https://a.com/a2.zip",
                     checksum: "a2"
                 ),
-                path: workspace.artifactsDir.appending(components: "a", "A2", "A2.xcframework")
+                path: workspace.artifactsDir.appending(components: "A", "A2", "A2.xcframework")
             )
             result.check(
                 packageIdentity: .plain("b"),
@@ -7444,7 +7445,7 @@ final class WorkspaceTests: XCTestCase {
                     url: "https://b.com/b.zip",
                     checksum: "b0"
                 ),
-                path: workspace.artifactsDir.appending(components: "b", "B", "B.xcframework")
+                path: workspace.artifactsDir.appending(components: "B", "B", "B.xcframework")
             )
         }
 
@@ -7633,7 +7634,7 @@ final class WorkspaceTests: XCTestCase {
                         url: "https://a.com/a1.zip",
                         checksum: "a1"
                     ),
-                    path: workspace.artifactsDir.appending(components: "a", "A1", "A1.xcframework"),
+                    path: workspace.artifactsDir.appending(components: "A", "A1", "A1.xcframework"),
                     kind: .xcframework
                 ),
                 .init(
@@ -7643,7 +7644,7 @@ final class WorkspaceTests: XCTestCase {
                         url: "https://a.com/old/a3.zip",
                         checksum: "a3-old-checksum"
                     ),
-                    path: workspace.artifactsDir.appending(components: "a", "A3", "A3.xcframework"),
+                    path: workspace.artifactsDir.appending(components: "A", "A3", "A3.xcframework"),
                     kind: .xcframework
                 ),
                 .init(
@@ -7653,7 +7654,7 @@ final class WorkspaceTests: XCTestCase {
                         url: "https://a.com/a4.zip",
                         checksum: "a4"
                     ),
-                    path: workspace.artifactsDir.appending(components: "a", "A4", "A4.xcframework"),
+                    path: workspace.artifactsDir.appending(components: "A", "A4", "A4.xcframework"),
                     kind: .xcframework
                 ),
                 .init(
@@ -7663,21 +7664,21 @@ final class WorkspaceTests: XCTestCase {
                         url: "https://a.com/a5.zip",
                         checksum: "a5"
                     ),
-                    path: workspace.artifactsDir.appending(components: "a", "A5", "A5.xcframework"),
+                    path: workspace.artifactsDir.appending(components: "A", "A5", "A5.xcframework"),
                     kind: .xcframework
                 ),
                 .init(
                     packageRef: aRef,
                     targetName: "A6",
                     source: .local(),
-                    path: workspace.artifactsDir.appending(components: "a", "A6", "A6.xcframework"),
+                    path: workspace.artifactsDir.appending(components: "A", "A6", "A6.xcframework"),
                     kind: .xcframework
                 ),
                 .init(
                     packageRef: aRef,
                     targetName: "A7",
                     source: .local(),
-                    path: workspace.packagesDir.appending(components: "a", "XCFrameworks", "A7.xcframework"),
+                    path: workspace.packagesDir.appending(components: "A", "XCFrameworks", "A7.xcframework"),
                     kind: .xcframework
                 ),
             ]
@@ -7690,13 +7691,13 @@ final class WorkspaceTests: XCTestCase {
                     severity: .error
                 )
             }
-            XCTAssert(fs.isDirectory(sandbox.appending(components: [".build", "artifacts", "b"])))
-            XCTAssert(fs.exists(sandbox.appending(components: [".build", "artifacts", "a", "A1", "A1.xcframework"])))
-            XCTAssert(fs.exists(sandbox.appending(components: [".build", "artifacts", "a", "A2", "A2.xcframework"])))
-            XCTAssert(!fs.exists(sandbox.appending(components: [".build", "artifacts", "a", "A3", "A3.xcframework"])))
-            XCTAssert(!fs.exists(sandbox.appending(components: [".build", "artifacts", "a", "A4", "A4.xcframework"])))
-            XCTAssert(!fs.exists(sandbox.appending(components: [".build", "artifacts", "a", "A5", "A5.xcframework"])))
-            XCTAssert(fs.exists(sandbox.appending(components: ["pkgs", "a", "XCFrameworks", "A7.xcframework"])))
+            XCTAssert(fs.isDirectory(sandbox.appending(components: [".build", "artifacts", "B"])))
+            XCTAssert(fs.exists(sandbox.appending(components: [".build", "artifacts", "A", "A1", "A1.xcframework"])))
+            XCTAssert(fs.exists(sandbox.appending(components: [".build", "artifacts", "A", "A2", "A2.xcframework"])))
+            XCTAssert(!fs.exists(sandbox.appending(components: [".build", "artifacts", "A", "A3", "A3.xcframework"])))
+            XCTAssert(!fs.exists(sandbox.appending(components: [".build", "artifacts", "A", "A4", "A4.xcframework"])))
+            XCTAssert(!fs.exists(sandbox.appending(components: [".build", "artifacts", "A", "A5", "A5.xcframework"])))
+            XCTAssert(fs.exists(sandbox.appending(components: ["pkgs", "A", "XCFrameworks", "A7.xcframework"])))
             XCTAssert(!fs.exists(sandbox.appending(components: [".build", "artifacts", "Foo"])))
             XCTAssertEqual(downloads.map(\.key.absoluteString).sorted(), [
                 "https://a.com/a2.zip",
@@ -7711,10 +7712,10 @@ final class WorkspaceTests: XCTestCase {
                 ByteString([0xB0]).hexadecimalRepresentation,
             ])
             XCTAssertEqual(archiver.extractions.map(\.destinationPath.parentDirectory).sorted(), [
-                sandbox.appending(components: [".build", "artifacts", "extract","a", "A2"]),
-                sandbox.appending(components: [".build", "artifacts", "extract","a", "A3"]),
-                sandbox.appending(components: [".build", "artifacts", "extract","a", "A7"]),
-                sandbox.appending(components: [".build", "artifacts", "extract","b", "B"]),
+                sandbox.appending(components: [".build", "artifacts", "extract","A", "A2"]),
+                sandbox.appending(components: [".build", "artifacts", "extract","A", "A3"]),
+                sandbox.appending(components: [".build", "artifacts", "extract","A", "A7"]),
+                sandbox.appending(components: [".build", "artifacts", "extract","B", "B"]),
             ])
             XCTAssertEqual(
                 downloads.map(\.value).sorted(),
@@ -7730,7 +7731,7 @@ final class WorkspaceTests: XCTestCase {
                     url: "https://a.com/a1.zip",
                     checksum: "a1"
                 ),
-                path: workspace.artifactsDir.appending(components: "a", "A1", "A1.xcframework")
+                path: workspace.artifactsDir.appending(components: "A", "A1", "A1.xcframework")
             )
             result.check(
                 packageIdentity: .plain("a"),
@@ -7739,7 +7740,7 @@ final class WorkspaceTests: XCTestCase {
                     url: "https://a.com/a2.zip",
                     checksum: "a2"
                 ),
-                path: workspace.artifactsDir.appending(components: "a", "A2", "A2.xcframework")
+                path: workspace.artifactsDir.appending(components: "A", "A2", "A2.xcframework")
             )
             result.checkNotPresent(packageName: "A", targetName: "A3")
             result.check(
@@ -7755,7 +7756,7 @@ final class WorkspaceTests: XCTestCase {
                     url: "https://a.com/a7.zip",
                     checksum: "a7"
                 ),
-                path: workspace.artifactsDir.appending(components: "a", "A7", "A7.xcframework")
+                path: workspace.artifactsDir.appending(components: "A", "A7", "A7.xcframework")
             )
             result.checkNotPresent(packageName: "A", targetName: "A5")
             result.check(
@@ -7765,7 +7766,7 @@ final class WorkspaceTests: XCTestCase {
                     url: "https://b.com/b.zip",
                     checksum: "b0"
                 ),
-                path: workspace.artifactsDir.appending(components: "b", "B", "B.xcframework")
+                path: workspace.artifactsDir.appending(components: "B", "B", "B.xcframework")
             )
         }
     }
@@ -7847,7 +7848,7 @@ final class WorkspaceTests: XCTestCase {
 
         try await workspace.checkPackageGraph(roots: ["Root"]) { _, diagnostics in
             XCTAssertNoDiagnostics(diagnostics)
-            XCTAssert(fs.isDirectory(sandbox.appending(components: [".build", "artifacts", "root"])))
+            XCTAssert(fs.isDirectory(sandbox.appending(components: [".build", "artifacts", "Root"])))
             XCTAssertEqual(workspace.checksumAlgorithm.hashes.map(\.hexadecimalRepresentation).sorted(), [
                 ByteString([0xA1]).hexadecimalRepresentation,
             ])
@@ -7857,7 +7858,7 @@ final class WorkspaceTests: XCTestCase {
             "https://a.com/a1.zip",
         ])
         XCTAssertEqual(archiver.extractions.map(\.destinationPath.parentDirectory).sorted(), [
-            sandbox.appending(components: [".build", "artifacts", "extract", "root", "A1"]),
+            sandbox.appending(components: [".build", "artifacts", "extract", "Root", "A1"]),
         ])
         XCTAssertEqual(
             downloads.map(\.1).sorted(),
@@ -7872,7 +7873,7 @@ final class WorkspaceTests: XCTestCase {
 
         try await workspace.checkPackageGraph(roots: ["Root"]) { _, diagnostics in
             XCTAssertNoDiagnostics(diagnostics)
-            XCTAssert(fs.isDirectory(sandbox.appending(components: [".build", "artifacts", "root"])))
+            XCTAssert(fs.isDirectory(sandbox.appending(components: [".build", "artifacts", "Root"])))
 
             XCTAssertEqual(workspace.checksumAlgorithm.hashes.map(\.hexadecimalRepresentation).sorted(), [
                 ByteString([0xA1]).hexadecimalRepresentation, ByteString([0xA1]).hexadecimalRepresentation,
@@ -7883,8 +7884,8 @@ final class WorkspaceTests: XCTestCase {
             "https://a.com/a1.zip", "https://a.com/a1.zip",
         ])
         XCTAssertEqual(archiver.extractions.map(\.destinationPath.parentDirectory).sorted(), [
-            sandbox.appending(components: [".build", "artifacts", "extract", "root", "A1"]),
-            sandbox.appending(components: [".build", "artifacts", "extract", "root", "A1"]),
+            sandbox.appending(components: [".build", "artifacts", "extract", "Root", "A1"]),
+            sandbox.appending(components: [".build", "artifacts", "extract", "Root", "A1"]),
         ])
         XCTAssertEqual(
             downloads.map(\.1).sorted(),
@@ -7977,7 +7978,7 @@ final class WorkspaceTests: XCTestCase {
                     url: "https://a.com/same.zip",
                     checksum: "a1"
                 ),
-                path: workspace.artifactsDir.appending(components: "root", "A1", "Same.xcframework")
+                path: workspace.artifactsDir.appending(components: "Root", "A1", "Same.xcframework")
             )
             result.check(
                 packageIdentity: .plain("root"),
@@ -7986,7 +7987,7 @@ final class WorkspaceTests: XCTestCase {
                     url: "https://a.com/same.zip",
                     checksum: "a1"
                 ),
-                path: workspace.artifactsDir.appending(components: "root", "A2", "Same.xcframework")
+                path: workspace.artifactsDir.appending(components: "Root", "A2", "Same.xcframework")
             )
         }
     }
@@ -8045,8 +8046,8 @@ final class WorkspaceTests: XCTestCase {
         }
 
         // make sure artifact downloaded is deleted
-        XCTAssertTrue(fs.isDirectory(sandbox.appending(components: [".build", "artifacts", "root"])))
-        XCTAssertFalse(fs.exists(sandbox.appending(components: [".build", "artifacts", "root", "a.zip"])))
+        XCTAssertTrue(fs.isDirectory(sandbox.appending(components: [".build", "artifacts", "Root"])))
+        XCTAssertFalse(fs.exists(sandbox.appending(components: [".build", "artifacts", "Root", "a.zip"])))
 
         // make sure the cached artifact is also deleted
         let artifactCacheKey = artifactUrl.spm_mangledToC99ExtendedIdentifier()
@@ -8086,7 +8087,7 @@ final class WorkspaceTests: XCTestCase {
         }
 
         let archiver = MockArchiver(handler: { _, _, destinationPath, completion in
-            XCTAssertEqual(destinationPath.parentDirectory, sandbox.appending(components: [".build", "artifacts", "extract", "root", "A2"]))
+            XCTAssertEqual(destinationPath.parentDirectory, sandbox.appending(components: [".build", "artifacts", "extract", "Root", "A2"]))
             completion(.failure(DummyError()))
         })
 
@@ -8472,7 +8473,7 @@ final class WorkspaceTests: XCTestCase {
                     url: "https://a.com/foo.zip",
                     checksum: "a1"
                 ),
-                path: workspace.artifactsDir.appending(components: "root", "A1", "bar.xcframework")
+                path: workspace.artifactsDir.appending(components: "Root", "A1", "bar.xcframework")
             )
         }
     }
@@ -9105,7 +9106,7 @@ final class WorkspaceTests: XCTestCase {
 
         try await workspace.checkPackageGraph(roots: ["Root"]) { _, diagnostics in
             XCTAssertNoDiagnostics(diagnostics)
-            XCTAssert(fs.isDirectory(sandbox.appending(components: [".build", "artifacts", "a"])))
+            XCTAssert(fs.isDirectory(sandbox.appending(components: [".build", "artifacts", "A"])))
             XCTAssertEqual(downloads.map(\.key.absoluteString).sorted(), [
                 "https://a.com/a.zip",
             ])
@@ -9113,7 +9114,7 @@ final class WorkspaceTests: XCTestCase {
                 ByteString([0xA]).hexadecimalRepresentation,
             ])
             XCTAssertEqual(archiver.extractions.map(\.destinationPath.parentDirectory).sorted(), [
-                sandbox.appending(components: [".build", "artifacts", "extract", "a", "A"]),
+                sandbox.appending(components: [".build", "artifacts", "extract", "A", "A"]),
             ])
             XCTAssertEqual(
                 downloads.map(\.value).sorted(),
@@ -9129,7 +9130,7 @@ final class WorkspaceTests: XCTestCase {
                     url: "https://a.com/a.zip",
                     checksum: "0a"
                 ),
-                path: workspace.artifactsDir.appending(components: "a", "A", "A.xcframework")
+                path: workspace.artifactsDir.appending(components: "A", "A", "A.xcframework")
             )
         }
     }
@@ -9141,7 +9142,7 @@ final class WorkspaceTests: XCTestCase {
         let expectedDownloadDestination = sandbox.appending(
             components: ".build",
             "artifacts",
-            "root",
+            "Root",
             "binary",
             "binary.zip"
         )
@@ -9241,7 +9242,7 @@ final class WorkspaceTests: XCTestCase {
                     url: "https://a.com/binary.zip",
                     checksum: "01"
                 ),
-                path: workspace.artifactsDir.appending(components: "root", "binary", "binary.xcframework")
+                path: workspace.artifactsDir.appending(components: "Root", "binary", "binary.xcframework")
             )
         }
     }
@@ -9465,7 +9466,7 @@ final class WorkspaceTests: XCTestCase {
 
         try await workspace.checkPackageGraph(roots: ["Root"]) { _, diagnostics in
             XCTAssertNoDiagnostics(diagnostics)
-            XCTAssert(fs.isDirectory(sandbox.appending(components: [".build", "artifacts", "root"])))
+            XCTAssert(fs.isDirectory(sandbox.appending(components: [".build", "artifacts", "Root"])))
             XCTAssertEqual(downloads.map(\.key.absoluteString).sorted(), [
                 "https://a.com/flat.zip",
                 "https://a.com/nested.zip",
@@ -9477,9 +9478,9 @@ final class WorkspaceTests: XCTestCase {
                 ByteString([0x03]).hexadecimalRepresentation,
             ])
             XCTAssertEqual(archiver.extractions.map(\.destinationPath.parentDirectory).sorted(), [
-                sandbox.appending(components: [".build", "artifacts", "extract", "root", "flat"]),
-                sandbox.appending(components: [".build", "artifacts", "extract", "root", "nested"]),
-                sandbox.appending(components: [".build", "artifacts", "extract", "root", "nested2"]),
+                sandbox.appending(components: [".build", "artifacts", "extract", "Root", "flat"]),
+                sandbox.appending(components: [".build", "artifacts", "extract", "Root", "nested"]),
+                sandbox.appending(components: [".build", "artifacts", "extract", "Root", "nested2"]),
             ])
             XCTAssertEqual(
                 downloads.map(\.value).sorted(),
@@ -9495,7 +9496,7 @@ final class WorkspaceTests: XCTestCase {
                     url: "https://a.com/flat.zip",
                     checksum: "01"
                 ),
-                path: workspace.artifactsDir.appending(components: "root", "flat", "flat.xcframework")
+                path: workspace.artifactsDir.appending(components: "Root", "flat", "flat.xcframework")
             )
             result.check(
                 packageIdentity: .plain("root"),
@@ -9504,7 +9505,7 @@ final class WorkspaceTests: XCTestCase {
                     url: "https://a.com/nested.zip",
                     checksum: "02"
                 ),
-                path: workspace.artifactsDir.appending(components: "root", "nested", "nested.xcframework")
+                path: workspace.artifactsDir.appending(components: "Root", "nested", "nested.xcframework")
             )
             result.check(
                 packageIdentity: .plain("root"),
@@ -9513,7 +9514,7 @@ final class WorkspaceTests: XCTestCase {
                     url: "https://a.com/nested2.zip",
                     checksum: "03"
                 ),
-                path: workspace.artifactsDir.appending(components: "root", "nested2", "nested2.xcframework")
+                path: workspace.artifactsDir.appending(components: "Root", "nested2", "nested2.xcframework")
             )
         }
     }
@@ -9656,7 +9657,7 @@ final class WorkspaceTests: XCTestCase {
                     url: "https://mirror.example.com/artifacts/a.zip",
                     checksum: "a1"
                 ),
-                path: workspace.artifactsDir.appending(components: "a", "A", "A.xcframework")
+                path: workspace.artifactsDir.appending(components: "A", "A", "A.xcframework")
             )
             result.check(
                 packageIdentity: .plain("b"),
@@ -9665,7 +9666,7 @@ final class WorkspaceTests: XCTestCase {
                     url: "https://mirror.example.com/artifacts/b.zip",
                     checksum: "b0"
                 ),
-                path: workspace.artifactsDir.appending(components: "b", "B", "B.xcframework")
+                path: workspace.artifactsDir.appending(components: "B", "B", "B.xcframework")
             )
         }
 
@@ -9777,7 +9778,7 @@ final class WorkspaceTests: XCTestCase {
                     url: "https://a.com/a.zip",
                     checksum: "a1"
                 ),
-                path: workspace.artifactsDir.appending(components: "a", "A", "A.xcframework")
+                path: workspace.artifactsDir.appending(components: "A", "A", "A.xcframework")
             )
         }
     }
@@ -9913,7 +9914,7 @@ final class WorkspaceTests: XCTestCase {
                     url: "https://mirror.example.com/artifacts/index.artifactbundleindex",
                     checksum: indexFileChecksum
                 ),
-                path: workspace.artifactsDir.appending(components: "a", "A", "A.xcframework")
+                path: workspace.artifactsDir.appending(components: "A", "A", "A.xcframework")
             )
         }
     }
@@ -10054,7 +10055,7 @@ final class WorkspaceTests: XCTestCase {
                     url: "https://mirror.example.com/artifacts/a.zip",
                     checksum: "a1"
                 ),
-                path: workspace.artifactsDir.appending(components: "a", "A", "A.xcframework")
+                path: workspace.artifactsDir.appending(components: "A", "A", "A.xcframework")
             )
             result.check(
                 packageIdentity: .plain("b"),
@@ -10063,7 +10064,7 @@ final class WorkspaceTests: XCTestCase {
                     url: "https://b.com/b.zip",
                     checksum: "b0"
                 ),
-                path: workspace.artifactsDir.appending(components: "b", "B", "B.xcframework")
+                path: workspace.artifactsDir.appending(components: "B", "B", "B.xcframework")
             )
         }
     }
@@ -10161,8 +10162,8 @@ final class WorkspaceTests: XCTestCase {
                 ByteString([0xA2]).hexadecimalRepresentation,
             ])
             XCTAssertEqual(archiver.extractions.map(\.destinationPath.parentDirectory).sorted(), [
-                sandbox.appending(components: [".build", "artifacts", "extract", "root", "A1"]),
-                sandbox.appending(components: [".build", "artifacts", "extract", "root", "A2"]),
+                sandbox.appending(components: [".build", "artifacts", "extract", "Root", "A1"]),
+                sandbox.appending(components: [".build", "artifacts", "extract", "Root", "A2"]),
             ])
             XCTAssertEqual(
                 downloads.map(\.value).sorted(),
@@ -10178,7 +10179,7 @@ final class WorkspaceTests: XCTestCase {
                     url: "https://a.com/a1.xcframework.zip",
                     checksum: "a1"
                 ),
-                path: workspace.artifactsDir.appending(components: "root", "A1", "A1.xcframework")
+                path: workspace.artifactsDir.appending(components: "Root", "A1", "A1.xcframework")
             )
             result.check(
                 packageIdentity: .plain("root"),
@@ -10187,7 +10188,7 @@ final class WorkspaceTests: XCTestCase {
                     url: "https://a.com/a2.zip.zip",
                     checksum: "a2"
                 ),
-                path: workspace.artifactsDir.appending(components: "root", "A2", "A2.xcframework")
+                path: workspace.artifactsDir.appending(components: "Root", "A2", "A2.xcframework")
             )
         }
     }
@@ -10409,8 +10410,8 @@ final class WorkspaceTests: XCTestCase {
 
         try await workspace.checkPackageGraph(roots: ["Root"]) { _, diagnostics in
             XCTAssertNoDiagnostics(diagnostics)
-            XCTAssert(fs.isDirectory(sandbox.appending(components: [".build", "artifacts", "a"])))
-            XCTAssert(fs.isDirectory(sandbox.appending(components: [".build", "artifacts", "b"])))
+            XCTAssert(fs.isDirectory(sandbox.appending(components: [".build", "artifacts", "A"])))
+            XCTAssert(fs.isDirectory(sandbox.appending(components: [".build", "artifacts", "B"])))
             XCTAssertEqual(downloads.map(\.key.absoluteString).sorted(), [
                 "https://a.com/a1.zip",
                 "https://a.com/a2/a2.zip",
@@ -10429,9 +10430,9 @@ final class WorkspaceTests: XCTestCase {
                 ).map(\.hexadecimalRepresentation).sorted()
             )
             XCTAssertEqual(archiver.extractions.map(\.destinationPath.parentDirectory).sorted(), [
-                sandbox.appending(components: [".build", "artifacts", "extract", "a", "A1"]),
-                sandbox.appending(components: [".build", "artifacts", "extract", "a", "A2"]),
-                sandbox.appending(components: [".build", "artifacts", "extract", "b", "B"]),
+                sandbox.appending(components: [".build", "artifacts", "extract", "A", "A1"]),
+                sandbox.appending(components: [".build", "artifacts", "extract", "A", "A2"]),
+                sandbox.appending(components: [".build", "artifacts", "extract", "B", "B"]),
             ])
             XCTAssertEqual(
                 downloads.map(\.value).sorted(),
@@ -10447,7 +10448,7 @@ final class WorkspaceTests: XCTestCase {
                     url: "https://a.com/a1.artifactbundleindex",
                     checksum: ariFilesChecksums[0]
                 ),
-                path: workspace.artifactsDir.appending(components: "a", "A1", "A1.artifactbundle")
+                path: workspace.artifactsDir.appending(components: "A", "A1", "A1.artifactbundle")
             )
             result.check(
                 packageIdentity: .plain("a"),
@@ -10456,7 +10457,7 @@ final class WorkspaceTests: XCTestCase {
                     url: "https://a.com/a2.artifactbundleindex",
                     checksum: ariFilesChecksums[1]
                 ),
-                path: workspace.artifactsDir.appending(components: "a", "A2", "A2.artifactbundle")
+                path: workspace.artifactsDir.appending(components: "A", "A2", "A2.artifactbundle")
             )
             result.check(
                 packageIdentity: .plain("b"),
@@ -10465,7 +10466,7 @@ final class WorkspaceTests: XCTestCase {
                     url: "https://b.com/b.zip",
                     checksum: "b0"
                 ),
-                path: workspace.artifactsDir.appending(components: "b", "B", "B.artifactbundle")
+                path: workspace.artifactsDir.appending(components: "B", "B", "B.artifactbundle")
             )
         }
 
@@ -11227,7 +11228,7 @@ final class WorkspaceTests: XCTestCase {
         try await workspace.checkPackageGraph(roots: ["Root"]) { _, diagnostics in
             testDiagnostics(diagnostics) { result in
                 result.check(
-                    diagnostic: "'root' dependency on '\(sandbox.appending(components: "pkgs", "bar"))' conflicts with dependency on '\(sandbox.appending(components: "pkgs", "foo"))' which has the same explicit name 'FooPackage'",
+                    diagnostic: "'Root' dependency on '\(sandbox.appending(components: "pkgs", "bar"))' conflicts with dependency on '\(sandbox.appending(components: "pkgs", "foo"))' which has the same explicit name 'FooPackage'",
                     severity: .error
                 )
             }
@@ -11575,7 +11576,7 @@ final class WorkspaceTests: XCTestCase {
         try await workspace.checkPackageGraph(roots: ["Root"]) { _, diagnostics in
             testDiagnostics(diagnostics) { result in
                 result.check(
-                    diagnostic: "'root' dependency on '\(sandbox.appending(components: "pkgs", "bar"))' conflicts with dependency on '\(sandbox.appending(components: "pkgs", "foo"))' which has the same explicit name 'foo'",
+                    diagnostic: "'Root' dependency on '\(sandbox.appending(components: "pkgs", "bar"))' conflicts with dependency on '\(sandbox.appending(components: "pkgs", "foo"))' which has the same explicit name 'foo'",
                     severity: .error
                 )
             }
@@ -11639,7 +11640,7 @@ final class WorkspaceTests: XCTestCase {
         try await workspace.checkPackageGraph(roots: ["Root"]) { _, diagnostics in
             testDiagnostics(diagnostics) { result in
                 result.check(
-                    diagnostic: "'root' dependency on '\(sandbox.appending(components: "pkgs", "bar"))' conflicts with dependency on '\(sandbox.appending(components: "pkgs", "foo"))' which has the same explicit name 'foo'",
+                    diagnostic: "'Root' dependency on '\(sandbox.appending(components: "pkgs", "bar"))' conflicts with dependency on '\(sandbox.appending(components: "pkgs", "foo"))' which has the same explicit name 'foo'",
                     severity: .error
                 )
             }
@@ -13986,13 +13987,13 @@ final class WorkspaceTests: XCTestCase {
         XCTAssertMatch(
             workspace.delegate.events,
             [
-                "will load manifest for root package: \(sandbox.appending(components: "roots", "MyPackage")) (identity: mypackage)",
+                "will load manifest for root package: \(sandbox.appending(components: "roots", "MyPackage")) (identity: MyPackage)",
             ]
         )
         XCTAssertMatch(
             workspace.delegate.events,
             [
-                "did load manifest for root package: \(sandbox.appending(components: "roots", "MyPackage")) (identity: mypackage)",
+                "did load manifest for root package: \(sandbox.appending(components: "roots", "MyPackage")) (identity: MyPackage)",
             ]
         )
         XCTAssertMatch(
@@ -14122,13 +14123,13 @@ final class WorkspaceTests: XCTestCase {
         XCTAssertMatch(
             workspace.delegate.events,
             [
-                "will load manifest for root package: \(sandbox.appending(components: "roots", "MyPackage")) (identity: mypackage)",
+                "will load manifest for root package: \(sandbox.appending(components: "roots", "MyPackage")) (identity: MyPackage)",
             ]
         )
         XCTAssertMatch(
             workspace.delegate.events,
             [
-                "did load manifest for root package: \(sandbox.appending(components: "roots", "MyPackage")) (identity: mypackage)",
+                "did load manifest for root package: \(sandbox.appending(components: "roots", "MyPackage")) (identity: MyPackage)",
             ]
         )
         XCTAssertMatch(
@@ -14236,13 +14237,13 @@ final class WorkspaceTests: XCTestCase {
         XCTAssertMatch(
             workspace.delegate.events,
             [
-                "will load manifest for root package: \(sandbox.appending(components: "roots", "MyPackage")) (identity: mypackage)",
+                "will load manifest for root package: \(sandbox.appending(components: "roots", "MyPackage")) (identity: MyPackage)",
             ]
         )
         XCTAssertMatch(
             workspace.delegate.events,
             [
-                "did load manifest for root package: \(sandbox.appending(components: "roots", "MyPackage")) (identity: mypackage)",
+                "did load manifest for root package: \(sandbox.appending(components: "roots", "MyPackage")) (identity: MyPackage)",
             ]
         )
         XCTAssertMatch(
@@ -14372,13 +14373,13 @@ final class WorkspaceTests: XCTestCase {
         XCTAssertMatch(
             workspace.delegate.events,
             [
-                "will load manifest for root package: \(sandbox.appending(components: "roots", "MyPackage")) (identity: mypackage)",
+                "will load manifest for root package: \(sandbox.appending(components: "roots", "MyPackage")) (identity: MyPackage)",
             ]
         )
         XCTAssertMatch(
             workspace.delegate.events,
             [
-                "did load manifest for root package: \(sandbox.appending(components: "roots", "MyPackage")) (identity: mypackage)",
+                "did load manifest for root package: \(sandbox.appending(components: "roots", "MyPackage")) (identity: MyPackage)",
             ]
         )
         XCTAssertMatch(

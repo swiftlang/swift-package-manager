@@ -14,11 +14,9 @@ import Basics
 import Foundation
 import TSCBasic
 
-// MARK: - PackageIdentity
+// MARK: - PackageIdentity / PURL
 
 public typealias PackageIdentity = PURL
-
-// MARK: PURL
 
 public struct PURL: Codable, Equatable, Hashable, CustomStringConvertible, Sendable {
     // MARK: Spec fields
@@ -34,12 +32,6 @@ public struct PURL: Codable, Equatable, Hashable, CustomStringConvertible, Senda
     // MARK: Provenance (SwiftPM-specific, not part of the PURL spec)
 
     /// The kind of package this identity refers to and where it comes from, if known.
-    /// This is `nil` for name-only identities (e.g. `.plain("foo")`), which is intentional: such identities
-    /// are lookup keys. Like `PackageReference.Kind`, it carries the location for the path/URL based kinds.
-    /// It is deliberately excluded from `==` and `hash(into:)`: provenance never changes which package this is.
-    ///
-    /// The canonical `init(scheme:type:...)` does not take a kind; it is set only by the kind-bearing
-    /// initializers below (`init(root:)`, `init(remoteSourceControl:)`, `init(registry:)`, ...).
     public private(set) var kind: Kind?
 
     // tbd
@@ -71,10 +63,12 @@ public struct PURL: Codable, Equatable, Hashable, CustomStringConvertible, Senda
 
     // MARK: Equatable & Hashable
 
-    // Equality and hashing are case-insensitive on `scheme`, `type`, `namespace` and `name`, matching the
-    // legacy `PackageIdentity` (package names/scopes are case-insensitive: `mona` ≍ `MONA`). The original
-    // casing is still stored and shown in `description`/`purlString`. `version`, `qualifiers` and
-    // `subpath` remain case-sensitive. `kind` (provenance) is never part of equality or hashing.
+    // Equality and hashing are case-insensitive on `scheme`, `type`, `namespace` and `name`, matching the legacy
+    // `PackageIdentity` (package names and scopes are case-insensitive: `mona` ≍ `MONA`, which is how SwiftPM
+    // treats package identities everywhere). The original casing is still stored and shown in
+    // `description`/`purlString`, so output such as an SBOM keeps the case it was given. `version`, `qualifiers`
+    // and `subpath` stay case-sensitive. `kind` (provenance) is never part of equality or hashing, which is also
+    // why these are custom rather than synthesized.
     public static func == (lhs: PURL, rhs: PURL) -> Bool {
         lhs.scheme.lowercased() == rhs.scheme.lowercased()
             && lhs.type.lowercased() == rhs.type.lowercased()
@@ -236,25 +230,22 @@ extension PURL {
     // MARK: Constants
 
     public static let swiftPackageScheme = "pkg"
-    public static let swiftPackageType = "swift" // tbd; SBOM implementation maintains a github.com/ "type"
+    public static let swiftPackageType = "swift"
+    // tbd; SBOM implementation maintains a github.com/ namespace for remote source control URLs
 
     // MARK: Plain names
 
     /// Creates an identity from a plain name, as the legacy `PackageIdentity.plain(_:)` did.
     /// A `scope.name` string is split into a namespace and name (a registry identity); anything else
     /// becomes a bare name. The original casing is preserved (equality and hashing are case-insensitive).
-    public static func from(name: String) -> PURL {
-        let components = name.split(separator: ".", maxSplits: 1, omittingEmptySubsequences: true)
+    public static func plain(_ id: String) -> PURL {
+        let components = id.split(separator: ".", maxSplits: 1, omittingEmptySubsequences: true)
         if components.count == 2,
            let scope = components.first.map(String.init),
            let name = components.last.map(String.init) {
             return PURL(scheme: swiftPackageScheme, type: swiftPackageType, namespace: scope, name: name)
         }
-        return PURL(scheme: swiftPackageScheme, type: swiftPackageType, name: name)
-    }
-
-    public static func plain(_ id: String) -> PURL {
-        .from(name: id)
+        return PURL(scheme: swiftPackageScheme, type: swiftPackageType, name: id)
     }
 
     // MARK: Locations
@@ -272,7 +263,7 @@ extension PURL {
             scheme: Self.swiftPackageScheme,
             type: Self.swiftPackageType,
             // namespace: Self.namespace(fromRepositoryLocation: location),  // todo bp: re-enable with namespace-aware keys
-            name: Self.defaultName(fromLocation: location).lowercased()
+            name: Self.defaultName(fromLocation: location)
         )
         self.kind = kind
     }
@@ -479,10 +470,16 @@ extension PURL {
         self.init(location: url.absoluteString, kind: .remoteSourceControl(url))
     }
 
+    /// Attaches a kind to an existing identity, keeping its name. This is for code that has an identity and,
+    /// separately, the kind of the package it names (for example a manifest), so that the identity is "complete".
+    public init(_ identity: PURL, kind: Kind) {
+        self = identity
+        self.kind = kind
+    }
+
     /// Marks an existing (scope.name) identity as coming from a registry.
     public init(registry identity: PURL) {
-        self = identity
-        self.kind = .registry
+        self.init(identity, kind: .registry)
     }
 }
 
@@ -755,7 +752,7 @@ extension PURL {
 
     public init(from decoder: Decoder) throws {
         let container = try decoder.singleValueContainer()
-        self = .from(name: try container.decode(String.self))
+        self = .plain(try container.decode(String.self))
     }
 
     public func encode(to encoder: Encoder) throws {
@@ -768,8 +765,7 @@ extension PURL {
 
 extension PURL: Comparable {
     public static func < (lhs: Self, rhs: Self) -> Bool {
-        // Order by the full PURL, case-insensitively so ordering stays consistent with the case-insensitive `==`
-        // (the short description drops the namespace).
+        // Order by the full PURL, case-insensitively so ordering stays consistent with the case-insensitive `==`.
         lhs.purlString.lowercased() < rhs.purlString.lowercased()
     }
 }
@@ -923,6 +919,74 @@ private func computeCanonicalLocation(_ string: String) -> (description: String,
     }
 
     return (description, scheme)
+}
+
+// MARK: - PURL Keys
+
+extension PURL {
+    public struct Umbrella: OptionSet, Sendable {
+        public let rawValue: Int
+        public init(rawValue: Int) { self.rawValue = rawValue }
+        public static let location = Umbrella(rawValue: 1 << 0)
+        public static let version = Umbrella(rawValue: 1 << 1)
+        public static let qualifiers = Umbrella(rawValue: 1 << 2)
+        public static let subpath = Umbrella(rawValue: 1 << 3)
+    }
+
+    public var base: PURL {
+        let base = PURL(scheme: self.scheme, type: self.type, namespace: self.namespace, name: self.name)
+        return kind.map({ PURL(base, kind: $0) }) ?? base
+    }
+
+    public struct Pattern: Sendable {
+        let template: PURL
+        let umbrella: Umbrella
+
+        public func matches(_ other: PURL) -> Bool {
+            self.template.namespace?.lowercased() == other.namespace?.lowercased() &&
+            self.template.name.lowercased() == other.name.lowercased() &&
+            self.matches(location: other.locationString) &&
+            self.matches(version: other.version)
+            // todo bp; qualifiers and subpath tbd
+        }
+
+        private func matches(location other: String?) -> Bool {
+            guard umbrella.contains(.location) else {
+                return true
+            }
+
+            return self.template.locationString == other
+        }
+
+        private func matches(version other: String?) -> Bool {
+            guard umbrella.contains(.version) else {
+                return true
+            }
+
+            return self.template.version == other
+        }
+    }
+
+    public func pattern(_ umbrella: Umbrella = []) -> Pattern {
+        return Pattern(template: self, umbrella: umbrella)
+    }
+
+    public func umbrella(using umbrella: Umbrella = []) -> PURL {
+        guard !umbrella.isEmpty else {
+            return self.base
+        }
+
+        return PURL(
+            scheme: self.scheme,
+            type: self.type,
+            namespace: self.namespace,
+            name: self.name,
+            version: umbrella.contains(.version) ? self.version : nil,
+            qualifiers: umbrella.contains(.qualifiers) ? self.qualifiers : nil,
+            subpath: umbrella.contains(.subpath) ? self.subpath : nil,
+//            locationString: umbrella.contains(.location) ? self.locationString : nil
+        )
+    }
 }
 
 #if os(Windows)
