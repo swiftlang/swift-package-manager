@@ -702,6 +702,9 @@ public final class SwiftBuildSystem: SPMBuildCore.BuildSystem {
                     do {
                         try await session.loadWorkspace(containerPath: self.buildParameters.pifManifest.pathString)
                         try await session.setSystemInfo(.default())
+                        // Run the build's tools with the caller's environment, as the native build system does,
+                        // without also turning each variable into a build setting.
+                        try await session.setUserInfo(.default.with(buildSystemEnvironment: [:]))
                     } catch {
                         self.observabilityScope.emit(error: error.localizedDescription)
                         throw error

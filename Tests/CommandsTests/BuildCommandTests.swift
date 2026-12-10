@@ -145,6 +145,59 @@ struct BuildCommandTestCases {
         ),
         arguments: SupportedBuildSystemOnAllPlatforms,
     )
+    func linkerRunsWithCallersEnvironment(
+        buildSystem: BuildSystemProvider.Kind,
+    ) async throws {
+        let fs = localFileSystem
+
+        try await testWithTemporaryDirectory { tmpDir in
+            let packageRoot = tmpDir.appending("Package")
+            try fs.createDirectory(packageRoot.appending(components: "Sources", "CallerEnvironmentExe"), recursive: true)
+            try fs.writeFileContents(
+                packageRoot.appending("Package.swift"),
+                string: """
+                // swift-tools-version:5.9
+                import PackageDescription
+                let package = Package(
+                    name: "CallerEnvironment",
+                    targets: [
+                        .executableTarget(name: "CallerEnvironmentExe"),
+                    ]
+                )
+                """
+            )
+            try fs.writeFileContents(
+                packageRoot.appending(components: "Sources", "CallerEnvironmentExe", "main.swift"),
+                string: "print(\"hello\")\n"
+            )
+
+            // The clang driver, which links the executable, logs each command it
+            // runs to CC_PRINT_OPTIONS_FILE when CC_PRINT_OPTIONS is set.
+            let log = tmpDir.appending("clang-commands.txt")
+            try await execute(
+                environment: [
+                    "CC_PRINT_OPTIONS": "1",
+                    "CC_PRINT_OPTIONS_FILE": log.pathString,
+                ],
+                packagePath: packageRoot,
+                configuration: .debug,
+                buildSystem: buildSystem,
+            )
+
+            let commands: String = (try? fs.readFileContents(log)) ?? ""
+            #expect(
+                commands.contains("CallerEnvironmentExe"),
+                "the link ran without the caller's environment; clang logged: \(commands)"
+            )
+        }
+    }
+
+    @Test(
+        .tags(
+            .Feature.TargetType.Executable,
+        ),
+        arguments: SupportedBuildSystemOnAllPlatforms,
+    )
     func testabilityIsEnabledByDefaultForDebug(
         buildSystem: BuildSystemProvider.Kind,
     ) async throws {
