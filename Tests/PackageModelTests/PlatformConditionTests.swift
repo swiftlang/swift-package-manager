@@ -57,6 +57,7 @@ struct PlatformConditionTests {
             (.macOS, .macOS),
             (.linux, .linux),
             (.wasi, .wasi),
+            (.freebsd, .freebsd),
             (.windows, .windows),
             (.iOS, .iOS),
         ]
