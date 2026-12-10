@@ -405,7 +405,9 @@ def build(args):
             "-DArgumentParser_DIR=" + os.path.join(args.build_dirs["swift-argument-parser"], "cmake/modules"),
         ]
         build_dependency(args, "swift-driver", swift_driver_cmake_flags)
-        build_dependency(args, "swift-collections")
+        # swift-collections only defaults to shared libraries on Darwin and Windows. swift-build links it into
+        # several shared libraries and into swift-bootstrap, so a static build duplicates its type metadata.
+        build_dependency(args, "swift-collections", [], ["-DBUILD_SHARED_LIBS=YES"])
         build_dependency(args, "swift-tools-protocols")
         build_dependency(args, "swift-asn1")
         build_dependency(args, "swift-crypto",
