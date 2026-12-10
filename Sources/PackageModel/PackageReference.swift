@@ -93,7 +93,8 @@ public struct PackageReference {
     }
 
     /// The identity of the package.
-    public let identity: PackageIdentity
+//    public let identity: PackageIdentity
+    public let identity: PURL
 
     /// The name of the package, if available.
     // soft deprecated 11/21
@@ -123,13 +124,13 @@ public struct PackageReference {
         self.kind = kind
         switch kind {
         case .root(let path):
-            self.deprecatedName = name ?? PackageIdentityParser.computeDefaultName(fromPath: path)
+            self.deprecatedName = name ?? PackageIdentity.defaultName(fromPath: path)
         case .fileSystem(let path):
-            self.deprecatedName = name ?? PackageIdentityParser.computeDefaultName(fromPath: path)
+            self.deprecatedName = name ?? PackageIdentity.defaultName(fromPath: path)
         case .localSourceControl(let path):
-            self.deprecatedName = name ?? PackageIdentityParser.computeDefaultName(fromPath: path)
+            self.deprecatedName = name ?? PackageIdentity.defaultName(fromPath: path)
         case .remoteSourceControl(let url):
-            self.deprecatedName = name ?? PackageIdentityParser.computeDefaultName(fromURL: url)
+            self.deprecatedName = name ?? PackageIdentity.defaultName(fromURL: url)
         case .registry(let identity):
             // FIXME: this is a placeholder
             self.deprecatedName = name ?? identity.description

@@ -3413,7 +3413,7 @@ private func AssertResult(
 ) {
     switch result {
     case .success(let bindings):
-        AssertBindings(bindings, packages.map { (PackageIdentity($0.identifier), $0.version) }, file: file, line: line)
+        AssertBindings(bindings, packages.map { (PackageIdentity.from(name: $0.identifier), $0.version) }, file: file, line: line)
     case .failure(let error):
         XCTFail("Unexpected error: \(error)", file: file, line: line)
     }

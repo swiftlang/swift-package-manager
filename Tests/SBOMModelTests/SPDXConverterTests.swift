@@ -11,6 +11,7 @@
 //===----------------------------------------------------------------------===//
 
 import Foundation
+import struct PackageModel.PURL
 @testable import SBOMModel
 import Testing
 
