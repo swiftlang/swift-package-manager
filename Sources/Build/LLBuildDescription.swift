@@ -61,6 +61,16 @@ public struct BuildDescription: Codable {
     /// The built test products.
     public let builtTestProducts: [BuiltTestProduct]
 
+    /// The products in the build plan.
+    ///
+    /// Builds that reuse this description instead of planning again use it to report what they built. `nil` in
+    /// descriptions written by older versions of SwiftPM, which are then planned again.
+    let builtProducts: [BuiltProduct]?
+
+    /// Whether the plan was made with the sandbox disabled. The plan bakes this into compiler arguments and
+    /// plugin commands, so a cached plan made with the other setting can't be reused. `nil` when unknown.
+    let sandboxDisabled: Bool?
+
     /// Distilled information about any plugins defined in the package.
     let pluginDescriptions: [PluginBuildDescription]
 
@@ -86,7 +96,8 @@ public struct BuildDescription: Codable {
             copyCommands: copyCommands,
             writeCommands: writeCommands,
             pluginDescriptions: pluginDescriptions,
-            traitConfiguration: nil
+            traitConfiguration: nil,
+            sandboxDisabled: nil
         )
     }
 
@@ -99,7 +110,8 @@ public struct BuildDescription: Codable {
         copyCommands: [LLBuildManifest.CmdName: CopyTool],
         writeCommands: [LLBuildManifest.CmdName: WriteAuxiliaryFile],
         pluginDescriptions: [PluginBuildDescription],
-        traitConfiguration: TraitConfiguration?
+        traitConfiguration: TraitConfiguration?,
+        sandboxDisabled: Bool?
     ) throws {
         self.swiftCommands = swiftCommands
         self.swiftFrontendCommands = swiftFrontendCommands
@@ -148,7 +160,57 @@ public struct BuildDescription: Codable {
                 testEntryPointPath: desc.product.underlying.testEntryPointPath
             )
         }
+        self.builtProducts = try plan.buildProducts.map { desc in
+            let kind: BuiltProduct.Kind? = switch desc.product.type {
+            case .library(.dynamic): .dynamicLibrary
+            case .library(.static), .library(.automatic): .staticLibrary
+            case .executable: .executable
+            default: nil
+            }
+            return try BuiltProduct(
+                name: desc.product.name,
+                kind: kind,
+                binaryPath: kind == nil ? nil : desc.binaryPath
+            )
+        }
+        self.sandboxDisabled = sandboxDisabled
         self.pluginDescriptions = pluginDescriptions
+    }
+
+    /// The executables and libraries in the build plan, as reported to plugins that request a build.
+    var builtArtifacts: [BuildResult.BuiltArtifact] {
+        (self.builtProducts ?? []).compactMap { product in
+            guard let kind = product.kind, let binaryPath = product.binaryPath else {
+                return nil
+            }
+            let artifactKind: PluginInvocationBuildResult.BuiltArtifact.Kind = switch kind {
+            case .executable: .executable
+            case .dynamicLibrary: .dynamicLibrary
+            case .staticLibrary: .staticLibrary
+            }
+            return BuildResult.BuiltArtifact(
+                name: product.name,
+                artifact: .init(path: binaryPath.pathString, kind: artifactKind),
+                umbrellaTestProductName: nil
+            )
+        }
+    }
+
+    /// A product in the build plan.
+    struct BuiltProduct: Codable {
+        enum Kind: String, Codable {
+            case executable, dynamicLibrary, staticLibrary
+        }
+
+        /// The product name.
+        let name: String
+
+        /// The kind of binary the product builds, or `nil` for products that aren't reported as built artifacts
+        /// (tests, macros, plugins and snippets).
+        let kind: Kind?
+
+        /// The path of the binary, for products with a `kind`.
+        let binaryPath: AbsolutePath?
     }
 
     public func write(fileSystem: Basics.FileSystem, path: AbsolutePath) throws {

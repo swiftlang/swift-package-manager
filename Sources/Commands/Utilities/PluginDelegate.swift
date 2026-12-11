@@ -170,7 +170,8 @@ final class PluginDelegate: PluginInvocationDelegate {
             buildSubset = .target(name)
         }
 
-        // Create a build operation. We have to disable the cache in order to get a build plan created.
+        // Create a build operation. It reuses the cached build manifest when the package structure and build
+        // parameters haven't changed, so a plugin that requests several builds doesn't plan the package for each.
         let bufferedOutputStream = BufferedOutputByteStream()
         let outputStream = TeeOutputByteStream([bufferedOutputStream])
         if parameters.echoLogs {
@@ -180,7 +181,6 @@ final class PluginDelegate: PluginInvocationDelegate {
         let buildSystem = try await swiftCommandState.createBuildSystem(
             explicitBuildSystem: buildSystem,
             explicitProduct: explicitProduct,
-            cacheBuildManifest: false,
             productsBuildParameters: buildParameters,
             toolsBuildParameters: toolsBuildParameters,
             outputStream: outputStream,

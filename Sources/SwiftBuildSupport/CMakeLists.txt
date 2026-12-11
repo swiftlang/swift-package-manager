@@ -21,6 +21,7 @@ add_library(SwiftBuildSupport
   PackagePIFProjectBuilder+Products.swift
   PIF.swift
   PIFBuilder.swift
+  PIFGenerationFingerprint.swift
   PIFGenerationInputs.swift
   PluginConfiguration.swift
   SwiftBuildSystem.swift

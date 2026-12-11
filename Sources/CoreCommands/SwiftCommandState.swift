@@ -1016,12 +1016,18 @@ public final class SwiftCommandState {
         try self._manifestLoader.get()
     }
 
-    public func canUseCachedBuildManifest(_ traitConfiguration: TraitConfiguration = .default, buildDescriptionPath: AbsolutePath) async throws -> Bool {
+    public func canUseCachedBuildManifest(
+        _ traitConfiguration: TraitConfiguration = .default,
+        buildParameters: BuildParameters? = nil,
+        buildDescriptionPath: AbsolutePath
+    ) async throws -> Bool {
         if !self.options.caching.cacheBuildManifest {
             return false
         }
 
-        let buildParameters = try self.productsBuildParameters
+        // Check for the manifest of the configuration being built, which isn't the command's own
+        // configuration when a plugin requests a build in another one.
+        let buildParameters = try buildParameters ?? self.productsBuildParameters
         let haveBuildManifestAndDescription =
             self.fileSystem.exists(buildParameters.llbuildManifest) &&
             self.fileSystem.exists(buildDescriptionPath)

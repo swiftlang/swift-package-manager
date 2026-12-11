@@ -55,6 +55,24 @@ fileprivate func execute(
     )
 }
 
+// Counts how many times SwiftPM set up the build of the CommandPluginRepeatedBuilds or PrebuildCommandRepeatedBuilds
+// fixture: its build tool plugin appends a line to `invocations.log` each time it runs, which is once per build plan with the native build system
+// and once per PIF generation with Swift Build.
+private func setupCount(in fixturePath: AbsolutePath) throws -> Int {
+    let buildDirectory = fixturePath.appending(".build")
+    guard let enumerator = FileManager.default.enumerator(atPath: buildDirectory.pathString) else {
+        return 0
+    }
+    var count = 0
+    for case let relativePath as String in enumerator where relativePath.hasSuffix("invocations.log") {
+        let log: String = try localFileSystem.readFileContents(
+            buildDirectory.appending(try RelativePath(validating: relativePath))
+        )
+        count += log.split(separator: "\n").count
+    }
+    return count
+}
+
 // Helper function to arbitrarily assert on manifest content
 private func expectManifest(_ packagePath: AbsolutePath, _ callback: (String) throws -> Void) throws {
     let manifestPath = packagePath.appending("Package.swift")
@@ -6384,6 +6402,241 @@ struct PackageCommandTests {
                 }
                 expectFileDoesNotExist(at: fileShouldNotExist, "build-target build-inherit")
                 expectFileIsExecutable(at: fileShouldExist, "build-target build-inherit")
+            }
+        }
+
+        // Test that repeated build requests from a command plugin reuse the build setup
+        @Test(
+            .tags(
+              .Feature.Command.Build,
+              .Feature.PackageType.CommandPlugin
+            ),
+            .requiresSwiftConcurrencySupport,
+            arguments: SupportedBuildSystemOnAllPlatforms,
+        )
+        func commandPluginRepeatedBuildsReuseTheBuildPlan(
+            buildSystem: BuildSystemProvider.Kind,
+        ) async throws {
+            // The fixture's build tool plugin appends a line to `invocations.log` each time SwiftPM sets up the
+            // build, and its command plugin requests one build per product. Each request used to set up the whole
+            // build again, even when nothing had changed.
+            try await fixture(name: "Miscellaneous/Plugins/CommandPluginRepeatedBuilds") { fixturePath in
+                func run() async throws -> (stdout: String, setups: Int) {
+                    let (stdout, _) = try await execute(
+                        ["build-each-product"],
+                        packagePath: fixturePath,
+                        configuration: .debug,
+                        buildSystem: buildSystem,
+                    )
+                    return (stdout, try setupCount(in: fixturePath))
+                }
+
+                let first = try await run()
+                for product in ["A", "B", "C"] {
+                    #expect(first.stdout.contains("\(product): \(executableName(product))"))
+                }
+                #expect(first.setups >= 1)
+
+                let second = try await run()
+                for product in ["A", "B", "C"] {
+                    #expect(
+                        second.stdout.contains("\(product): \(executableName(product))"),
+                        "builds that reuse the setup should still report what they built"
+                    )
+                }
+
+                #expect(first.setups < 3, "three build requests shouldn't each set up the build")
+                #expect(second.setups == first.setups, "nothing changed, so no build request should set up")
+            }
+        }
+
+        // Test that a cached build setup isn't reused across a change of the sandbox setting
+        @Test(
+            .tags(
+              .Feature.Command.Build,
+              .Feature.PackageType.CommandPlugin
+            ),
+            .requiresSwiftConcurrencySupport,
+            arguments: SupportedBuildSystemOnAllPlatforms,
+        )
+        func commandPluginBuildsReplanWhenTheSandboxSettingChanges(
+            buildSystem: BuildSystemProvider.Kind,
+        ) async throws {
+            // The setup bakes the sandbox setting into compiler arguments and plugin commands, so a setup made with
+            // the sandbox enabled must not be reused by builds that disable it, or the other way around.
+            try await fixture(name: "Miscellaneous/Plugins/CommandPluginRepeatedBuilds") { fixturePath in
+                func run(_ flags: [String]) async throws -> Int {
+                    _ = try await execute(
+                        flags + ["build-each-product"],
+                        packagePath: fixturePath,
+                        configuration: .debug,
+                        buildSystem: buildSystem,
+                    )
+                    return try setupCount(in: fixturePath)
+                }
+
+                let sandboxed = try await run([])
+                let unsandboxed = try await run(["--disable-sandbox"])
+                let unsandboxedAgain = try await run(["--disable-sandbox"])
+                let sandboxedAgain = try await run([])
+                #expect(unsandboxed > sandboxed, "disabling the sandbox should set up again")
+                #expect(sandboxedAgain > unsandboxedAgain, "enabling the sandbox again should set up again")
+                #expect(unsandboxedAgain == unsandboxed, "the same setting should reuse the setup")
+            }
+        }
+
+        // Test that plugin build requests in a configuration other than the command's reuse the build setup
+        @Test(
+            .tags(
+              .Feature.Command.Build,
+              .Feature.PackageType.CommandPlugin
+            ),
+            .requiresSwiftConcurrencySupport,
+            arguments: SupportedBuildSystemOnAllPlatforms,
+        )
+        func commandPluginBuildsInAnotherConfigurationReuseTheBuildPlan(
+            buildSystem: BuildSystemProvider.Kind,
+        ) async throws {
+            // The command runs in release and its plugin requests debug builds, so whether a setup can be reused
+            // has to be checked in the debug configuration, not the command's own.
+            try await fixture(name: "Miscellaneous/Plugins/CommandPluginRepeatedBuilds") { fixturePath in
+                func run() async throws -> Int {
+                    _ = try await execute(
+                        ["build-each-product"],
+                        packagePath: fixturePath,
+                        configuration: .release,
+                        buildSystem: buildSystem,
+                    )
+                    return try setupCount(in: fixturePath)
+                }
+
+                let first = try await run()
+                let second = try await run()
+                #expect(first < 3, "three build requests shouldn't each set up the build")
+                #expect(second == first, "nothing changed, so no build request should set up")
+            }
+        }
+
+        // Test that a plugin's build of a dependency's executable reuses the build setup
+        @Test(
+            .tags(
+              .Feature.Command.Build,
+              .Feature.PackageType.CommandPlugin
+            ),
+            .requiresSwiftConcurrencySupport,
+            arguments: SupportedBuildSystemOnAllPlatforms,
+        )
+        func commandPluginBuildOfADependencyExecutableReusesTheBuildPlan(
+            buildSystem: BuildSystemProvider.Kind,
+        ) async throws {
+            // A package's direct dependencies contribute all of their products to the package graph, and the setup
+            // covers every product in the graph, so a setup made without building a dependency's executable can
+            // still build it.
+            try await fixture(name: "Miscellaneous/Plugins/CommandPluginRepeatedBuilds") { fixturePath in
+                func run(_ products: [String]) async throws -> (stdout: String, setups: Int) {
+                    let (stdout, _) = try await execute(
+                        ["build-each-product"] + products,
+                        packagePath: fixturePath,
+                        configuration: .debug,
+                        buildSystem: buildSystem,
+                    )
+                    return (stdout, try setupCount(in: fixturePath))
+                }
+
+                // Leaves a setup made without building the dependency's executable.
+                let before = try await run(["A", "B"])
+                let dependencyTool = try await run(["DependencyTool"])
+                #expect(dependencyTool.stdout.contains("DependencyTool: \(executableName("DependencyTool"))"))
+                #expect(
+                    dependencyTool.setups == before.setups,
+                    "the existing setup already includes the dependency's executable"
+                )
+            }
+        }
+
+        // Test that adding a source file causes the next build to set up again
+        @Test(
+            .tags(
+              .Feature.Command.Build,
+              .Feature.PackageType.CommandPlugin
+            ),
+            .requiresSwiftConcurrencySupport,
+            arguments: SupportedBuildSystemOnAllPlatforms,
+        )
+        func commandPluginBuildsSetUpAgainWhenASourceFileIsAdded(
+            buildSystem: BuildSystemProvider.Kind,
+        ) async throws {
+            // A new source file changes what's built, so the setup made before it was added can't be reused.
+            try await fixture(name: "Miscellaneous/Plugins/CommandPluginRepeatedBuilds") { fixturePath in
+                func run() async throws -> Int {
+                    _ = try await execute(
+                        ["build-each-product"],
+                        packagePath: fixturePath,
+                        configuration: .debug,
+                        buildSystem: buildSystem,
+                    )
+                    return try setupCount(in: fixturePath)
+                }
+
+                let first = try await run()
+                try localFileSystem.writeFileContents(
+                    fixturePath.appending(components: "Sources", "B", "Added.swift"),
+                    string: "func added() {}\n"
+                )
+                let second = try await run()
+                let third = try await run()
+                #expect(second > first, "adding a source file should set up the build again")
+                #expect(third == second, "nothing changed after that, so the new setup should be reused")
+            }
+        }
+
+        // Test that Swift Build generates the PIF again when a build tool plugin's source changes
+        @Test(
+            .tags(
+              .Feature.Command.Build,
+              .Feature.PackageType.BuildToolPlugin
+            ),
+            .requiresSwiftConcurrencySupport,
+        )
+        func swiftBuildSetsUpAgainWhenABuildToolPluginChanges() async throws {
+            // Build tool plugins run while the PIF is generated, so editing one changes what goes into it. The native
+            // build system only notices changes to the structure of the package's directories, so this is specific to
+            // Swift Build.
+            try await fixture(name: "Miscellaneous/Plugins/CommandPluginRepeatedBuilds") { fixturePath in
+                func build() async throws -> Int {
+                    _ = try await executeSwiftBuild(fixturePath, configuration: .debug, buildSystem: .swiftbuild)
+                    return try setupCount(in: fixturePath)
+                }
+
+                let first = try await build()
+                let pluginSource = fixturePath.appending(components: "Plugins", "CountingBuildToolPlugin", "plugin.swift")
+                let source: String = try localFileSystem.readFileContents(pluginSource)
+                try localFileSystem.writeFileContents(pluginSource, string: source + "\n// Edited.\n")
+                let second = try await build()
+                #expect(second > first, "editing a build tool plugin should generate the PIF again")
+            }
+        }
+
+        // Test that Swift Build never reuses a PIF generated with prebuild commands
+        @Test(
+            .tags(
+              .Feature.Command.Build,
+              .Feature.PackageType.BuildToolPlugin
+            ),
+            .requiresSwiftConcurrencySupport,
+        )
+        func swiftBuildSetsUpAgainForEveryBuildWithPrebuildCommands() async throws {
+            // Prebuild commands run while the PIF is generated, and have to run before every build, so a PIF
+            // generated with them is never reused.
+            try await fixture(name: "Miscellaneous/Plugins/PrebuildCommandRepeatedBuilds") { fixturePath in
+                func build() async throws -> Int {
+                    _ = try await executeSwiftBuild(fixturePath, configuration: .debug, buildSystem: .swiftbuild)
+                    return try setupCount(in: fixturePath)
+                }
+
+                let first = try await build()
+                let second = try await build()
+                #expect(second > first, "a PIF generated with prebuild commands should be generated again")
             }
         }
 
