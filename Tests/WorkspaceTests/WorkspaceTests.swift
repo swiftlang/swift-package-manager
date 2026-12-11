@@ -14303,6 +14303,23 @@ final class WorkspaceTests: XCTestCase {
         }
     }
 
+    func testSkipSignatureValidationConfigurationReachesRegistryClient() throws {
+        let fs = InMemoryFileSystem()
+        try fs.createMockToolchain()
+        var configuration = WorkspaceConfiguration.default
+        configuration.skipSignatureValidation = true
+
+        let workspace = try Workspace(
+            fileSystem: fs,
+            environment: .mockEnvironment,
+            location: .init(forRootPackage: .root, fileSystem: fs),
+            configuration: configuration,
+            customHostToolchain: UserToolchain.mockHostToolchain(fs)
+        )
+
+        XCTAssertTrue(workspace.registryClient.skipSignatureValidation)
+    }
+
     func testBasicResolutionFromRegistry() async throws {
         let sandbox = AbsolutePath("/tmp/ws/")
         let fs = InMemoryFileSystem()
