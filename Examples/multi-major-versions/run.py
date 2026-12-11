@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# flake8: noqa
 """Local "mini ecosystem" for exercising multiple-major-version resolution.
 
 Everything lives in a mirror directory of git repos (default /tmp/multi-major-corpus/mirror). Root packages use
