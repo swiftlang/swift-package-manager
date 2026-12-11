@@ -1425,6 +1425,77 @@ fileprivate var searchURL = URL("\(registryURL)/search?q=foo&limit=20&offset=0")
         }
     }
 
+    @Test func getManifestContentPromptsOnceForUnsignedVersion() async throws {
+        let checksumAlgorithm: HashAlgorithm = MockHashAlgorithm()
+        let checksum = checksumAlgorithm.hash(emptyZipFile).hexadecimalRepresentation
+
+        let handler: HTTPClient.Implementation = { request, _ in
+            switch (request.method, request.url) {
+            case (.get, metadataURL):
+                let data = """
+                {
+                    "id": "\(identity)",
+                    "version": "\(version)",
+                    "resources": [
+                        {
+                            "name": "source-archive",
+                            "type": "application/zip",
+                            "checksum": "\(checksum)"
+                        }
+                    ]
+                }
+                """.data(using: .utf8)!
+
+                return .init(
+                    statusCode: 200,
+                    headers: .init([
+                        .init(name: "Content-Length", value: "\(data.count)"),
+                        .init(name: "Content-Type", value: "application/json"),
+                        .init(name: "Content-Version", value: "1"),
+                    ]),
+                    body: data
+                )
+            case (.get, manifestURL):
+                let data = Data(manifestContent(toolsVersion: .none).utf8)
+
+                return .init(
+                    statusCode: 200,
+                    headers: .init([
+                        .init(name: "Content-Length", value: "\(data.count)"),
+                        .init(name: "Content-Type", value: "text/x-swift"),
+                        .init(name: "Content-Version", value: "1"),
+                    ]),
+                    body: data
+                )
+            default:
+                throw StringError("method and url should match")
+            }
+        }
+
+        var configuration = RegistryConfiguration()
+        configuration.defaultRegistry = Registry(url: registryURL, supportsAvailability: false)
+        configuration.security = .testDefault
+        configuration.security?.default.signing?.onUnsigned = .prompt
+
+        let delegate = CountingRegistryClientDelegate()
+        let registryClient = makeRegistryClient(
+            configuration: configuration,
+            httpClient: HTTPClient(implementation: handler),
+            checksumAlgorithm: checksumAlgorithm,
+            delegate: delegate
+        )
+
+        for _ in 0..<2 {
+            _ = try await registryClient.getManifestContent(
+                package: identity,
+                version: version,
+                customToolsVersion: .none
+            )
+        }
+
+        #expect(delegate.onUnsignedCount.get() == 1)
+    }
+
     @Test(arguments: [
         (toolsVersion: ToolsVersion.v5_3, expectedToolsVersion: ToolsVersion.v5_3),
         (toolsVersion: nil, expectedToolsVersion: ToolsVersion.current)
@@ -4696,7 +4767,8 @@ func makeRegistryClient(
     skipSignatureValidation: Bool = false,
     signingEntityStorage: PackageSigningEntityStorage = MockPackageSigningEntityStorage(),
     signingEntityCheckingMode: SigningEntityCheckingMode = .strict,
-    checksumAlgorithm: HashAlgorithm = MockHashAlgorithm()
+    checksumAlgorithm: HashAlgorithm = MockHashAlgorithm(),
+    delegate: RegistryClient.Delegate? = .none
 ) -> RegistryClient {
     RegistryClient(
         configuration: configuration,
@@ -4708,7 +4780,7 @@ func makeRegistryClient(
         authorizationProvider: authorizationProvider,
         customHTTPClient: httpClient,
         customArchiverProvider: { _ in MockArchiver() },
-        delegate: .none,
+        delegate: delegate,
         checksumAlgorithm: checksumAlgorithm
     )
 }
@@ -4718,6 +4790,19 @@ private struct TestProvider: AuthorizationProvider {
 
     func authentication(for url: URL) -> (user: String, password: String)? {
         self.map[url.host!]
+    }
+}
+
+private final class CountingRegistryClientDelegate: RegistryClient.Delegate {
+    let onUnsignedCount = ThreadSafeBox<Int>(0)
+
+    func onUnsigned(registry: Registry, package: PackageIdentity, version: Version, completion: (Bool) -> Void) {
+        self.onUnsignedCount.increment()
+        completion(true)
+    }
+
+    func onUntrusted(registry: Registry, package: PackageIdentity, version: Version, completion: (Bool) -> Void) {
+        completion(true)
     }
 }
 
