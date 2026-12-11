@@ -199,6 +199,14 @@ public final class RegistryClient: AsyncCancellable {
                 nextPage: metadata.nextPage
             )
             if let nextPage = mergedMetadata.nextPage?.url {
+                // Credentials are attached to every request, so a server-supplied link must stay on the registry's origin.
+                guard nextPage.hasSameOrigin(as: registry.url) else {
+                    throw RegistryError.failedRetrievingReleases(
+                        registry: registry,
+                        package: registryIdentity.underlying,
+                        error: RegistryError.invalidURL(nextPage)
+                    )
+                }
                 return try await iterateResponses(
                     url: nextPage,
                     existingMetadata: mergedMetadata
