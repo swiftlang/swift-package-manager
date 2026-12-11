@@ -35,6 +35,8 @@ public final class RegistryClient: AsyncCancellable {
 
     private static let apiVersion: APIVersion = .v1
     private static let availabilityCacheTTL: DispatchTimeInterval = .seconds(5 * 60)
+    // Fails fast for the rest of a resolve without locking long-lived clients out of the registry.
+    private static let availabilityFailureCacheTTL: DispatchTimeInterval = .seconds(30)
     private static let metadataCacheTTL: DispatchTimeInterval = .seconds(60 * 60)
 
     /// A value below Foundation's `httpMaximumConnectionsPerHost` default of 6. 
@@ -1382,7 +1384,11 @@ public final class RegistryClient: AsyncCancellable {
             )
         })
 
-        self.availabilityCache[registry.url] = (status: result, expires: .now() + Self.availabilityCacheTTL)
+        if case .failure(let error) = result, error is _Concurrency.CancellationError {
+            throw error
+        }
+        let ttl = if case .success = result { Self.availabilityCacheTTL } else { Self.availabilityFailureCacheTTL }
+        self.availabilityCache[registry.url] = (status: result, expires: .now() + ttl)
         return try availabilityHandler(result)
     }
 
