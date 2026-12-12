@@ -134,16 +134,21 @@ if shouldUseSwiftBuildFramework {
 let useSystemSDKDeps = (ProcessInfo.processInfo.environment["SWIFTPM_USE_SYSTEM_SDK_DEPS"] != nil)
 
 let swiftCryptoDeps: [Target.Dependency]
+let swiftCryptoExtrasDeps: [Target.Dependency]
 let swiftSystemDeps: [Target.Dependency]
 let swiftToolchainSQLiteDeps: [Target.Dependency]
 
 if useSystemSDKDeps {
     swiftCryptoDeps = []
+    swiftCryptoExtrasDeps = []
     swiftSystemDeps = []
     swiftToolchainSQLiteDeps = []
 } else {
     swiftCryptoDeps = [
         .product(name: "Crypto", package: "swift-crypto"),
+    ]
+    swiftCryptoExtrasDeps = [
+        .product(name: "CryptoExtras", package: "swift-crypto"),
     ]
     swiftSystemDeps = [
         .product(name: "SystemPackage", package: "swift-system"),
@@ -419,7 +424,7 @@ let package = Package(
                 .product(name: "X509", package: "swift-certificates"),
                 "Basics",
                 "PackageCollectionsModel",
-            ] + swiftCryptoDeps,
+            ] + swiftCryptoDeps + swiftCryptoExtrasDeps,
             exclude: ["CMakeLists.txt"],
             swiftSettings: commonExperimentalFeatures
         ),
@@ -522,7 +527,7 @@ let package = Package(
                 "SourceControl",
                 "SPMBuildCore",
                 .product(name: "OrderedCollections", package: "swift-collections"),
-            ],
+            ] + swiftCryptoDeps + swiftCryptoExtrasDeps,
             exclude: ["CMakeLists.txt"],
             swiftSettings: commonExperimentalFeatures
         ),
@@ -953,7 +958,7 @@ let package = Package(
         ),
         .testTarget(
             name: "PackageCollectionsSigningTests",
-            dependencies: ["PackageCollectionsSigning", "_InternalTestSupport"]
+            dependencies: ["PackageCollectionsSigning", "_InternalTestSupport"] + swiftCryptoDeps + swiftCryptoExtrasDeps
         ),
         .testTarget(
             name: "PackageCollectionsTests",
@@ -973,7 +978,7 @@ let package = Package(
         ),
         .testTarget(
             name: "PackageSigningTests",
-            dependencies: ["_InternalTestSupport", "PackageSigning"]
+            dependencies: ["_InternalTestSupport", "PackageSigning"] + swiftCryptoDeps + swiftCryptoExtrasDeps
         ),
         .testTarget(
             name: "SBOMModelTests",
@@ -1170,7 +1175,7 @@ if ProcessInfo.processInfo.environment["SWIFTCI_USE_LOCAL_DEPS"] == nil {
     ]
     if !useSystemSDKDeps {
         package.dependencies += [
-            .package(url: "https://github.com/apple/swift-crypto.git", from: "3.12.5"),
+            .package(url: "https://github.com/apple/swift-crypto.git", from: "4.0.0"),
             .package(url: "https://github.com/apple/swift-system.git", from: "1.8.1"),
             .package(url: "https://github.com/swiftlang/swift-toolchain-sqlite.git", from: "1.0.9"),
         ]

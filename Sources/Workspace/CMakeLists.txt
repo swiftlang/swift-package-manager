@@ -54,6 +54,8 @@ target_link_libraries(Workspace PUBLIC
   PackageModel
   PackageRegistry
   PackageSigning
+  Crypto
+  CryptoExtras
   SourceControl)
 target_link_libraries(Workspace PUBLIC
   $<$<NOT:$<PLATFORM_ID:Darwin>>:Foundation>)
