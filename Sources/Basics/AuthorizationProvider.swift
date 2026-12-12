@@ -233,6 +233,11 @@ public final class KeychainAuthorizationProvider: AuthorizationProvider, Authori
 
     private let cache = ThreadSafeKeyValueStore<String, (user: String, password: String)>()
 
+    /// Label stored on every keychain item this provider creates. Other applications (for example a browser) can
+    /// save an internet password for the same protocol, host and port, so items are matched on this label to avoid
+    /// reading, overwriting or deleting entries that belong to someone else.
+    private static let itemLabel = "Swift Package Manager"
+
     public init(observabilityScope: ObservabilityScope) {
         self.observabilityScope = observabilityScope
     }
@@ -286,7 +291,17 @@ public final class KeychainAuthorizationProvider: AuthorizationProvider, Authori
             .emit(debug: "search credentials for '\(protocolHostPort)' [\(url.absoluteString)] in keychain")
 
         do {
-            guard let existingItems = try self.search(protocolHostPort: protocolHostPort) as? [[String: Any]] else {
+            // Items saved by SwiftPM carry `itemLabel`. Items saved by older versions don't, so fall back to
+            // any item for this server only when there is no labelled one.
+            var tagged = true
+            var found: CFTypeRef?
+            do {
+                found = try self.search(protocolHostPort: protocolHostPort, tagged: true)
+            } catch AuthorizationProviderError.notFound {
+                tagged = false
+                found = try self.search(protocolHostPort: protocolHostPort, tagged: false)
+            }
+            guard let existingItems = found as? [[String: Any]] else {
                 throw AuthorizationProviderError
                     .other("Failed to extract credentials for '\(protocolHostPort)' from keychain")
             }
@@ -323,7 +338,8 @@ public final class KeychainAuthorizationProvider: AuthorizationProvider, Authori
                   let existingItem = try self.get(
                       protocolHostPort: protocolHostPort,
                       created: created,
-                      modified: mostRecent[kSecAttrModificationDate as String] as? Date
+                      modified: mostRecent[kSecAttrModificationDate as String] as? Date,
+                      tagged: tagged
                   ) as? [String: Any],
                   let passwordData = existingItem[kSecValueData as String] as? Data,
                   let account = existingItem[kSecAttrAccount as String] as? String
@@ -356,6 +372,7 @@ public final class KeychainAuthorizationProvider: AuthorizationProvider, Authori
                                     kSecAttrProtocol as String: protocolHostPort.protocolCFString,
                                     kSecAttrServer as String: protocolHostPort.server,
                                     kSecAttrAccount as String: account,
+                                    kSecAttrLabel as String: Self.itemLabel,
                                     kSecValueData as String: password]
 
         if let port = protocolHostPort.port {
@@ -372,7 +389,8 @@ public final class KeychainAuthorizationProvider: AuthorizationProvider, Authori
     private func update(protocolHostPort: ProtocolHostPort, account: String, password: Data) throws -> Bool {
         var query: [String: Any] = [kSecClass as String: kSecClassInternetPassword,
                                     kSecAttrProtocol as String: protocolHostPort.protocolCFString,
-                                    kSecAttrServer as String: protocolHostPort.server]
+                                    kSecAttrServer as String: protocolHostPort.server,
+                                    kSecAttrLabel as String: Self.itemLabel]
 
         if let port = protocolHostPort.port {
             query[kSecAttrPort as String] = port
@@ -381,7 +399,16 @@ public final class KeychainAuthorizationProvider: AuthorizationProvider, Authori
         let attributes: [String: Any] = [kSecAttrAccount as String: account,
                                          kSecValueData as String: password]
 
-        let status = SecItemUpdate(query as CFDictionary, attributes as CFDictionary)
+        var status = SecItemUpdate(query as CFDictionary, attributes as CFDictionary)
+        if status == errSecItemNotFound {
+            // No labelled item. An older SwiftPM may have saved this account without a label: adopt that item
+            // (labelling it) rather than leave it behind next to a new one. Items for other accounts are left alone.
+            query[kSecAttrLabel as String] = nil
+            query[kSecAttrAccount as String] = account
+            let adopt: [String: Any] = [kSecAttrLabel as String: Self.itemLabel,
+                                        kSecValueData as String: password]
+            status = SecItemUpdate(query as CFDictionary, adopt as CFDictionary)
+        }
         guard status != errSecItemNotFound else {
             return false
         }
@@ -395,25 +422,47 @@ public final class KeychainAuthorizationProvider: AuthorizationProvider, Authori
     private func delete(protocolHostPort: ProtocolHostPort) throws {
         var query: [String: Any] = [kSecClass as String: kSecClassInternetPassword,
                                     kSecAttrProtocol as String: protocolHostPort.protocolCFString,
-                                    kSecAttrServer as String: protocolHostPort.server]
+                                    kSecAttrServer as String: protocolHostPort.server,
+                                    kSecAttrLabel as String: Self.itemLabel]
 
         if let port = protocolHostPort.port {
             query[kSecAttrPort as String] = port
         }
 
-        let status = SecItemDelete(query as CFDictionary)
+        // Accounts of the labelled items about to be removed, so that unlabelled copies saved by an older SwiftPM
+        // under the same account don't survive and become the credentials again.
+        var accounts = Set<String>()
+        if let found = try? self.search(protocolHostPort: protocolHostPort, tagged: true) as? [[String: Any]] {
+            accounts = Set(found.compactMap { $0[kSecAttrAccount as String] as? String })
+        }
+
+        var status = SecItemDelete(query as CFDictionary)
+        if status == errSecItemNotFound {
+            // Nothing labelled: the credentials may have been saved by an older SwiftPM, which didn't label them.
+            query[kSecAttrLabel as String] = nil
+            status = SecItemDelete(query as CFDictionary)
+        } else if status == errSecSuccess {
+            query[kSecAttrLabel as String] = nil
+            for account in accounts {
+                query[kSecAttrAccount as String] = account
+                _ = SecItemDelete(query as CFDictionary)
+            }
+        }
         guard status == errSecSuccess else {
             throw AuthorizationProviderError
                 .other("Failed to delete credentials for '\(protocolHostPort)' from keychain: status \(status)")
         }
     }
 
-    private func search(protocolHostPort: ProtocolHostPort) throws -> CFTypeRef? {
+    private func search(protocolHostPort: ProtocolHostPort, tagged: Bool) throws -> CFTypeRef? {
         var query: [String: Any] = [kSecClass as String: kSecClassInternetPassword,
                                     kSecAttrProtocol as String: protocolHostPort.protocolCFString,
                                     kSecAttrServer as String: protocolHostPort.server,
                                     kSecMatchLimit as String: kSecMatchLimitAll, // returns all matches
                                     kSecReturnAttributes as String: true]
+        if tagged {
+            query[kSecAttrLabel as String] = Self.itemLabel
+        }
         // https://developer.apple.com/documentation/security/keychain_services/keychain_items/searching_for_keychain_items
         // Can't combine `kSecMatchLimitAll` and `kSecReturnData` (which contains password)
 
@@ -435,7 +484,12 @@ public final class KeychainAuthorizationProvider: AuthorizationProvider, Authori
         return items
     }
 
-    private func get(protocolHostPort: ProtocolHostPort, created: Date, modified: Date?) throws -> CFTypeRef? {
+    private func get(
+        protocolHostPort: ProtocolHostPort,
+        created: Date,
+        modified: Date?,
+        tagged: Bool
+    ) throws -> CFTypeRef? {
         self.observabilityScope
             .emit(debug: "read credentials for '\(protocolHostPort)', created at \(created), in keychain")
 
@@ -452,6 +506,9 @@ public final class KeychainAuthorizationProvider: AuthorizationProvider, Authori
         }
         if let modified {
             query[kSecAttrModificationDate as String] = modified
+        }
+        if tagged {
+            query[kSecAttrLabel as String] = Self.itemLabel
         }
 
         var item: CFTypeRef?
