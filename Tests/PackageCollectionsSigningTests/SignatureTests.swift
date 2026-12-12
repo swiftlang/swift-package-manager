@@ -10,7 +10,7 @@
 //
 //===----------------------------------------------------------------------===//
 
-import _CryptoExtras
+import CryptoExtras
 import Basics
 import _Concurrency
 import Crypto

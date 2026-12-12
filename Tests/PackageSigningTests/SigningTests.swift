@@ -10,7 +10,7 @@
 //
 //===----------------------------------------------------------------------===//
 
-import _CryptoExtras // for RSA
+import CryptoExtras // for RSA
 import Basics
 import Crypto
 import Foundation
