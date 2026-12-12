@@ -399,7 +399,16 @@ public final class KeychainAuthorizationProvider: AuthorizationProvider, Authori
         let attributes: [String: Any] = [kSecAttrAccount as String: account,
                                          kSecValueData as String: password]
 
-        let status = SecItemUpdate(query as CFDictionary, attributes as CFDictionary)
+        var status = SecItemUpdate(query as CFDictionary, attributes as CFDictionary)
+        if status == errSecItemNotFound {
+            // No labelled item. An older SwiftPM may have saved this account without a label: adopt that item
+            // (labelling it) rather than leave it behind next to a new one. Items for other accounts are left alone.
+            query[kSecAttrLabel as String] = nil
+            query[kSecAttrAccount as String] = account
+            let adopt: [String: Any] = [kSecAttrLabel as String: Self.itemLabel,
+                                        kSecValueData as String: password]
+            status = SecItemUpdate(query as CFDictionary, adopt as CFDictionary)
+        }
         guard status != errSecItemNotFound else {
             return false
         }
@@ -420,11 +429,24 @@ public final class KeychainAuthorizationProvider: AuthorizationProvider, Authori
             query[kSecAttrPort as String] = port
         }
 
+        // Accounts of the labelled items about to be removed, so that unlabelled copies saved by an older SwiftPM
+        // under the same account don't survive and become the credentials again.
+        var accounts = Set<String>()
+        if let found = try? self.search(protocolHostPort: protocolHostPort, tagged: true) as? [[String: Any]] {
+            accounts = Set(found.compactMap { $0[kSecAttrAccount as String] as? String })
+        }
+
         var status = SecItemDelete(query as CFDictionary)
         if status == errSecItemNotFound {
             // Nothing labelled: the credentials may have been saved by an older SwiftPM, which didn't label them.
             query[kSecAttrLabel as String] = nil
             status = SecItemDelete(query as CFDictionary)
+        } else if status == errSecSuccess {
+            query[kSecAttrLabel as String] = nil
+            for account in accounts {
+                query[kSecAttrAccount as String] = account
+                _ = SecItemDelete(query as CFDictionary)
+            }
         }
         guard status == errSecSuccess else {
             throw AuthorizationProviderError

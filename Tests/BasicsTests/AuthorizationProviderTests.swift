@@ -284,6 +284,41 @@ final class AuthorizationProviderTests: XCTestCase {
         #endif
     }
 
+    func testKeychain_logoutAfterLoginDoesNotResurrectOlderVersionItem() async throws {
+        #if !canImport(Security) || !ENABLE_KEYCHAIN_TEST
+        try XCTSkipIf(true)
+        #else
+        let provider = KeychainAuthorizationProvider(observabilityScope: ObservabilitySystem.NOOP)
+
+        let host = UUID().uuidString
+        let url = URL("https://\(host)")
+        let query: [String: Any] = [
+            kSecClass as String: kSecClassInternetPassword,
+            kSecAttrProtocol as String: kSecAttrProtocolHTTPS,
+            kSecAttrServer as String: host,
+        ]
+        defer { SecItemDelete(query as CFDictionary) }
+
+        // Older versions saved items without a label.
+        var legacy = query
+        legacy[kSecAttrAccount as String] = "token"
+        legacy[kSecValueData as String] = Data("legacy-password".utf8)
+        XCTAssertEqual(SecItemAdd(legacy as CFDictionary, nil), errSecSuccess)
+
+        // login adopts the older item instead of leaving it behind next to a new one.
+        try await provider.addOrUpdate(for: url, user: "token", password: "registry-token")
+        self.assertAuthentication(provider, for: url, expected: ("token", "registry-token"))
+
+        // logout must not fall back to the older credentials.
+        try await provider.remove(for: url)
+        XCTAssertNil(provider.authentication(for: url))
+        var remaining: CFTypeRef?
+        var q = query
+        q[kSecReturnAttributes as String] = true
+        XCTAssertEqual(SecItemCopyMatching(q as CFDictionary, &remaining), errSecItemNotFound)
+        #endif
+    }
+
     func testComposite() throws {
         let url = URL("http://\(UUID().uuidString)")
         let user = UUID().uuidString
