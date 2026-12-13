@@ -4805,6 +4805,61 @@ final class WorkspaceTests: XCTestCase {
         }
     }
 
+    func testPackageMirrorURLIgnoresUnusedMirrorWithSameIdentity() async throws {
+        let sandbox = AbsolutePath("/tmp/ws/")
+        let fs = InMemoryFileSystem()
+
+        // The unused `other/bar` entry shares `bar`'s identity and is set last, so a global identity table maps
+        // `bar` to `unused-bar-mirror`.
+        let mirrors = try DependencyMirrors()
+        try mirrors.set(mirror: "https://scm.com/org/bar-mirror", for: "https://scm.com/org/bar")
+        try mirrors.set(mirror: "https://scm.com/other/unused-bar-mirror", for: "https://scm.com/other/bar")
+
+        let workspace = try await MockWorkspace(
+            sandbox: sandbox,
+            fileSystem: fs,
+            roots: [
+                MockPackage(
+                    name: "Foo",
+                    targets: [
+                        MockTarget(name: "Foo", dependencies: [
+                            .product(name: "Bar", package: "bar"),
+                        ]),
+                    ],
+                    products: [
+                        MockProduct(name: "Foo", modules: ["Foo"]),
+                    ],
+                    dependencies: [
+                        .sourceControl(url: "https://scm.com/org/bar", requirement: .upToNextMajor(from: "1.0.0")),
+                    ]
+                ),
+            ],
+            packages: [
+                MockPackage(
+                    name: "BarMirror",
+                    url: "https://scm.com/org/bar-mirror",
+                    targets: [
+                        MockTarget(name: "Bar"),
+                    ],
+                    products: [
+                        MockProduct(name: "Bar", modules: ["Bar"]),
+                    ],
+                    versions: ["1.0.0", "1.5.0"]
+                ),
+            ],
+            mirrors: mirrors
+        )
+
+        try await workspace.checkPackageGraph(roots: ["Foo"]) { graph, diagnostics in
+            PackageGraphTesterXCTest(graph) { result in
+                result.check(roots: "Foo")
+                result.check(packages: "bar-mirror", "foo")
+                result.check(modules: "Bar", "Foo")
+            }
+            XCTAssertNoDiagnostics(diagnostics)
+        }
+    }
+
     func testPackageMirrorURL() async throws {
         let sandbox = AbsolutePath("/tmp/ws/")
         let fs = InMemoryFileSystem()

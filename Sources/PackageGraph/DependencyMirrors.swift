@@ -158,6 +158,7 @@ public final class DependencyMirrors: Equatable {
         }
     }
 
+    @available(*, deprecated, message: "Unused: product package names follow only the mirrors of a manifest's declared dependencies.")
     public func effectiveIdentity(for identity: PackageIdentity) throws -> PackageIdentity {
         return mirrorIndex[identity] ?? identity
     }

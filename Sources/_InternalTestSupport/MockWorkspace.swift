@@ -139,8 +139,7 @@ public final class MockWorkspace {
         self.signingEntities = customSigningEntities ?? MockPackageSigningEntityStorage()
         self.mirrors = try customMirrors ?? DependencyMirrors()
         self.identityResolver = DefaultIdentityResolver(
-            locationMapper: self.mirrors.effective(for:),
-            identityMapper: self.mirrors.effectiveIdentity(for:)
+            locationMapper: self.mirrors.effective(for:)
         )
         self.manifestLoader = MockManifestLoader(manifests: [:])
         self.customPackageContainerProvider = customPackageContainerProvider
@@ -323,6 +322,18 @@ public final class MockWorkspace {
             for version in packageVersions {
                 let v = version.flatMap(Version.init(_:))
                 let traits = package.traitsPerVersion[v?.description ?? ""] ?? package.traits
+                let dependencies = try package.dependencies.map { try $0.convert(
+                    baseURL: self.packagesDir,
+                    identityResolver: self.identityResolver
+                ) }
+                let declaredDependencies = try package.dependencies.map { try $0.convert(
+                    baseURL: self.packagesDir,
+                    identityResolver: DefaultIdentityResolver()
+                ) }
+                let mirroredPackageNames = PackageDependency.mirroredPackageNames(
+                    declared: declaredDependencies,
+                    mapped: dependencies
+                )
                 manifests[.init(url: packageLocation, version: v)] = try Manifest.createManifest(
                     displayName: package.name,
                     path: packagePath,
@@ -332,16 +343,13 @@ public final class MockWorkspace {
                     platforms: package.platforms,
                     version: v,
                     toolsVersion: packageToolsVersion,
-                    dependencies: package.dependencies.map { try $0.convert(
-                        baseURL: self.packagesDir,
-                        identityResolver: self.identityResolver
-                    ) },
+                    dependencies: dependencies,
                     products: package.products.map { try ProductDescription(
                         name: $0.name,
                         type: $0.type ?? .library(.automatic),
                         targets: $0.modules
                     ) },
-                    targets: package.targets.map { try $0.convert(identityResolver: self.identityResolver) },
+                    targets: package.targets.map { try $0.convert(mirroredPackageNames: mirroredPackageNames) },
                     traits: traits,
                     pruneDependencies: self.pruneDependencies
                 )

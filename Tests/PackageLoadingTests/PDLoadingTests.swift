@@ -61,6 +61,7 @@ class PackageDescriptionLoadingTests: XCTestCase, ManifestLoaderDelegate {
         toolsVersion: ToolsVersion? = nil,
         packageKind: PackageReference.Kind? = nil,
         customManifestLoader: ManifestLoader? = nil,
+        identityResolver: IdentityResolver = DefaultIdentityResolver(),
         observabilityScope: ObservabilityScope,
         file: StaticString = #file,
         line: UInt = #line
@@ -70,6 +71,7 @@ class PackageDescriptionLoadingTests: XCTestCase, ManifestLoaderDelegate {
             toolsVersion: toolsVersion ?? self.toolsVersion,
             packageKind: packageKind ?? .fileSystem(.root),
             manifestLoader: customManifestLoader ?? self.manifestLoader,
+            identityResolver: identityResolver,
             observabilityScope: observabilityScope,
             file: file,
             line: line
@@ -81,6 +83,7 @@ class PackageDescriptionLoadingTests: XCTestCase, ManifestLoaderDelegate {
         toolsVersion: ToolsVersion,
         packageKind: PackageReference.Kind,
         manifestLoader: ManifestLoader,
+        identityResolver: IdentityResolver = DefaultIdentityResolver(),
         observabilityScope: ObservabilityScope,
         file: StaticString = #file,
         line: UInt = #line
@@ -105,6 +108,7 @@ class PackageDescriptionLoadingTests: XCTestCase, ManifestLoaderDelegate {
             manifestPath: manifestPath,
             packageKind: packageKind,
             toolsVersion: toolsVersion,
+            identityResolver: identityResolver,
             fileSystem: fileSystem,
             observabilityScope: observabilityScope
         )
