@@ -134,4 +134,6 @@ func recurseLinkDependencies(target: Target, body: (TargetDependency) -> ()) {
             }
         }
     }
+
+    visit(target)
 }

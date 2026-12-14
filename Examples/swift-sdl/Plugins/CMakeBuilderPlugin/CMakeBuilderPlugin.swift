@@ -72,13 +72,15 @@ struct CMakeBuilderPlugin: BuildToolPlugin {
             $0.value.flatMap { ["--target", $0] }
         }
 
-        let products: [BuildProduct] = pluginSettings.filter({ $0.name == "product" }).flatMap { buildProduct in
-            buildProduct.value.map {
-                .buildProduct(
-                    installDir.appending(path: $0),
-                    buildProduct.condition
-                )
+        let products: [BuildProduct] = pluginSettings.filter({ $0.name == "product" }).compactMap { setting in
+            // First value is the path in the install dir, the second if there is the subdir
+            guard let path = setting.value.first else {
+                Diagnostics.error("Missing value in `product` setting")
+                return nil
             }
+
+            let subDir: String? = setting.value.count > 1 ? setting.value[1] : nil
+            return .buildProduct(installDir.appending(path: path), subDir: subDir, setting.condition)
         }
 
         let installOutputs: [Platform?: [URL]] = products.gather { $0.url }

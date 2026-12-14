@@ -14,15 +14,6 @@ import PackageDescription
 import CompilerPluginSupport
 import Foundation
 
-// When targeting Android, hook for the SDK and NDK in the environment
-var cmakeAndroidSettings: [Target.PluginSetting] = []
-if let androidHome = ProcessInfo.processInfo.environment["ANDROID_HOME"] {
-    cmakeAndroidSettings.append(.setting(name: "cmakeArg", value: "-DSDL_ANDROID_HOME=\(androidHome)", .when(platforms: [.android])))
-}
-if let androidNdkHome = ProcessInfo.processInfo.environment["ANDROID_NDK_HOME"] {
-    cmakeAndroidSettings.append(.setting(name: "androidNdkHome", value: androidNdkHome, .when(platforms: [.android])))
-}
-
 let package = Package(
     name: "swift-sdl",
     platforms: [
@@ -106,19 +97,26 @@ let package = Package(
             ],
             plugins: [
                 .plugin(name: "CMakeBuilderPlugin", settings: [
+                    // Arguments to the CMake configure
                     .setting(name: "cmakeArg", value: "-DSDL_TESTS=OFF"),
                     .setting(name: "cmakeArg", value: "-DSDL_TEST_LIBRARY=OFF"),
                     .setting(name: "cmakeArg", value: "-DSDL_EXAMPLES=OFF"),
+                    // Command output files from the build dir
                     .setting(name: "output", value: "libSDL3.dylib", .when(platforms: [.macOS])),
                     .setting(name: "output", value: "libSDL3.so", .when(platforms: [.android])),
                     .setting(name: "output", values: ["SDL3.lib", "SDL3.dll"], .when(platforms: [.windows])),
                     .setting(name: "output", value: "SDL3-3.4.18.jar", .when(platforms: [.android])),
+                    // Files in the install dir to be copied to build products
                     .setting(name: "product", value: "lib/libSDL3.0.dylib", .when(platforms: [.macOS])),
                     .setting(name: "product", value: "lib/libSDL3.dylib", .when(platforms: [.macOS])),
                     .setting(name: "product", value: "lib/libSDL3.so", .when(platforms: [.android])),
-                    .setting(name: "product", values: ["lib/SDL3.lib", "lib/SDL3.dll"], .when(platforms: [.windows])),
+                    .setting(name: "product", value: "lib/SDL3.lib", .when(platforms: [.windows])),
+                    .setting(name: "product", value: "lib/SDL3.dll", .when(platforms: [.windows])),
                     .setting(name: "product", value: "share/java/SDL3/SDL3-3.4.18.jar", .when(platforms: [.android])),
-                ] + cmakeAndroidSettings),
+                    // The second value is the subdir for the product
+                    .setting(name: "product", values: ["include/SDL3/SDL.h", "include/SDL3"]),
+                    .setting(name: "product", values: ["include/SDL3/SDL_main.h", "include/SDL3"]),
+                ]),
             ]
         ),
         .custom(
@@ -139,13 +137,12 @@ let package = Package(
                     .setting(name: "product", value: "lib/libSDL3_image.0.dylib", .when(platforms: [.macOS])),
                     .setting(name: "product", value: "lib/libSDL3_image.0.4.8.dylib", .when(platforms: [.macOS])),
                     .setting(name: "product", value: "lib/libSDL3_image.so", .when(platforms: [.android])),
-                    .setting(name: "output", values: ["SDL3_image.lib", "SDL3_image.dll"], .when(platforms: [.windows])),
+                    .setting(name: "product", values: ["include/SDL3_image/SDL_image.h", "include/SDL3_image"]),
                 ])
             ]
         ),
 
-        // Swift bindings for SDL3
-
+        // Macros to help with SDL applications
         .macro(
             name: "SwiftSDLMacros",
             dependencies: [
@@ -154,6 +151,7 @@ let package = Package(
                 .product(name: "SwiftCompilerPlugin", package: "swift-syntax"),
             ]
         ),
+        // Swift Binding for SDL
         .target(
             name: "SwiftSDL",
             dependencies: [
@@ -161,7 +159,26 @@ let package = Package(
                 "SDL3",
             ],
             plugins: [
-                "SwiftSDLGenPlugin",
+                .plugin(name: "SwiftBindingGenPlugin", settings: [
+                    .setting(name: "headerPrologue", value: "#define SDL_MAIN_USE_CALLBACKS 1"),
+                    .setting(name: "headerInclude", values: ["SDL3/SDL.h", "SDL3/SDL_main.h"]),
+                    .setting(name: "headerEpilogue", value: "#include <stddef.h>"),
+                ])
+            ]
+        ),
+        // Swift Binding for SDL_image
+        .target(
+            name: "SwiftSDLImage",
+            dependencies: [
+                "SwiftSDL",
+                // TODO, this should be picked up transitively
+                "SDL3",
+                "SDL3_image",
+            ],
+            plugins: [
+                .plugin(name: "SwiftBindingGenPlugin", settings: [
+                    .setting(name: "headerInclude", values: ["SwiftSDL.h", "SDL3_image/SDL_image.h"]),
+                ])
             ]
         ),
 
@@ -170,7 +187,7 @@ let package = Package(
             name: "MyApp",
             dependencies: [
                 "SwiftSDL",
-                "SDL3_image",
+                "SwiftSDLImage",
             ],
         ),
 
@@ -180,20 +197,11 @@ let package = Package(
             dependencies: ["MyApp"],
         ),
 
-        // the collection of plugins and plugin tools.
-
+        // The CMake Builder Plugin
         .plugin(
             name: "CMakeBuilderPlugin",
             capability: .buildTool,
             dependencies: ["CMakeToolchainGen"]
-        ),
-        .executableTarget(
-            name: "CMakeBuilder",
-            dependencies: [
-                .product(name: "ArgumentParser", package: "swift-argument-parser"),
-                .product(name: "Subprocess", package: "swift-subprocess"),
-                .product(name: "SystemPackage", package: "swift-system"),
-            ]
         ),
         .executableTarget(
             name: "CMakeToolchainGen",
@@ -203,13 +211,15 @@ let package = Package(
                 .product(name: "SystemPackage", package: "swift-system"),
             ]
         ),
+
+        // The Swift Binding Generator Plugin
         .plugin(
-            name: "SwiftSDLGenPlugin",
+            name: "SwiftBindingGenPlugin",
             capability: .buildTool,
-            dependencies: ["SwiftSDLGenerator"]
+            dependencies: ["SwiftBindingGenerator"]
         ),
         .executableTarget(
-            name: "SwiftSDLGenerator",
+            name: "SwiftBindingGenerator",
             dependencies: [
                 .product(name: "ArgumentParser", package: "swift-argument-parser"),
                 .product(name: "Subprocess", package: "swift-subprocess"),

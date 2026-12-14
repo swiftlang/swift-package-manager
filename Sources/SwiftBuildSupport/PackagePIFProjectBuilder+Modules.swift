@@ -1263,7 +1263,7 @@ extension PackagePIFProjectBuilder {
             BuildConfig(id: id, name: "Release", settings: releaseSettings, impartedBuildSettings: releaseImpartedSettings)
         }
 
-        var buildProducts: [(FileReference, Set<ProjectModel.PlatformFilter>)] = []
+        var buildProducts: [String : [(FileReference, Set<ProjectModel.PlatformFilter>)]] = [:]
         if let pluginResults = pifBuilder.buildToolPluginResultsByTargetName[resolvedTarget.name] {
             for pluginResult in pluginResults {
                 for command in pluginResult.buildCommands {
@@ -1278,7 +1278,7 @@ extension PackagePIFProjectBuilder {
 
                     let platforms = buildProduct.conditions.toPlatformFilter(toolsVersion: package.manifest.toolsVersion)
 
-                    buildProducts.append((fileRef, platforms))
+                    buildProducts[buildProduct.subDir?.pathString ?? "", default: []].append((fileRef, platforms))
                 }
             }
         }
@@ -1299,16 +1299,18 @@ extension PackagePIFProjectBuilder {
         }
 
         if !buildProducts.isEmpty {
-            self.project[keyPath: customTargetKeyPath].common.addCopyFilesBuildPhase { id in
-                var phase = ProjectModel.CopyFilesBuildPhase(common: .init(id: id), destinationSubfolder: .builtProductsDir)
+            for subDir in buildProducts.keys {
+                self.project[keyPath: customTargetKeyPath].common.addCopyFilesBuildPhase { id in
+                    var phase = ProjectModel.CopyFilesBuildPhase(common: .init(id: id), destinationSubfolder: .builtProductsDir, destinationSubpath: subDir)
 
-                for buildProduct in buildProducts {
-                    phase.common.addBuildFile { id in
-                        BuildFile(id: id, fileRef: buildProduct.0, platformFilters: buildProduct.1)
+                    for buildProduct in buildProducts[subDir] ?? [] {
+                        phase.common.addBuildFile { id in
+                            BuildFile(id: id, fileRef: buildProduct.0, platformFilters: buildProduct.1)
+                        }
                     }
-                }
 
-                return phase
+                    return phase
+                }
             }
         }
 

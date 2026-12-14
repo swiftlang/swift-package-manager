@@ -17,13 +17,17 @@ import System
 import SystemPackage
 #endif
 
+enum ASTLoadingError: Error {
+    case astFailed
+}
+
 class ASTNode: Codable {
     var kind: String?
     var name: String?
     var tagUsed: String?
     var type: ASTType?
     var inner: [ASTNode]?
-    
+
     struct ASTType: Codable {
         var qualType: String
     }
@@ -38,9 +42,13 @@ func loadAST(triple: Triple, headerPaths: [FilePath], headerFile: FilePath) asyn
     ]
 
     let clangOutput = try await run(
-        .name("clang"), 
+        .name("clang"),
         arguments: .init(clangArgs),
         output: .data(limit: .max),
-        error: .currentStandardError).standardOutput
-    return try JSONDecoder().decode(ASTNode.self, from: clangOutput)
+        error: .currentStandardError)
+    guard clangOutput.terminationStatus.isSuccess else {
+        print("clang AST gen failed:", clangArgs)
+        throw ASTLoadingError.astFailed
+    }
+    return try JSONDecoder().decode(ASTNode.self, from: clangOutput.standardOutput)
 }

@@ -207,6 +207,25 @@ public struct CSetting: Sendable {
     /// The abstract build setting data.
     let data: BuildSettingData
 
+    public enum Name: String {
+        case headerSearchPath
+    }
+
+    public var name: Name? {
+        switch data.name {
+        case Name.headerSearchPath.rawValue:
+            return .headerSearchPath
+        default:
+            return nil
+        }
+    }
+
+    public var value: [String] { data.value }
+
+    public var usage: BuildSettingUsage? { data.usage }
+
+    public var condition: BuildSettingCondition? { data.condition }
+
     init(name: String, value: [String], usage: BuildSettingUsage? = nil, condition: BuildSettingCondition?) {
         self.data = BuildSettingData(name: name, value: value, usage: usage, condition: condition)
     }
@@ -225,7 +244,7 @@ public struct CSetting: Sendable {
     ///   - condition: A condition that restricts the use of the build setting.
     @available(_PackageDescription, introduced: 999.0)
     public static func headerSearchPath(_ path: String, usage: BuildSettingUsage, _ condition: BuildSettingCondition? = nil) -> CSetting {
-        return CSetting(name: "headerSearchPath", value: [path], usage: usage, condition: condition)
+        return CSetting(name: Name.headerSearchPath.rawValue, value: [path], usage: usage, condition: condition)
     }
 }
 
@@ -234,6 +253,25 @@ public struct CSetting: Sendable {
 public struct CXXSetting: Sendable {
     /// The data store for the CXX build setting.
     let data: BuildSettingData
+
+    public enum Name: String {
+        case headerSearchPath
+    }
+
+    public var name: Name? {
+        switch data.name {
+        case Name.headerSearchPath.rawValue:
+            return .headerSearchPath
+        default:
+            return nil
+        }
+    }
+
+    public var value: [String] { data.value }
+
+    public var usage: BuildSettingUsage? { data.usage }
+
+    public var condition: BuildSettingCondition? { data.condition }
 
     init(name: String, value: [String], usage: BuildSettingUsage? = nil, condition: BuildSettingCondition?) {
         self.data = BuildSettingData(name: name, value: value, usage: usage, condition: condition)
@@ -253,7 +291,7 @@ public struct CXXSetting: Sendable {
     ///   - condition: A condition that restricts the use of the build setting.
     @available(_PackageDescription, introduced: 999.0)
     public static func headerSearchPath(_ path: String, usage: BuildSettingUsage, _ condition: BuildSettingCondition? = nil) -> CXXSetting {
-        return CXXSetting(name: "headerSearchPath", value: [path], usage: usage, condition: condition)
+        return CXXSetting(name: Name.headerSearchPath.rawValue, value: [path], usage: usage, condition: condition)
     }
 }
 

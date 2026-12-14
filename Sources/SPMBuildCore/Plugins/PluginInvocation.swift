@@ -515,13 +515,13 @@ extension PluginModule {
                         break
                     }
                     let path = try RelativePath(validating: pathStr)
-                    let value = outputDirectory.appending(path).pathString
+                    let value = outputDirectory.appending(path).relative(to: target.underlying.path).pathString
                     let assignment = PackageModel.BuildSettings.Assignment(
                         values: [value],
                         usage: setting.usage,
                         conditions: setting.conditions
                     )
-                    target.underlying.buildSettings.add(assignment, for: .ABSOLUTE_HEADER_SEARCH_PATHS)
+                    target.underlying.buildSettings.add(assignment, for: .HEADER_SEARCH_PATHS)
                 default:
                     break
                 }
@@ -1381,11 +1381,15 @@ extension BuildSettings.Assignment.Usage {
     }
 }
 
-extension PluginMessage.BuildSettingCondition {
+extension PluginMessage.BuildSettingCondition? {
     init(conditions: [PackageCondition]) {
         let platforms = conditions.flatMap { $0.platformsCondition?.platforms.map({ PluginMessage.Platform(name: $0.name)}) ?? [] }
         let config = conditions.first(where: { $0.configurationCondition != nil })?.configurationCondition?.configuration.rawValue
-        self.init(platforms: platforms, config: config.map { .init(config: $0) })
+        guard !platforms.isEmpty || config != nil else {
+            self = nil
+            return
+        }
+        self = PluginMessage.BuildSettingCondition(platforms: platforms, config: config.map { .init(config: $0) })
     }
 }
 
