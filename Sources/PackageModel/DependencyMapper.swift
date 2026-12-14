@@ -361,11 +361,15 @@ extension PackageDependency {
         declared: [PackageDependency],
         mapped: [PackageDependency]
     ) -> [String: String] {
-        Dictionary(
-            zip(declared, mapped)
-                .map { (declared: $0.nameForModuleDependencyResolutionOnly.lowercased(), mapped: $1) }
-                .filter { $0.declared != $0.mapped.nameForModuleDependencyResolutionOnly.lowercased() }
-                .map { ($0.declared, $0.mapped.identity.description) },
+        assert(declared.count == mapped.count, "each declared dependency needs its mapped counterpart")
+        // Keep the first, like `Manifest.packageDependency(referencedBy:)` does when two dependencies share a name.
+        return Dictionary(
+            zip(declared, mapped).compactMap { declared, mapped in
+                let name = declared.nameForModuleDependencyResolutionOnly.lowercased()
+                return name == mapped.nameForModuleDependencyResolutionOnly.lowercased()
+                    ? nil
+                    : (name, mapped.identity.description)
+            },
             uniquingKeysWith: { first, _ in first }
         )
     }

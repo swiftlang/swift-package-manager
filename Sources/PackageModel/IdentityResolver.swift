@@ -23,6 +23,13 @@ public protocol IdentityResolver {
     func mappedIdentity(for identity: PackageIdentity) throws -> PackageIdentity
 }
 
+extension IdentityResolver {
+    @available(*, deprecated, message: "Unused: product package names follow only the mirrors of a manifest's declared dependencies.")
+    public func mappedIdentity(for identity: PackageIdentity) throws -> PackageIdentity {
+        identity
+    }
+}
+
 public struct DefaultIdentityResolver: IdentityResolver {
     let locationMapper: (String) -> String
     let identityMapper: (PackageIdentity) throws -> PackageIdentity
