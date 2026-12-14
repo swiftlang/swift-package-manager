@@ -638,6 +638,40 @@ struct PIFBuilderTests {
         }
     }
 
+    @Test func anyAppleOSPlatformGroup() async throws {
+        try await withGeneratedPIF(fromFixture: "PIFBuilder/AnyAppleOS") { pif, observabilitySystem, fixturePath in
+            #expect(!observabilitySystem.diagnostics.contains { $0.severity == .error })
+
+            let project = try pif.workspace.project(named: "AnyAppleOS")
+
+            for configuration in BuildConfiguration.allCases {
+                let projectConfig = try project.buildConfig(named: configuration)
+                #expect(projectConfig.settings[.MACOSX_DEPLOYMENT_TARGET] == "27.0")
+                #expect(projectConfig.settings[.IPHONEOS_DEPLOYMENT_TARGET] == "26.0")
+                #expect(projectConfig.settings[.IPHONEOS_DEPLOYMENT_TARGET, .macCatalyst] == "26.0")
+                #expect(projectConfig.settings[.TVOS_DEPLOYMENT_TARGET] == "26.0")
+                #expect(projectConfig.settings[.WATCHOS_DEPLOYMENT_TARGET] == "26.0")
+                #expect(projectConfig.settings[.XROS_DEPLOYMENT_TARGET] == "26.0")
+                #expect(projectConfig.settings[.DRIVERKIT_DEPLOYMENT_TARGET] != "26.0")
+
+                let targetConfig = try project
+                    .target(id: "PACKAGE-TARGET:AnyAppleOS")
+                    .buildConfig(named: configuration)
+                for platform in ProjectModel.BuildSettings.Platform.allCases {
+                    let conditions = targetConfig.settings[.SWIFT_ACTIVE_COMPILATION_CONDITIONS, platform]
+                    switch platform {
+                    case .macOS, .macCatalyst, .iOS, .tvOS, .watchOS, .xrOS:
+                        #expect(conditions == ["$(inherited)", "APPLE", "APPLE_OR_LINUX"], "for platform \(platform)")
+                    case .linux:
+                        #expect(conditions == ["$(inherited)", "APPLE_OR_LINUX"], "for platform \(platform)")
+                    case .driverKit, .android, .windows, .wasi, .openbsd, .freebsd, ._iOSDevice:
+                        #expect(conditions == nil, "for platform \(platform)")
+                    }
+                }
+            }
+        }
+    }
+
     @Test func platformCCLibrary() async throws {
         try await withGeneratedPIF(fromFixture: "PIFBuilder/CCPackage") { pif, observabilitySystem, fixturePath in
             let releaseConfig = try pif.workspace
@@ -841,6 +875,221 @@ struct PIFBuilderTests {
 
             #expect(productTarget.productType == .framework)
             #expect(productTarget.productName == "$(WRAPPER_NAME)")
+        }
+    }
+
+    @Test(arguments: [ToolsVersion.v6_0, .vNext])
+    func parseAsLibraryForExecutableWithAtMain(toolsVersion: ToolsVersion) async throws {
+        let observability = ObservabilitySystem.makeForTesting()
+
+        let fs = InMemoryFileSystem(
+            emptyFiles: [
+                "/MyPkg/Sources/MyExe/Runner.swift",
+            ]
+        )
+        try fs.writeFileContents(
+            "/MyPkg/Sources/MyExe/Runner.swift",
+            string: """
+            @main
+            struct Runner {
+              static func main() {}
+            }
+            """
+        )
+
+        let graph = try loadModulesGraph(
+            fileSystem: fs,
+            manifests: [
+                .createRootManifest(
+                    displayName: "MyPkg",
+                    path: "/MyPkg",
+                    toolsVersion: toolsVersion,
+                    products: [
+                        .init(name: "MyExe", type: .executable, targets: ["MyExe"]),
+                    ],
+                    targets: [
+                        .init(name: "MyExe", type: .executable),
+                    ]
+                )
+            ],
+            observabilityScope: observability.topScope
+        )
+
+        let pifBuilder = PIFBuilder(
+            graph: graph,
+            parameters: try PIFBuilderParameters.constructDefaultParametersForTesting(
+                temporaryDirectory: AbsolutePath.root,
+                addLocalRpaths: .always
+            ),
+            fileSystem: fs,
+            observabilityScope: observability.topScope
+        )
+
+        let (pif, _) = try await pifBuilder.constructPIF(
+            buildParameters: mockBuildParameters(destination: .host, buildSystemKind: .swiftbuild)
+        )
+        #expect(!observability.hasErrorDiagnostics)
+
+        let target = try pif.workspace.project(named: "MyPkg").target(named: "MyExe-product")
+        for configuration in BuildConfiguration.allCases {
+            let settings = try target.buildConfig(named: configuration).settings
+            if toolsVersion >= .vNext {
+                #expect(settings[.SWIFT_LIBRARIES_ONLY] == "NO")
+                #expect(settings[.SWIFT_DISABLE_PARSE_AS_LIBRARY] == "YES")
+            } else {
+                #expect(settings[.SWIFT_LIBRARIES_ONLY] == "YES")
+                #expect(settings[.SWIFT_DISABLE_PARSE_AS_LIBRARY] == "NO")
+            }
+        }
+    }
+
+    @Test
+    func dynamicVariantWritesModuleMapImpartedByPrimaryTarget() async throws {
+        let observability = ObservabilitySystem.makeForTesting()
+
+        let fs = InMemoryFileSystem(
+            emptyFiles: [
+                "/MyPkg/Sources/MyLib/MyLib.swift",
+            ]
+        )
+
+        let graph = try loadModulesGraph(
+            fileSystem: fs,
+            manifests: [
+                .createRootManifest(
+                    displayName: "MyPkg",
+                    path: "/MyPkg",
+                    toolsVersion: .v6_2,
+                    products: [
+                        .init(name: "MyLibDynamic", type: .library(.dynamic), targets: ["MyLib"]),
+                    ],
+                    targets: [
+                        .init(name: "MyLib"),
+                    ]
+                )
+            ],
+            observabilityScope: observability.topScope
+        )
+
+        let pifBuilder = PIFBuilder(
+            graph: graph,
+            parameters: try PIFBuilderParameters.constructDefaultParametersForTesting(
+                temporaryDirectory: AbsolutePath.root,
+                addLocalRpaths: .always,
+                shouldCreateDylibForDynamicProducts: false
+            ),
+            fileSystem: fs,
+            observabilityScope: observability.topScope
+        )
+
+        let (pif, _) = try await pifBuilder.constructPIF(
+            buildParameters: mockBuildParameters(destination: .host, buildSystemKind: .swiftbuild)
+        )
+        #expect(!observability.hasErrorDiagnostics)
+
+        let project = try pif.workspace.project(named: "MyPkg")
+
+        func target(isDynamicVariant: Bool) throws -> ProjectModel.BaseTarget {
+            try #require(
+                project.underlying.targets.first {
+                    $0.common.name == "MyLib" && $0.common.id.value.hasSuffix("-dynamic") == isDynamicVariant
+                }
+            )
+        }
+
+        let primary = try target(isDynamicVariant: false)
+        let dynamicVariant = try target(isDynamicVariant: true)
+
+        for configuration in BuildConfiguration.allCases {
+            let imparted = try #require(primary.buildConfig(named: configuration).impartedBuildProperties.settings[.OTHER_CFLAGS])
+            let impartedModuleMaps = imparted.filter { $0.hasPrefix("-fmodule-map-file=") }
+                .map { String($0.dropFirst("-fmodule-map-file=".count)) }
+            let writtenModuleMap = try #require(dynamicVariant.buildConfig(named: configuration).settings[.MODULEMAP_PATH])
+            #expect(
+                impartedModuleMaps == [writtenModuleMap],
+                "\(configuration): primary target imparts \(impartedModuleMaps) but dynamic variant writes \(writtenModuleMap)"
+            )
+        }
+    }
+
+    @Test
+    func dynamicVariantHasModuleAliases() async throws {
+        let observability = ObservabilitySystem.makeForTesting()
+
+        let fs = InMemoryFileSystem(
+            emptyFiles: [
+                "/MyPkg/Sources/MyLib/MyLib.swift",
+                "/DepPkg/Sources/Utils/Utils.swift",
+            ]
+        )
+
+        let graph = try loadModulesGraph(
+            fileSystem: fs,
+            manifests: [
+                .createFileSystemManifest(
+                    displayName: "DepPkg",
+                    path: "/DepPkg",
+                    toolsVersion: .v6_2,
+                    products: [
+                        .init(name: "Utils", type: .library(.automatic), targets: ["Utils"]),
+                    ],
+                    targets: [
+                        .init(name: "Utils"),
+                    ]
+                ),
+                .createRootManifest(
+                    displayName: "MyPkg",
+                    path: "/MyPkg",
+                    toolsVersion: .v6_2,
+                    dependencies: [
+                        .localSourceControl(path: "/DepPkg", requirement: .upToNextMajor(from: "1.0.0")),
+                    ],
+                    products: [
+                        .init(name: "MyLibProduct", type: .library(.automatic), targets: ["MyLib"]),
+                    ],
+                    targets: [
+                        .init(
+                            name: "MyLib",
+                            dependencies: [
+                                .product(name: "Utils", package: "DepPkg", moduleAliases: ["Utils": "DepUtils"]),
+                            ]
+                        ),
+                    ]
+                ),
+            ],
+            observabilityScope: observability.topScope
+        )
+
+        let pifBuilder = PIFBuilder(
+            graph: graph,
+            parameters: try PIFBuilderParameters.constructDefaultParametersForTesting(
+                temporaryDirectory: AbsolutePath.root,
+                addLocalRpaths: .always,
+                shouldCreateDylibForDynamicProducts: false
+            ),
+            fileSystem: fs,
+            observabilityScope: observability.topScope
+        )
+
+        let (pif, _) = try await pifBuilder.constructPIF(
+            buildParameters: mockBuildParameters(destination: .host, buildSystemKind: .swiftbuild)
+        )
+        #expect(!observability.hasErrorDiagnostics)
+
+        let project = try pif.workspace.project(named: "MyPkg")
+
+        for isDynamicVariant in [false, true] {
+            let target = try #require(
+                project.underlying.targets.first {
+                    $0.common.name == "MyLib" && $0.common.id.value.hasSuffix("-dynamic") == isDynamicVariant
+                }
+            )
+            for configuration in BuildConfiguration.allCases {
+                #expect(
+                    try target.buildConfig(named: configuration).settings[.SWIFT_MODULE_ALIASES] == ["Utils=DepUtils"],
+                    "\(configuration): \(isDynamicVariant ? "dynamic" : "primary") variant of MyLib is missing module aliases"
+                )
+            }
         }
     }
 
@@ -1140,6 +1389,32 @@ struct PIFBuilderTests {
         }
     }
 
+    @Test(arguments: BuildConfiguration.allCases)
+    func resourceBundlesDisableCopyPhaseStrip(configuration: BuildConfiguration) async throws {
+        try await withGeneratedPIF(fromFixture: "Resources/Simple") { pif, observabilitySystem, fixturePath in
+            let errors = observabilitySystem.diagnostics.filter { $0.severity == .error }
+            #expect(errors.isEmpty, "Expected no errors during PIF generation, but got: \(errors)")
+
+            let project = try pif.workspace.project(named: "Resources")
+            let bundleConfig = try project
+                .target(id: "PACKAGE-RESOURCE:ClangResource")
+                .buildConfig(named: configuration)
+
+            #expect(bundleConfig.settings[.COPY_PHASE_STRIP] == "NO")
+
+            let projectConfig = try project.buildConfig(named: configuration)
+            let moduleConfig = try project
+                .target(id: "PACKAGE-TARGET:ClangResource")
+                .buildConfig(named: configuration)
+            let moduleCopyPhaseStrip = moduleConfig.settings[.COPY_PHASE_STRIP] ?? projectConfig.settings[.COPY_PHASE_STRIP]
+            switch configuration {
+            case .debug:
+                #expect(moduleCopyPhaseStrip == "NO")
+            case .release:
+                #expect(moduleCopyPhaseStrip == "YES")
+            }
+        }
+    }
 
     @Test(arguments: BuildConfiguration.allCases)
     func conditionalLinkerSettings(configuration: BuildConfiguration) async throws {
@@ -1231,7 +1506,77 @@ struct PIFBuilderTests {
         #expect(ldFlags.contains("-L") && ldFlags.contains("/Vendor"))
     }
 
-    @Test(.skipHostOS(.linux, "linux does not support C-family test targets"), arguments: BuildConfiguration.allCases)
+    @Test(
+        .issue("https://github.com/swiftlang/swift-package-manager/issues/10597", relationship: .verifies),
+        arguments: BuildConfiguration.allCases
+    )
+    func conditionalLinkerFlagsAreImpartedPerConfiguration(configuration: BuildConfiguration) async throws {
+        let observability = ObservabilitySystem.makeForTesting()
+
+        let fs = InMemoryFileSystem(emptyFiles: [
+            "/Root/Sources/Lib/Lib.swift",
+            "/Root/Sources/App/main.swift",
+        ])
+
+        let graph = try loadModulesGraph(
+            fileSystem: fs,
+            manifests: [
+                .createRootManifest(
+                    displayName: "Root",
+                    path: "/Root",
+                    toolsVersion: .v6_2,
+                    targets: [
+                        TargetDescription(
+                            name: "Lib",
+                            settings: [
+                                .init(tool: .linker, kind: .unsafeFlags(["-L", "/ReleaseOnly"]), condition: .init(config: "release")),
+                                .init(tool: .linker, kind: .unsafeFlags(["-L", "/DebugOnly"]), condition: .init(config: "debug")),
+                                .init(tool: .linker, kind: .unsafeFlags(["-L", "/Always"])),
+                            ]
+                        ),
+                        TargetDescription(name: "App", dependencies: ["Lib"], type: .executable),
+                    ]
+                ),
+            ],
+            observabilityScope: observability.topScope
+        )
+
+        let pifBuilder = PIFBuilder(
+            graph: graph,
+            parameters: try PIFBuilderParameters.constructDefaultParametersForTesting(
+                temporaryDirectory: AbsolutePath.root.appending("tmp"),
+                addLocalRpaths: .always
+            ),
+            fileSystem: fs,
+            observabilityScope: observability.topScope
+        )
+
+        let (pif, _) = try await pifBuilder.constructPIF(
+            buildParameters: mockBuildParameters(destination: .host, buildSystemKind: .swiftbuild)
+        )
+        #expect(!observability.hasErrorDiagnostics)
+
+        let libConfig = try pif.workspace
+            .project(named: "Root")
+            .target(id: "PACKAGE-TARGET:Lib")
+            .buildConfig(named: configuration)
+        let imparted = try #require(libConfig.impartedBuildProperties.settings[.OTHER_LDFLAGS])
+
+        #expect(imparted.contains("/Always"))
+        switch configuration {
+        case .debug:
+            #expect(imparted.contains("/DebugOnly"))
+            #expect(!imparted.contains("/ReleaseOnly"), "Debug config imparts release-only flags: \(imparted)")
+        case .release:
+            #expect(imparted.contains("/ReleaseOnly"))
+            #expect(!imparted.contains("/DebugOnly"), "Release config imparts debug-only flags: \(imparted)")
+        }
+    }
+
+    @Test(
+        .skipHostOS(.linux, because: "linux does not support C-family test targets"),
+        arguments: BuildConfiguration.allCases,
+    )
     func testProductsPassModuleNameToClang(configuration: BuildConfiguration) async throws {
         let observability = ObservabilitySystem.makeForTesting()
 
@@ -2136,7 +2481,7 @@ struct PIFBuilderTests {
         #expect(!moduleMapContents.contains("lib-Swift.h"))
 
         let headerSearchPaths = try #require(libConfig.settings[.HEADER_SEARCH_PATHS])
-        #expect(headerSearchPaths.contains("/Pkg/Sources/lib/include"))
+        #expect(headerSearchPaths.contains(AbsolutePath("/Pkg/Sources/lib/include").pathString))
      }
 
     @Test func testTargetDependsOnTestTarget() async throws {
@@ -2348,6 +2693,58 @@ struct PIFBuilderTests {
             pluginTarget.common.dependencies.contains { $0.targetId == pluginToolProductTarget.common.id },
             "Expected MyPlugin to depend on plugin-tool-product (the explicit product). Actual dependencies: \(pluginTarget.common.dependencies.map(\.targetId.value))"
         )
+    }
+
+    @Test func aggregateProjectDisablesDeprecatedArchDiagnostics() async throws {
+        let observability = ObservabilitySystem.makeForTesting()
+        let fs = InMemoryFileSystem(emptyFiles: [
+            "/Root/Sources/RootExe/main.swift",
+        ])
+
+        let graph = try loadModulesGraph(
+            fileSystem: fs,
+            manifests: [
+                Manifest.createRootManifest(
+                    displayName: "Root",
+                    path: "/Root",
+                    platforms: [PlatformDescription(name: "macos", version: "15.0")],
+                    toolsVersion: .v5_9,
+                    targets: [
+                        TargetDescription(name: "RootExe", type: .executable),
+                    ]
+                ),
+            ],
+            observabilityScope: observability.topScope
+        )
+
+        let pifBuilder = PIFBuilder(
+            graph: graph,
+            parameters: try PIFBuilderParameters.constructDefaultParametersForTesting(
+                temporaryDirectory: AbsolutePath.root.appending("tmp"),
+                addLocalRpaths: .always,
+                pluginScriptRunner: NoOpPluginScriptRunner()
+            ),
+            fileSystem: fs,
+            observabilityScope: observability.topScope
+        )
+        let (pif, _) = try await pifBuilder.constructPIF(
+            buildParameters: mockBuildParameters(destination: .host, buildSystemKind: .swiftbuild)
+        )
+
+        let errors = observability.diagnostics.filter { $0.severity == .error }
+        #expect(errors.isEmpty, "Expected no errors during PIF generation, but got: \(errors)")
+
+        let aggregate = try pif.workspace.project(named: "Aggregate")
+        for configuration in BuildConfiguration.allCases {
+            let settings = try aggregate.buildConfig(named: configuration).settings
+            #expect(settings[single: "__DIAGNOSE_DEPRECATED_ARCHS"] == "NO")
+        }
+
+        let rootProject = try pif.workspace.project(named: "Root")
+        for configuration in BuildConfiguration.allCases {
+            let settings = try rootProject.buildConfig(named: configuration).settings
+            #expect(settings[single: "__DIAGNOSE_DEPRECATED_ARCHS"] == nil)
+        }
     }
 
     @Test func hostBuildToolExcludedFromAggregates() async throws {

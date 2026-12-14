@@ -10,7 +10,7 @@
 //
 //===----------------------------------------------------------------------===//
 
-import ArgumentParser
+public import ArgumentParser
 import Basics
 import CoreCommands
 import Foundation
@@ -58,6 +58,7 @@ public struct SwiftPackageCommand: AsyncParsableCommand {
             Unedit.self,
 
             Config.self,
+            BuildCache.self,
             Resolve.self,
             Fetch.self,
 

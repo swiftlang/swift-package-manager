@@ -140,6 +140,76 @@ struct BuildCommandTestCases {
     }
 
     @Test(
+        .tags(
+            .Feature.TargetType.Executable,
+        ),
+        arguments: SupportedBuildSystemOnAllPlatforms,
+    )
+    func testabilityIsEnabledByDefaultForDebug(
+        buildSystem: BuildSystemProvider.Kind,
+    ) async throws {
+        try await fixture(name: "Miscellaneous/TestableExe") { fixturePath in
+            let result = try await execute(
+                ["--vv"],
+                packagePath: fixturePath,
+                configuration: .debug,
+                buildSystem: buildSystem,
+            )
+            let output = result.stdout + result.stderr
+            #expect(output.contains("-enable-testing"), "got: \(output)")
+        }
+    }
+
+    @Test(
+        .tags(
+            .Feature.TargetType.Executable,
+        ),
+        arguments: SupportedBuildSystemOnAllPlatforms,
+    )
+    func disableTestabilityOmitsEnableTesting(
+        buildSystem: BuildSystemProvider.Kind,
+    ) async throws {
+        try await fixture(name: "Miscellaneous/TestableExe") { fixturePath in
+            let result = try await execute(
+                ["--disable-testability", "--vv"],
+                packagePath: fixturePath,
+                configuration: .debug,
+                buildSystem: buildSystem,
+            )
+            let output = result.stdout + result.stderr
+            let compileLines = output.split(separator: "\n").filter {
+                $0.contains("-module-name") && !$0.contains("Package.swift")
+            }
+            #expect(!compileLines.isEmpty, "expected module compile commands in the --vv output, got: \(output)")
+            #expect(
+                compileLines.allSatisfy { !$0.contains("-enable-testing") },
+                "got: \(output)"
+            )
+        }
+    }
+
+    @Test(
+        .tags(
+            .Feature.TargetType.Executable,
+        ),
+        arguments: SupportedBuildSystemOnAllPlatforms,
+    )
+    func enableTestabilityAddsEnableTestingForRelease(
+        buildSystem: BuildSystemProvider.Kind,
+    ) async throws {
+        try await fixture(name: "Miscellaneous/TestableExe") { fixturePath in
+            let result = try await execute(
+                ["--enable-testability", "--vv"],
+                packagePath: fixturePath,
+                configuration: .release,
+                buildSystem: buildSystem,
+            )
+            let output = result.stdout + result.stderr
+            #expect(output.contains("-enable-testing"), "got: \(output)")
+        }
+    }
+
+    @Test(
         arguments: [
             BuildData(buildSystem: .swiftbuild, config: .release),
         ], ["enable", "disable"],
@@ -1145,6 +1215,339 @@ struct BuildCommandTestCases {
     }
 
     @Test(
+        .tags(
+            .Feature.CommandLineArguments.BuildSystem,
+        ),
+    )
+    func buildCacheBasics() async throws {
+        let config = BuildConfiguration.debug
+        let buildSystem = BuildSystemProvider.Kind.swiftbuild
+        let fs = localFileSystem
+
+        try await testWithTemporaryDirectory { tmpDir in
+            let packageRoot = tmpDir.appending("CacheApp")
+            let casPath = tmpDir.appending("build-cache")
+
+            try fs.createDirectory(packageRoot.appending(components: "Sources", "CApp", "include"), recursive: true)
+            try fs.createDirectory(packageRoot.appending(components: "Sources", "App"), recursive: true)
+            try fs.writeFileContents(
+                packageRoot.appending("Package.swift"),
+                string: """
+                // swift-tools-version:5.9
+                import PackageDescription
+                let package = Package(
+                    name: "CacheApp",
+                    targets: [
+                        .executableTarget(name: "App", dependencies: ["CApp"]),
+                        .target(name: "CApp"),
+                    ]
+                )
+                """
+            )
+            try fs.writeFileContents(
+                packageRoot.appending(components: "Sources", "CApp", "add.c"),
+                string: """
+                #include "add.h"
+                int add(int a, int b) { return a + b; }
+                """
+            )
+            try fs.writeFileContents(
+                packageRoot.appending(components: "Sources", "CApp", "include", "add.h"),
+                string: "int add(int a, int b);\n"
+            )
+            try fs.writeFileContents(
+                packageRoot.appending(components: "Sources", "App", "main.swift"),
+                string: """
+                import CApp
+                print(add(2, 3))
+                """
+            )
+
+            func buildWithCaching() async throws -> String {
+                let (stdout, stderr) = try await execute(
+                    [
+                        "--verbose",
+                        "--enable-build-caching",
+                        "--enable-build-cache-diagnostic-remarks",
+                        "--build-cache-path", casPath.pathString,
+                    ],
+                    packagePath: packageRoot,
+                    configuration: config,
+                    buildSystem: buildSystem,
+                )
+                return stdout + stderr
+            }
+
+            // First build: the cache is empty
+            let coldOutput = try await buildWithCaching()
+
+            #expect(coldOutput.contains("cache miss"))
+            #expect(coldOutput.contains("(0%)"))
+
+            try await executeSwiftPackage(packageRoot, extraArgs: ["clean"], buildSystem: buildSystem)
+
+            // Second build: the cache is popilated
+            let warmOutput = try await buildWithCaching()
+            #expect(warmOutput.contains("cache hit"))
+            #expect(warmOutput.contains("(100%)"))
+
+            let (cleanStdout, _) = try await executeSwiftPackage(
+                packageRoot,
+                extraArgs: ["--build-cache-path", casPath.pathString, "build-cache", "clean"],
+                buildSystem: buildSystem,
+            )
+            #expect(cleanStdout.contains("Cleaned build cache"))
+            #expect(!localFileSystem.exists(casPath))
+
+            // Third Build: After clearing, there should be no cache hits
+            try await executeSwiftPackage(packageRoot, extraArgs: ["clean"], buildSystem: buildSystem)
+            let coldAgainOutput = try await buildWithCaching()
+            #expect(coldAgainOutput.contains("cache miss"))
+            #expect(coldAgainOutput.contains("(0%)"))
+        }
+    }
+
+    @Test(
+        .tags(
+            .Feature.CommandLineArguments.BuildSystem,
+        ),
+    )
+    func buildCacheKeysInTraceEvents() async throws {
+        let config = BuildConfiguration.debug
+        let buildSystem = BuildSystemProvider.Kind.swiftbuild
+        let fs = localFileSystem
+
+        try await testWithTemporaryDirectory { tmpDir in
+            let packageRoot = tmpDir.appending("CacheApp")
+            let casPath = tmpDir.appending("build-cache")
+
+            try fs.createDirectory(packageRoot.appending(components: "Sources", "CApp", "include"), recursive: true)
+            try fs.createDirectory(packageRoot.appending(components: "Sources", "App"), recursive: true)
+            try fs.writeFileContents(
+                packageRoot.appending("Package.swift"),
+                string: """
+                // swift-tools-version:5.9
+                import PackageDescription
+                let package = Package(
+                    name: "CacheApp",
+                    targets: [
+                        .executableTarget(name: "App", dependencies: ["CApp"]),
+                        .target(name: "CApp"),
+                    ]
+                )
+                """
+            )
+            try fs.writeFileContents(
+                packageRoot.appending(components: "Sources", "CApp", "add.c"),
+                string: """
+                #include "add.h"
+                int add(int a, int b) { return a + b; }
+                """
+            )
+            try fs.writeFileContents(
+                packageRoot.appending(components: "Sources", "CApp", "include", "add.h"),
+                string: "int add(int a, int b);\n"
+            )
+            try fs.writeFileContents(
+                packageRoot.appending(components: "Sources", "App", "main.swift"),
+                string: """
+                import CApp
+                print(add(2, 3))
+                """
+            )
+
+            func cacheKeysInTrace(diagnosticRemarks: Bool) async throws -> [[String: Any]] {
+                let traceFile = tmpDir.appending("trace.json")
+                try await execute(
+                    [
+                        "--enable-build-caching",
+                        diagnosticRemarks ? "--enable-build-cache-diagnostic-remarks" : "--disable-build-cache-diagnostic-remarks",
+                        "--build-cache-path", casPath.pathString,
+                        "--trace-events-file", traceFile.pathString,
+                    ],
+                    packagePath: packageRoot,
+                    configuration: config,
+                    buildSystem: buildSystem,
+                )
+                let data: Data = try fs.readFileContents(traceFile)
+                let events = try #require(try JSONSerialization.jsonObject(with: data) as? [[String: Any]])
+                return events.flatMap { event -> [[String: Any]] in
+                    let args = event["args"] as? [String: Any]
+                    return args?["cacheKeys"] as? [[String: Any]] ?? []
+                }
+            }
+
+            #expect(try await cacheKeysInTrace(diagnosticRemarks: false).isEmpty)
+
+            try await executeSwiftPackage(packageRoot, extraArgs: ["clean"], buildSystem: buildSystem)
+
+            let cacheKeys = try await cacheKeysInTrace(diagnosticRemarks: true)
+            let sources = Set(cacheKeys.compactMap { $0["source"] as? String })
+            #expect(sources.contains("swift"))
+            #expect(sources.contains("clang"))
+        }
+    }
+
+    @Test(
+        .tags(
+            .Feature.CommandLineArguments.BuildSystem,
+        ),
+        .issue("https://github.com/swiftlang/swift-package-manager/issues/10712", relationship: .defect),
+    )
+    func buildCachePrefixMapping() async throws {
+        let config = BuildConfiguration.debug
+        let buildSystem = BuildSystemProvider.Kind.swiftbuild
+        let fs = localFileSystem
+
+        func writePackage(at packageRoot: AbsolutePath) throws {
+            try fs.createDirectory(packageRoot.appending(components: "Sources", "CApp", "include"), recursive: true)
+            try fs.createDirectory(packageRoot.appending(components: "Sources", "App"), recursive: true)
+            try fs.writeFileContents(
+                packageRoot.appending("Package.swift"),
+                string: """
+                // swift-tools-version:5.9
+                import PackageDescription
+                let package = Package(
+                    name: "CacheApp",
+                    targets: [
+                        .executableTarget(name: "App", dependencies: ["CApp"]),
+                        .target(name: "CApp"),
+                    ]
+                )
+                """
+            )
+            try fs.writeFileContents(
+                packageRoot.appending(components: "Sources", "CApp", "add.c"),
+                string: """
+                #include "add.h"
+                int add(int a, int b) { return a + b; }
+                """
+            )
+            try fs.writeFileContents(
+                packageRoot.appending(components: "Sources", "CApp", "include", "add.h"),
+                string: "int add(int a, int b);\n"
+            )
+            try fs.writeFileContents(
+                packageRoot.appending(components: "Sources", "App", "main.swift"),
+                string: """
+                import CApp
+                print(add(2, 3))
+                """
+            )
+        }
+
+        try await testWithTemporaryDirectory { tmpDir in
+            // Build the same package at two distinct absolute paths, sharing a
+            // single build cache. With prefix mapping enabled, the source
+            // location differences are canonicalized so that cache entries
+            // populated by building the first copy are reused by the second.
+            let casPath = tmpDir.appending("build-cache")
+            let firstPackage = tmpDir.appending(components: "first", "CacheApp")
+            let secondPackage = tmpDir.appending(components: "second", "CacheApp")
+
+            try writePackage(at: firstPackage)
+            try writePackage(at: secondPackage)
+
+            func buildWithPrefixMapping(at packageRoot: AbsolutePath) async throws -> String {
+                let (stdout, stderr) = try await execute(
+                    [
+                        "--verbose",
+                        "--enable-build-caching",
+                        "--enable-build-cache-prefix-mapping",
+                        "--enable-build-cache-diagnostic-remarks",
+                        "--build-cache-path", casPath.pathString,
+                    ],
+                    packagePath: packageRoot,
+                    configuration: config,
+                    buildSystem: buildSystem,
+                )
+                return stdout + stderr
+            }
+
+            // First build at the first path: the cache is empty.
+            let firstOutput = try await buildWithPrefixMapping(at: firstPackage)
+            #expect(firstOutput.contains("cache miss"))
+            #expect(firstOutput.contains("(0%)"))
+
+            // Second build at a different path: prefix mapping canonicalizes the
+            // build location (including the compiler working directory) so every
+            // compilation reuses the entries populated by the first build. Without
+            // prefix mapping the embedded absolute paths would differ and yield no
+            // hits (0%).
+            let secondOutput = try await buildWithPrefixMapping(at: secondPackage)
+            #expect(secondOutput.contains("cache hit"))
+            withKnownIssue(
+                "https://github.com/swiftlang/swift-package-manager/issues/10712",
+                isIntermittent: true,
+            ) {
+            #expect(secondOutput.contains("(100%)"))
+            } when: {
+                ProcessInfo.hostOperatingSystem == .windows
+            }
+        }
+    }
+
+    @Test(
+        .tags(
+            .Feature.CommandLineArguments.BuildSystem,
+        ),
+    )
+    func buildCacheInfo() async throws {
+        let config = BuildConfiguration.debug
+        let buildSystem = BuildSystemProvider.Kind.swiftbuild
+        let fs = localFileSystem
+
+        try await testWithTemporaryDirectory { tmpDir in
+            let packageRoot = tmpDir.appending("CacheApp")
+            let casPath = tmpDir.appending("build-cache")
+
+            try fs.createDirectory(packageRoot.appending(components: "Sources", "App"), recursive: true)
+            try fs.writeFileContents(
+                packageRoot.appending("Package.swift"),
+                string: """
+                // swift-tools-version:5.9
+                import PackageDescription
+                let package = Package(
+                    name: "CacheApp",
+                    targets: [.executableTarget(name: "App")]
+                )
+                """
+            )
+            try fs.writeFileContents(
+                packageRoot.appending(components: "Sources", "App", "main.swift"),
+                string: "print(1)\n"
+            )
+
+            // Before any build, there is no cache to report on.
+            let (infoBefore, _) = try await executeSwiftPackage(
+                packageRoot,
+                extraArgs: ["--build-cache-path", casPath.pathString, "build-cache", "info"],
+                buildSystem: buildSystem,
+            )
+            #expect(infoBefore.contains("No build cache found"))
+
+            // Populate the cache with a cached build.
+            try await execute(
+                ["--enable-build-caching", "--build-cache-path", casPath.pathString],
+                packagePath: packageRoot,
+                configuration: config,
+                buildSystem: buildSystem,
+            )
+
+            // Now the cache should report its path and a non-zero size queried
+            // from the underlying CAS.
+            let (infoAfter, _) = try await executeSwiftPackage(
+                packageRoot,
+                extraArgs: ["--build-cache-path", casPath.pathString, "build-cache", "info"],
+                buildSystem: buildSystem,
+            )
+            #expect(infoAfter.contains("path: \(casPath.pathString)"))
+            #expect(infoAfter.contains("size:"))
+            #expect(!infoAfter.contains("unavailable"))
+        }
+    }
+
+    @Test(
         .requireHostOS(.macOS),
         .tags(
             .Feature.CommandLineArguments.BuildSystem,
@@ -1338,7 +1741,7 @@ struct BuildCommandTestCases {
                     )
 
                     let swiftGetVersionFilePath = try findSwiftGetVersionFile()
-                    let actualVersion = try String(contentsOfFile: swiftGetVersionFilePath.pathString).spm_chomp()
+                    let actualVersion = try String(contentsOfFile: swiftGetVersionFilePath.pathString, encoding: .utf8).spm_chomp()
                     #expect(actualVersion == "1.0")
                 }
 
@@ -1361,7 +1764,7 @@ struct BuildCommandTestCases {
                     )
 
                     let swiftGetVersionFilePath = try findSwiftGetVersionFile()
-                    let actualVersion = try String(contentsOfFile: swiftGetVersionFilePath.pathString).spm_chomp()
+                    let actualVersion = try String(contentsOfFile: swiftGetVersionFilePath.pathString, encoding: .utf8).spm_chomp()
                     #expect(actualVersion == "1.0")
                 }
 
@@ -1385,7 +1788,7 @@ struct BuildCommandTestCases {
                     )
 
                     let swiftGetVersionFilePath = try findSwiftGetVersionFile()
-                    let actualVersion = try String(contentsOfFile: swiftGetVersionFilePath.pathString).spm_chomp()
+                    let actualVersion = try String(contentsOfFile: swiftGetVersionFilePath.pathString, encoding: .utf8).spm_chomp()
                     #expect(actualVersion == "2.0")
                 }
             } when: {
@@ -1750,9 +2153,17 @@ struct BuildCommandTestCases {
                     buildSystem: buildSystem
                 )
                 // THEN we should not see any output in stderr
-                 #expect(stderr.isEmpty)
+                let filteredStderr = filterSwiftPMOutput(content: stderr)
+                #expect(
+                    filteredStderr.isEmpty,
+                    "stderr: \(stderr)",
+                )
                 // AND no content in stdout
-                 #expect(stdout.isEmpty)
+                let filteredStdout = filterSwiftPMOutput(content: stdout)
+                #expect(
+                    filteredStdout.isEmpty,
+                    "stdout: \(stdout)",
+                )
             }
     }
 
@@ -2024,13 +2435,8 @@ struct BuildCommandTestCases {
                     .parentDirectory // Products
                     .parentDirectory // out
                     .appending(component: "Intermediates.noindex")
-                var foundFiles: [String] = []
-                if let enumerator = FileManager.default.enumerator(atPath: intermediatesRoot.pathString) {
-                    for case let file as String in enumerator {
-                        if file.hasSuffix(".sil") || file.hasSuffix(".ll") || file.hasSuffix(".opt.yaml") {
-                            foundFiles.append(file)
-                        }
-                    }
+                let foundFiles = try walk(intermediatesRoot).filter { path in
+                    [".sil", ".ll", ".opt.yaml"].contains { path.pathString.hasSuffix($0) }
                 }
                 #expect(!foundFiles.isEmpty, "Should have supplementary output files (.sil, .ll, .opt.yaml) under \(intermediatesRoot)")
             }
@@ -2146,7 +2552,7 @@ struct BuildSBOMCommandTests {
         buildSystem: BuildSystemProvider.Kind,
     ) async throws {
         try await fixture(name: "DependencyResolution/Internal/Simple") { fixturePath in
-            let (stdout, stderr) = try await executeSwiftBuild(
+            let (stdout, _) = try await executeSwiftBuild(
                 fixturePath,
                 extraArgs: ["--sbom-spec", "cyclonedx"],
                 buildSystem: buildSystem,
@@ -2164,7 +2570,7 @@ struct BuildSBOMCommandTests {
         buildSystem: BuildSystemProvider.Kind,
     ) async throws {
         try await fixture(name: "DependencyResolution/Internal/Simple") { fixturePath in
-            let (stdout, stderr) = try await executeSwiftBuild(
+            let (stdout, _) = try await executeSwiftBuild(
                 fixturePath,
                 extraArgs: ["--sbom-spec", "spdx"],
                 buildSystem: buildSystem,
@@ -2201,7 +2607,7 @@ struct BuildSBOMCommandTests {
         buildSystem: BuildSystemProvider.Kind,
     ) async throws {
         try await fixture(name: "DependencyResolution/Internal/Simple") { fixturePath in
-            let (stdout, stderr) = try await executeSwiftBuild(
+            let (stdout, _) = try await executeSwiftBuild(
                 fixturePath,
                 extraArgs: ["--sbom-spec", "cyclonedx", "--product", "Foo"],
                 buildSystem: buildSystem,
@@ -2218,7 +2624,7 @@ struct BuildSBOMCommandTests {
         buildSystem: BuildSystemProvider.Kind,
     ) async throws {
         try await fixture(name: "DependencyResolution/Internal/Simple") { fixturePath in
-            let (stdout, stderr) = try await executeSwiftBuild(
+            let (stdout, _) = try await executeSwiftBuild(
                 fixturePath,
                 extraArgs: ["--sbom-spec", "cyclonedx", "--sbom-spec", "spdx"],
                 buildSystem: buildSystem,
@@ -2236,7 +2642,7 @@ struct BuildSBOMCommandTests {
         buildSystem: BuildSystemProvider.Kind,
     ) async throws {
         try await fixture(name: "DependencyResolution/Internal/Simple") { fixturePath in
-            let (stdout, stderr) = try await executeSwiftBuild(
+            let (stdout, _) = try await executeSwiftBuild(
                 fixturePath,
                 extraArgs: [],
                 env: ["SWIFTPM_BUILD_SBOM_SPEC": "cyclonedx"],
@@ -2255,7 +2661,7 @@ struct BuildSBOMCommandTests {
         buildSystem: BuildSystemProvider.Kind,
     ) async throws {
         try await fixture(name: "DependencyResolution/Internal/Simple") { fixturePath in
-            let (stdout, stderr) = try await executeSwiftBuild(
+            let (stdout, _) = try await executeSwiftBuild(
                 fixturePath,
                 extraArgs: [],
                 env: ["SWIFTPM_BUILD_SBOM_SPEC": "cyclonedx,spdx"],
@@ -2303,7 +2709,7 @@ struct BuildSBOMCommandTests {
         try await fixture(name: "DependencyResolution/Internal/Simple") { fixturePath in
             let customSBOMDir = fixturePath.appending("env-sboms")
 
-            let (stdout, stderr) = try await executeSwiftBuild(
+            let (stdout, _) = try await executeSwiftBuild(
                 fixturePath,
                 extraArgs: [],
                 env: [
@@ -2330,7 +2736,7 @@ struct BuildSBOMCommandTests {
         buildSystem: BuildSystemProvider.Kind,
     ) async throws {
         try await fixture(name: "DependencyResolution/Internal/Simple") { fixturePath in
-            let (stdout, stderr) = try await executeSwiftBuild(
+            let (stdout, _) = try await executeSwiftBuild(
                 fixturePath,
                 extraArgs: [],
                 env: [
@@ -2352,7 +2758,7 @@ struct BuildSBOMCommandTests {
         buildSystem: BuildSystemProvider.Kind,
     ) async throws {
         try await fixture(name: "DependencyResolution/Internal/Simple") { fixturePath in
-            let (stdout, stderr) = try await executeSwiftBuild(
+            let (stdout, _) = try await executeSwiftBuild(
                 fixturePath,
                 extraArgs: ["--sbom-spec", "spdx"],
                 env: ["SWIFTPM_BUILD_SBOM_SPEC": "cyclonedx"],
@@ -2379,7 +2785,7 @@ struct BuildSBOMCommandTests {
         try await fixture(name: "DependencyResolution/Internal/Simple") { fixturePath in
             let customSBOMDir = fixturePath.appending("all-env-sboms")
 
-            let (stdout, stderr) = try await executeSwiftBuild(
+            let (stdout, _) = try await executeSwiftBuild(
                 fixturePath,
                 extraArgs: [],
                 env: [
@@ -2526,7 +2932,7 @@ struct BuildSBOMCommandTests {
     ) async throws {
         try await fixture(name: "DependencyResolution/Internal/Simple") { fixturePath in
             // Valid CLI flag should override invalid environment variable
-            let (stdout, stderr) = try await executeSwiftBuild(
+            let (stdout, _) = try await executeSwiftBuild(
                 fixturePath,
                 extraArgs: ["--sbom-spec", "cyclonedx", "--sbom-filter", "product"],
                 env: [
@@ -2615,6 +3021,49 @@ struct BuildSBOMCommandTests {
 
             // Compare normalized content
             #expect(normalized1 == normalized2, "SBOMs should be identical after normalizing timestamps and UUIDs")
+        }
+    }
+
+    @Test(
+        arguments: SupportedBuildSystemOnAllPlatforms, ["cyclonedx", "spdx"]
+    )
+    func sbomReproducibilityWithSourceDateEpoch(
+        buildSystem: BuildSystemProvider.Kind,
+        sbomSpec: String
+    ) async throws {
+        try await fixture(name: "DependencyResolution/Internal/Simple") { fixturePath in
+            let customSBOMDir = fixturePath.appending("reproducibility-epoch-\(sbomSpec)")
+
+            // Generate first SBOM with SOURCE_DATE_EPOCH
+            let (_, _) = try await executeSwiftBuild(
+                fixturePath,
+                extraArgs: ["--sbom-spec", sbomSpec, "--sbom-output-dir", customSBOMDir.pathString],
+                env: ["SOURCE_DATE_EPOCH": "1730337918"],
+                buildSystem: buildSystem
+            )
+
+            let sbomFiles1 = try getSBOMFiles(in: customSBOMDir)
+            #expect(sbomFiles1.count == 1, "Expected exactly 1 SBOM file after first generation")
+            let content1 = try readSBOMContent(at: sbomFiles1[0])
+
+            // Small delay to ensure timestamp would have differed without SOURCE_DATE_EPOCH
+            try await Task.sleep(for: .seconds(1))
+
+            // Generate second SBOM with same SOURCE_DATE_EPOCH
+            let (_, _) = try await executeSwiftBuild(
+                fixturePath,
+                extraArgs: ["--sbom-spec", sbomSpec, "--sbom-output-dir", customSBOMDir.pathString],
+                env: ["SOURCE_DATE_EPOCH": "1730337918"],
+                buildSystem: buildSystem
+            )
+
+            // When SOURCE_DATE_EPOCH is set, the filename timestamp is pinned, so the second run writes the same filename
+            let sbomFiles2 = try getSBOMFiles(in: customSBOMDir)
+            #expect(sbomFiles2.count == 1, "Expected exactly 1 SBOM file because filename timestamp is pinned by SOURCE_DATE_EPOCH")
+            let content2 = try readSBOMContent(at: sbomFiles2[0])
+
+            // Byte-for-byte identical content without normalization
+            #expect(content1 == content2, "SBOMs must be byte-for-byte identical when SOURCE_DATE_EPOCH is set")
         }
     }
 

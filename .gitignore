@@ -12,7 +12,6 @@ xcuserdata
 .*.sw[nop]
 *.xcscmblueprint
 /default.profraw
-*.xcodeproj
 Utilities/Docker/*.tar.gz
 .swiftpm
 Package.resolved
@@ -23,3 +22,4 @@ Package.resolved
 /stage/
 Utilities/InstalledSwiftPMConfiguration/config.json
 Fixtures/BinaryLibraries/Static/Package1/Simple.artifactbundle/build
+swiftly.pkg

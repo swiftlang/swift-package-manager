@@ -10,41 +10,42 @@
 //
 //===----------------------------------------------------------------------===//
 
-import ArgumentParser
+public import ArgumentParser
 
-import struct Basics.AbsolutePath
-import enum Basics.ConfigurableEnvVar
-import var Basics.localFileSystem
-import enum Basics.TestingLibrary
-import struct Basics.Triple
-import struct Basics.Environment
+public import struct Basics.AbsolutePath
+public import enum Basics.ConfigurableEnvVar
+public import var Basics.localFileSystem
+public import enum Basics.TestingLibrary
+public import struct Basics.Triple
+public import struct Basics.Environment
 
-import struct Foundation.URL
+public import struct Foundation.URL
 
-import enum PackageModel.BuildConfiguration
-import struct PackageModel.BuildFlags
-import struct PackageModel.EnabledSanitizers
-import class PackageModel.Manifest
-import struct PackageModel.PackageIdentity
-import enum PackageModel.Sanitizer
-@_spi(SwiftPMInternal) import struct PackageModel.SwiftSDK
+public import enum PackageModel.BuildConfiguration
+public import struct PackageModel.BuildFlags
+public import struct PackageModel.BuildCacheConfiguration
+public import struct PackageModel.EnabledSanitizers
+public import class PackageModel.Manifest
+public import struct PackageModel.PackageIdentity
+public import enum PackageModel.Sanitizer
+@_spi(SwiftPMInternal) public import struct PackageModel.SwiftSDK
 
-import enum PackageModel.TraitConfiguration
+public import enum PackageModel.TraitConfiguration
 
-import enum SBOMModel.Filter
-import enum SBOMModel.Spec
-import enum SBOMModel.SBOMCommandError
+package import enum SBOMModel.Filter
+package import enum SBOMModel.Spec
+package import enum SBOMModel.SBOMCommandError
 
-import struct SPMBuildCore.BuildParameters
-import struct SPMBuildCore.BuildSystemProvider
+public import struct SPMBuildCore.BuildParameters
+public import struct SPMBuildCore.BuildSystemProvider
 
 import struct TSCBasic.StringError
 
 import struct TSCUtility.Version
 
-import Foundation
-import class Workspace.Workspace
-import struct Workspace.WorkspaceConfiguration
+public import Foundation
+public import class Workspace.Workspace
+public import struct Workspace.WorkspaceConfiguration
 
 public struct GlobalOptions: ParsableArguments {
     public init() {}
@@ -54,6 +55,9 @@ public struct GlobalOptions: ParsableArguments {
 
     @OptionGroup(title: "Caching")
     public var caching: CachingOptions
+
+    @OptionGroup(title: "Build Caching")
+    public var buildCaching: BuildCachingOptions
 
     @OptionGroup(title: "Logging")
     public var logging: LoggingOptions
@@ -232,6 +236,70 @@ public struct CachingOptions: ParsableArguments {
     public var prebuiltsRootCertPath: String?
 }
 
+public struct BuildCachingOptions: ParsableArguments {
+    public init() {}
+
+    @Flag(
+        name: .customLong("build-caching"),
+        inversion: .prefixedEnableDisable,
+        help: "Enable or disable the build cache."
+    )
+    public var enableBuildCache: Bool?
+
+    @Option(
+        name: .customLong("build-cache-path"),
+        help: "The path to the build cache.",
+        completion: .directory
+    )
+    public var path: AbsolutePath?
+
+    @Option(
+        name: .customLong("build-cache-size-limit"),
+        help: "Limit the build cache size, either as an absolute size (e.g. '10G') or as a percentage of available disk space (e.g. '50%')."
+    )
+    public var sizeLimit: BuildCacheConfiguration.SizeLimit?
+
+    @Flag(
+        name: .customLong("build-cache-diagnostic-remarks"),
+        inversion: .prefixedEnableDisable,
+        help: "Enable or disable diagnostic remarks about build cache hits and misses."
+    )
+    public var enableDiagnosticRemarks: Bool?
+
+    @Option(
+        name: .customLong("experimental-build-cache-plugin-path"),
+        help: "The path to an LLVM-compatible build cache plugin.",
+        completion: .directory
+    )
+    public var pluginPath: AbsolutePath?
+
+    @Option(
+        name: .customLong("experimental-build-cache-remote-service-path"),
+        help: "The path to a remote build cache service.",
+        completion: .directory
+    )
+    public var remoteServicePath: AbsolutePath?
+
+    @Flag(
+        name: .customLong("build-cache-prefix-mapping"),
+        inversion: .prefixedEnableDisable,
+        help: "Enable or disable prefix mapping, allowing copies of a package at different paths to share cached outputs."
+    )
+    public var enablePrefixMapping: Bool?
+
+    public func resolved() throws -> BuildCacheConfiguration {
+        .init(
+            enabled: self.enableBuildCache,
+            casPath: self.path,
+            sizeLimit: self.sizeLimit,
+            enableDiagnosticRemarks: self.enableDiagnosticRemarks,
+            remoteServicePath: self.remoteServicePath,
+            pluginPath: self.pluginPath,
+            enablePrefixMapping: self.enablePrefixMapping
+        )
+    }
+}
+
 public struct LoggingOptions: ParsableArguments {
     public init() {}
 
@@ -350,6 +418,18 @@ public struct ResolverOptions: ParsableArguments {
         )
     )
     public var pruneDependencies: Bool = false
+
+    /// Enables the multiple-major-versions prototype: resolve and build several major versions of the same package
+    /// side by side, each under a major-scoped identity (e.g. `pkg@1`, `pkg@2`). Off by default, in which case
+    /// requirements on different majors of one package remain an ordinary resolution error.
+    @Flag(
+        name: .customLong("experimental-multiple-major-versions"),
+        help: ArgumentHelp(
+            "Resolve and build multiple major versions of the same package side by side (prototype).",
+            visibility: .hidden
+        )
+    )
+    public var enableMultipleMajorVersions: Bool = false
 
     @Option(help: "Default registry URL to use, instead of the registries.json configuration file.")
     public var defaultRegistryURL: URL?
@@ -566,6 +646,19 @@ public struct BuildOptions: ParsableArguments {
     @Option(name: .customLong("debug-info-format", withSingleDash: true), help: "The Debug Information Format to use.")
     public var debugInfoFormat: DebugInfoFormat? = nil
 
+
+    /// Determines whether to build with testability enabled (`-enable-testing`).
+    ///
+    /// If neither `--enable-testability` nor `--disable-testability` is passed, testability is enabled for
+    /// debug builds and disabled for release builds. `swift test` always builds with testability unless
+    /// `--disable-testable-imports` is passed.
+    @Flag(
+        name: .customLong("testability"),
+        inversion: .prefixedEnableDisable,
+        help: "Determines whether to build with testability enabled. By default, testability is enabled for debug builds and disabled for release builds."
+    )
+    public var enableTestability: Bool?
+
     public var buildSystem: BuildSystemProvider.Kind {
         switch self._buildSystem {
         case .swiftbuild, .xcode:
@@ -605,12 +698,33 @@ public struct BuildOptions: ParsableArguments {
     public var omitFramePointers: Bool? = nil
 
     // Whether to enable task backtrace logging.
+    @Flag(
+        name: .customLong("enable-task-backtraces"),
+        help: "Log a backtrace explaining why each build task ran. Requires '--verbose', '--very-verbose', or '--trace-events-file'."
+    )
+    var _enableTaskBacktraces: Bool = false
+
     @Flag(name: .customLong("experimental-task-backtraces"), help: .hidden)
-    public var enableTaskBacktraces: Bool = false
+    var _deprecated_enableTaskBacktraces: Bool = false
+
+    public var enableTaskBacktraces: Bool {
+        self._enableTaskBacktraces || self._deprecated_enableTaskBacktraces
+    }
 
     // Path to write a Trace Event Format JSON file with build task timeline data.
+    @Option(
+        name: .customLong("trace-events-file"),
+        help: "Write a Trace Event Format JSON file containing a timeline of build tasks to the given path.",
+        completion: .file()
+    )
+    var _traceEventsFilePath: String? = nil
+
     @Option(name: .customLong("experimental-trace-events-file"), help: .hidden)
-    public var traceEventsFilePath: String? = nil
+    var _deprecated_traceEventsFilePath: String? = nil
+
+    public var traceEventsFilePath: String? {
+        self._traceEventsFilePath ?? self._deprecated_traceEventsFilePath
+    }
 
     // Build dynamic library targets as frameworks (only available for Darwin targets and only when using the 'swiftbuild' build-system (currently used for tests).
     @Flag(name: .customLong("experimental-build-dylibs-as-frameworks"), help: .hidden )
@@ -960,8 +1074,18 @@ extension URL {
     }
 }
 
+extension BuildCacheConfiguration.SizeLimit {
+    public init?(argument: String) {
+        guard let sizeLimit = try? BuildCacheConfiguration.SizeLimit.parse(argument) else {
+            return nil
+        }
+        self = sizeLimit
+    }
+}
+
 extension BuildConfiguration: ExpressibleByArgument {}
 extension AbsolutePath: ExpressibleByArgument {}
+extension BuildCacheConfiguration.SizeLimit: ExpressibleByArgument {}
 extension WorkspaceConfiguration.CheckingMode: ExpressibleByArgument {}
 extension Sanitizer: ExpressibleByArgument {}
 extension BuildSystemProvider.Kind: ExpressibleByArgument {}

@@ -8066,7 +8066,7 @@ final class WorkspaceTests: XCTestCase {
         let fs = InMemoryFileSystem()
 
         // returns a dummy zipfile for the requested artifact
-        let httpClient = HTTPClient { request, _ in
+        let httpClient = HTTPClient(configuration: .init(retryStrategy: .exponentialBackoff(maxAttempts: 3, baseDelay: .milliseconds(1)))) { request, _ in
             guard case .download(let fileSystem, let destination) = request.kind else {
                 throw StringError("invalid request \(request.kind)")
             }
@@ -8126,6 +8126,12 @@ final class WorkspaceTests: XCTestCase {
 
         await workspace.checkPackageGraphFailure(roots: ["Root"]) { diagnostics in
             testDiagnostics(diagnostics) { result in
+                for _ in 0 ..< 2 {
+                    result.checkUnordered(
+                        diagnostic: .contains("https://a.com/a1.zip failed, retrying in"),
+                        severity: .warning
+                    )
+                }
                 result.checkUnordered(
                     diagnostic: .contains(
                         "failed downloading 'https://a.com/a1.zip' which is required by binary target 'A1': badResponseStatusCode(500)"
@@ -10482,7 +10488,7 @@ final class WorkspaceTests: XCTestCase {
         let fs = InMemoryFileSystem()
 
         // returns a dummy files for the requested artifact
-        let httpClient = HTTPClient { _, _ in
+        let httpClient = HTTPClient(configuration: .init(retryStrategy: .exponentialBackoff(maxAttempts: 3, baseDelay: .milliseconds(1)))) { _, _ in
             .serverError()
         }
 
@@ -10509,6 +10515,12 @@ final class WorkspaceTests: XCTestCase {
 
         await workspace.checkPackageGraphFailure(roots: ["Root"]) { diagnostics in
             testDiagnostics(diagnostics) { result in
+                for _ in 0 ..< 2 {
+                    result.check(
+                        diagnostic: .contains("https://a.com/a.artifactbundleindex failed, retrying in"),
+                        severity: .warning
+                    )
+                }
                 result.check(
                     diagnostic: .contains(
                         "failed retrieving 'https://a.com/a.artifactbundleindex': badResponseStatusCode(500)"
@@ -11888,8 +11900,97 @@ final class WorkspaceTests: XCTestCase {
 
                 let prefix2 = sandbox.appending(components: ["pkgs", "standard", "glass"])
                 result.checkUnordered(
-                    diagnostic: .contains("Conflicting identity for glass: chains of dependencies for \(prefix2): [[\(sandboxCanonicalPackageLocation)/roots/root, \(sandboxCanonicalPackageLocation)/pkgs/shack, \(sandboxCanonicalPackageLocation)/pkgs/standard/glass], [\(sandboxCanonicalPackageLocation)/roots/root, \(sandboxCanonicalPackageLocation)/pkgs/house, \(sandboxCanonicalPackageLocation)/pkgs/budget_window, \(sandboxCanonicalPackageLocation)/pkgs/standard/glass]]"),
+                    diagnostic: .contains(
+                        "Conflicting identity for glass: chains of dependencies for \(prefix2): [[\(sandboxCanonicalPackageLocation)/roots/root, \(sandboxCanonicalPackageLocation)/pkgs/shack, \(sandboxCanonicalPackageLocation)/pkgs/standard/glass]]"
+                    ),
                     severity: .debug
+                )
+            }
+        }
+    }
+
+    func testDuplicateTransitiveIdentityInWideDiamondGraph() async throws {
+        // Every package in a layer depends on every package in the next layer, so the root reaches
+        // standard/glass through 3^14 chains, which must not be enumerated.
+        let sandbox = AbsolutePath("/tmp/ws/")
+        let fs = InMemoryFileSystem()
+        let width = 3
+        let depth = 14
+        func name(_ layer: Int, _ index: Int) -> String {
+            "P\(layer)x\(index)"
+        }
+        func dependencies(onLayer layer: Int) -> ([MockDependency], [TargetDescription.Dependency]) {
+            guard layer < depth else {
+                return (
+                    [.sourceControl(path: "standard/glass", requirement: .upToNextMajor(from: "1.0.0"))],
+                    [.product(name: "StandardGlassProduct", package: "glass")]
+                )
+            }
+            return (
+                (0 ..< width).map { .sourceControl(
+                    path: "\(name(layer, $0))",
+                    requirement: .upToNextMajor(from: "1.0.0")
+                ) },
+                (0 ..< width).map { .product(name: name(layer, $0), package: name(layer, $0)) }
+            )
+        }
+
+        var packages: [MockPackage] = []
+        for layer in 0 ..< depth {
+            for index in 0 ..< width {
+                var (packageDependencies, targetDependencies) = dependencies(onLayer: layer + 1)
+                // This dependency triggers the conflict.
+                if layer == 0 && index == 0 {
+                    packageDependencies.append(
+                        .sourceControl(path: "tempered/glass", requirement: .upToNextMajor(from: "1.0.0"))
+                    )
+                    targetDependencies.append(.product(name: "TemperedGlassProduct", package: "glass"))
+                }
+                try packages.append(MockPackage(
+                    name: name(layer, index),
+                    path: name(layer, index),
+                    targets: [MockTarget(name: name(layer, index), dependencies: targetDependencies)],
+                    products: [MockProduct(name: name(layer, index), modules: [name(layer, index)])],
+                    dependencies: packageDependencies,
+                    versions: ["1.0.0"]
+                ))
+            }
+        }
+        try packages.append(MockPackage(
+            name: "StandardGlassPackage",
+            path: "standard/glass",
+            targets: [MockTarget(name: "StandardGlassTarget")],
+            products: [MockProduct(name: "StandardGlassProduct", modules: ["StandardGlassTarget"])],
+            versions: ["1.0.0"]
+        ))
+        try packages.append(MockPackage(
+            name: "TemperedGlassPackage",
+            path: "tempered/glass",
+            targets: [MockTarget(name: "TemperedGlassTarget")],
+            products: [MockProduct(name: "TemperedGlassProduct", modules: ["TemperedGlassTarget"])],
+            versions: ["1.0.0"]
+        ))
+
+        let (rootDependencies, rootTargetDependencies) = dependencies(onLayer: 0)
+        let workspace = try await MockWorkspace(
+            sandbox: sandbox,
+            fileSystem: fs,
+            roots: [
+                MockPackage(
+                    name: "Root",
+                    targets: [MockTarget(name: "RootTarget", dependencies: rootTargetDependencies)],
+                    products: [],
+                    dependencies: rootDependencies
+                ),
+            ],
+            packages: packages
+        )
+
+        try await workspace.checkPackageGraph(roots: ["Root"]) { _, diagnostics in
+            testPartialDiagnostics(diagnostics, minSeverity: .warning) { result in
+                result.check(
+                    diagnostic: .contains("Conflicting identity for glass"),
+                    severity: .warning
                 )
             }
         }
@@ -14145,6 +14246,63 @@ final class WorkspaceTests: XCTestCase {
         )
     }
 
+    func testForceResolvedVersionsUpdatesRegistryDownloadWhenPinChanges() async throws {
+        let sandbox = AbsolutePath("/tmp/ws/")
+        let fs = InMemoryFileSystem()
+
+        let workspace = try await MockWorkspace(
+            sandbox: sandbox,
+            fileSystem: fs,
+            roots: [
+                MockPackage(
+                    name: "Root",
+                    targets: [
+                        MockTarget(name: "RootTarget", dependencies: [
+                            .product(name: "Foo", package: "org.foo"),
+                        ]),
+                    ],
+                    products: [],
+                    dependencies: [
+                        .registry(identity: "org.foo", requirement: .upToNextMajor(from: "1.0.0")),
+                    ]
+                ),
+            ],
+            packages: [
+                MockPackage(
+                    name: "Foo",
+                    identity: "org.foo",
+                    targets: [MockTarget(name: "Foo")],
+                    products: [MockProduct(name: "Foo", modules: ["Foo"])],
+                    versions: ["1.0.0", "1.1.0"]
+                ),
+            ]
+        )
+
+        try await workspace.checkPackageGraph(roots: ["Root"]) { _, diagnostics in
+            XCTAssertNoDiagnostics(diagnostics)
+        }
+        await workspace.checkManagedDependencies { result in
+            result.check(dependency: "org.foo", at: .registryDownload("1.1.0"))
+        }
+
+        // Change the resolved version of org.foo while the workspace state still records 1.1.0.
+        do {
+            let ws = try workspace.getOrCreateWorkspace()
+            let resolvedPackagesStore = try ws.resolvedPackagesStore.load()
+            let fooPin = try XCTUnwrap(resolvedPackagesStore.resolvedPackages[.plain("org.foo")])
+            resolvedPackagesStore.track(packageRef: fooPin.packageRef, state: .version("1.0.0", revision: nil), scm: nil)
+            try resolvedPackagesStore.saveState(toolsVersion: ToolsVersion.current, originHash: .none)
+        }
+
+        // Force resolution must download the resolved version instead of keeping the stale 1.1.0 download.
+        try await workspace.checkPackageGraph(roots: ["Root"], forceResolvedVersions: true) { _, diagnostics in
+            XCTAssertNoDiagnostics(diagnostics)
+        }
+        await workspace.checkManagedDependencies { result in
+            result.check(dependency: "org.foo", at: .registryDownload("1.0.0"))
+        }
+    }
+
     func testBasicResolutionFromRegistry() async throws {
         let sandbox = AbsolutePath("/tmp/ws/")
         let fs = InMemoryFileSystem()
@@ -16239,6 +16397,9 @@ final class WorkspaceTests: XCTestCase {
         await workspace.checkManagedDependencies { result in
             result.check(dependency: "baz", at: .custom(Version(1, 0, 0), .root))
         }
+        // The package is provided by the custom container provider, so it must not be fetched from source
+        // control (including when prefetching containers ahead of dependency resolution).
+        XCTAssertNoMatch(workspace.delegate.events, [.contains("fetching package")])
     }
 
     func testCustomPackageContainerProviderWithMultipleTargets() async throws {
@@ -17839,7 +18000,7 @@ final class WorkspaceTests: XCTestCase {
             signingEntityStorage: signingEntityStorage,
             signingEntityCheckingMode: signingEntityCheckingMode,
             authorizationProvider: authorizationProvider,
-            customHTTPClient: HTTPClient(configuration: .init(), implementation: { request, progress in
+            customHTTPClient: HTTPClient(configuration: .init(retryStrategy: nil), implementation: { request, progress in
                 switch request.url.path {
                 // request to get package releases
                 case "/\(identity.scope)/\(identity.name)":

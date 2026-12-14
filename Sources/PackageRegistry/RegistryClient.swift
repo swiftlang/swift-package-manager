@@ -10,18 +10,18 @@
 //
 //===----------------------------------------------------------------------===//
 
-import Basics
+public import Basics
 import _Concurrency
-import Dispatch
-import Foundation
-import PackageFingerprint
+public import Dispatch
+public import Foundation
+public import PackageFingerprint
 import PackageLoading
-import PackageModel
-import PackageSigning
+public import PackageModel
+public import PackageSigning
 
-import protocol TSCBasic.HashAlgorithm
+public import protocol TSCBasic.HashAlgorithm
 
-import struct TSCUtility.Version
+public import struct TSCUtility.Version
 
 public protocol RegistryClientDelegate {
     func onUnsigned(registry: Registry, package: PackageIdentity, version: Version, completion: (Bool) -> Void)
@@ -58,6 +58,7 @@ public final class RegistryClient: AsyncCancellable {
     private let signingEntityCheckingMode: SigningEntityCheckingMode
     private let jsonDecoder: JSONDecoder
     private let delegate: Delegate?
+    private let signatureValidationDelegate: RegistryClientSignatureValidationDelegate
     private let checksumAlgorithm: HashAlgorithm
 
     private let availabilityCache = ThreadSafeKeyValueStore<
@@ -129,6 +130,7 @@ public final class RegistryClient: AsyncCancellable {
         self.signingEntityCheckingMode = signingEntityCheckingMode
         self.jsonDecoder = JSONDecoder.makeWithDefaults()
         self.delegate = delegate
+        self.signatureValidationDelegate = RegistryClientSignatureValidationDelegate(underlying: delegate)
         self.checksumAlgorithm = checksumAlgorithm
     }
 
@@ -203,6 +205,14 @@ public final class RegistryClient: AsyncCancellable {
                 nextPage: metadata.nextPage
             )
             if let nextPage = mergedMetadata.nextPage?.url {
+                // Credentials are attached to every request, so a server-supplied link must stay on the registry's origin.
+                guard nextPage.hasSameOrigin(as: registry.url) else {
+                    throw RegistryError.failedRetrievingReleases(
+                        registry: registry,
+                        package: registryIdentity.underlying,
+                        error: RegistryError.invalidURL(nextPage)
+                    )
+                }
                 return try await iterateResponses(
                     url: nextPage,
                     existingMetadata: mergedMetadata
@@ -494,7 +504,7 @@ public final class RegistryClient: AsyncCancellable {
             signingEntityStorage: self.signingEntityStorage,
             signingEntityCheckingMode: self.signingEntityCheckingMode,
             versionMetadataProvider: { _, _ in versionMetadata },
-            delegate: RegistryClientSignatureValidationDelegate(underlying: self.delegate)
+            delegate: self.signatureValidationDelegate
         )
 
         // checksum TOFU validation helper
@@ -506,7 +516,7 @@ public final class RegistryClient: AsyncCancellable {
 
         switch response.statusCode {
         case 200:
-            try response.validateAPIVersion()
+            try response.validateAPIVersion(isOptional: true)
             try response.validateContentType(.swift)
 
             guard let data = response.body else {
@@ -638,7 +648,7 @@ public final class RegistryClient: AsyncCancellable {
             signingEntityStorage: self.signingEntityStorage,
             signingEntityCheckingMode: self.signingEntityCheckingMode,
             versionMetadataProvider: { _, _ in versionMetadata },
-            delegate: RegistryClientSignatureValidationDelegate(underlying: self.delegate)
+            delegate: self.signatureValidationDelegate
         )
 
         // checksum TOFU validation helper
@@ -754,6 +764,7 @@ public final class RegistryClient: AsyncCancellable {
 
         // clear out download path if exists
         try fileSystem.removeFileTree(downloadPath)
+        defer { try? fileSystem.removeFileTree(downloadPath) }
         // validate that the destination does not already exist
         guard !fileSystem.exists(destinationPath) else {
             throw RegistryError.pathAlreadyExists(destinationPath)
@@ -765,7 +776,7 @@ public final class RegistryClient: AsyncCancellable {
             signingEntityStorage: self.signingEntityStorage,
             signingEntityCheckingMode: self.signingEntityCheckingMode,
             versionMetadataProvider: { _, _ in versionMetadata },
-            delegate: RegistryClientSignatureValidationDelegate(underlying: self.delegate)
+            delegate: self.signatureValidationDelegate
         )
 
         // checksum TOFU validation helper
@@ -851,9 +862,6 @@ public final class RegistryClient: AsyncCancellable {
                 let archiver = self.archiverProvider(fileSystem)
                 do {
                     try await archiver.extract(from: downloadPath, to: destinationPath)
-                    defer {
-                        try? fileSystem.removeFileTree(downloadPath)
-                    }
                     // Reject any extracted entry whose symbolic link target
                     // escapes the destination directory. Without this guard a
                     // registry-hosted source archive containing a symlink such
@@ -1251,13 +1259,16 @@ public final class RegistryClient: AsyncCancellable {
             headers.add(HTTPClientHeaders.Item(name: "X-Swift-Package-Signature-Format", value: signatureFormat.rawValue))
         }
 
+        var request = HTTPClient.Request(
+            method: .put,
+            url: url,
+            headers: headers,
+            body: body
+        )
+        // A retry after a timed-out upload the registry already accepted would fail with a misleading conflict.
+        request.options.retryStrategy = .never
         let response = try await self.send(
-            HTTPClient.Request(
-                method: .put,
-                url: url,
-                headers: headers,
-                body: body
-            ),
+            request,
             intent: "publishing \(packageIdentity) \(packageVersion)",
             timeout: timeout,
             observabilityScope: observabilityScope,
@@ -1431,15 +1442,6 @@ public final class RegistryClient: AsyncCancellable {
         }
     }
 
-    private func defaultRequestOptions(
-        timeout: DispatchTimeInterval? = .none
-    ) -> HTTPClient.Request.Options {
-        var options = HTTPClient.Request.Options()
-        options.timeout = timeout
-        options.authorizationProvider = self.authorizationProvider
-        return options
-    }
-
     /// Sends `request`, logging `intent` before and the status and duration after.
     ///
     /// Transport failures are mapped through `wrapError`; cancellation propagates
@@ -1453,7 +1455,8 @@ public final class RegistryClient: AsyncCancellable {
         wrappingErrorsWith wrapError: (Error) -> Error
     ) async throws -> HTTPClient.Response {
         var request = request
-        request.options = self.defaultRequestOptions(timeout: timeout)
+        request.options.timeout = timeout
+        request.options.authorizationProvider = self.authorizationProvider
 
         let start = DispatchTime.now()
         observabilityScope.emit(info: "\(intent) (\(request.url))")

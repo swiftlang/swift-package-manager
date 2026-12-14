@@ -10,7 +10,7 @@
 //
 //===----------------------------------------------------------------------===//
 
-import Testing
+public import Testing
 
 extension Trait where Self == Testing.Bug {
     public static func SWBINTTODO(_ comment: Comment) -> Self {
@@ -31,7 +31,8 @@ extension Trait where Self == Testing.Bug {
         comment: Comment? = nil
     ) -> Self {
         if let comment {
-            bug(nil, id: 0, "\(relationship): \(issue) - \(comment)")        } else {
+            bug(nil, id: 0, "\(relationship): \(issue) - \(comment)")
+        } else {
             bug(nil, id: 0, "\(relationship): \(issue)")
         }
     }

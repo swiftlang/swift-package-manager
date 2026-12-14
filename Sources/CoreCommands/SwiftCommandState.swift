@@ -11,22 +11,22 @@
 //===----------------------------------------------------------------------===//
 
 import _Concurrency
-import ArgumentParser
-import Basics
-import Dispatch
-import class Foundation.ProcessInfo
-import struct Foundation.URL
-import struct Foundation.URLResourceValues
+public import ArgumentParser
+public import Basics
+package import Dispatch
+public import class Foundation.ProcessInfo
+public import struct Foundation.URL
+public import struct Foundation.URLResourceValues
 import PackageFingerprint
-import PackageGraph
+public import PackageGraph
 import PackageLoading
 @_spi(SwiftPMInternal)
-import PackageModel
+public import PackageModel
 import PackageRegistry
 import PackageSigning
 import SourceControl
-import SPMBuildCore
-import Workspace
+public import SPMBuildCore
+public import Workspace
 
 #if USE_IMPL_ONLY_IMPORTS
 @_implementationOnly
@@ -49,18 +49,18 @@ import Musl
 import Bionic
 #endif
 
-import class Basics.AsyncProcess
-import func TSCBasic.exec
-import class TSCBasic.FileLock
-import enum TSCBasic.JSON
-import protocol TSCBasic.OutputByteStream
-import enum TSCBasic.ProcessEnv
-import struct TSCBasic.SHA256
-import enum TSCBasic.ProcessLockError
-import var TSCBasic.stderrStream
-import class TSCBasic.TerminalController
-import class TSCBasic.ThreadSafeOutputByteStream
-import enum TSCBasic.SystemError
+public import class Basics.AsyncProcess
+public import func TSCBasic.exec
+public import class TSCBasic.FileLock
+public import enum TSCBasic.JSON
+public import protocol TSCBasic.OutputByteStream
+public import enum TSCBasic.ProcessEnv
+public import struct TSCBasic.SHA256
+public import enum TSCBasic.ProcessLockError
+public import var TSCBasic.stderrStream
+public import class TSCBasic.TerminalController
+public import class TSCBasic.ThreadSafeOutputByteStream
+public import enum TSCBasic.SystemError
 
 import var TSCUtility.verbosity
 
@@ -456,6 +456,9 @@ public final class SwiftCommandState {
             try Self.postprocessArgParserResult(options: options, observabilityScope: self.observabilityScope)
             self.options = options
 
+            // Turn the multiple-major-versions prototype on (or leave it off) before anything resolves or loads.
+            MultiMajorVersions.isEnabled = options.resolver.enableMultipleMajorVersions
+
             // Honor package-path option is provided.
             try Self.chdirIfNeeded(
                 packageDirectory: self.options.locations.packageDirectory,
@@ -566,14 +569,14 @@ public final class SwiftCommandState {
             // they're being captured in an event trace file.
             if !options.logging.verbose && !options.logging.veryVerbose && options.build.traceEventsFilePath == nil {
                 observabilityScope.emit(
-                    warning: "'--experimental-task-backtraces' requires '--verbose', '--very-verbose', or '--experimental-trace-events-file'"
+                    warning: "'--enable-task-backtraces' requires '--verbose', '--very-verbose', or '--trace-events-file'"
                 )
             }
 
             // Task backtraces are only supported by the swiftbuild build system
             if options.build.buildSystem != .swiftbuild {
                 observabilityScope.emit(
-                    warning: "'--experimental-task-backtraces' is only supported when using '--build-system swiftbuild'"
+                    warning: "'--enable-task-backtraces' is only supported when using '--build-system swiftbuild'"
                 )
             }
         }
@@ -581,7 +584,7 @@ public final class SwiftCommandState {
         if options.build.traceEventsFilePath != nil {
             if options.build.buildSystem != .swiftbuild {
                 observabilityScope.emit(
-                    warning: "'--experimental-trace-events-file' is only supported when using '--build-system swiftbuild'"
+                    warning: "'--trace-events-file' is only supported when using '--build-system swiftbuild'"
                 )
             }
         }
@@ -616,6 +619,8 @@ public final class SwiftCommandState {
             self.observabilityHandler.progress,
             self.observabilityHandler.prompt
         )
+
+        let targetTriple = try self.getTargetToolchain().targetTriple
         let workspace = try Workspace(
             fileSystem: self.fileSystem,
             location: .init(
@@ -635,7 +640,7 @@ public final class SwiftCommandState {
                 prefetchBasedOnResolvedFile: options.resolver.shouldEnableResolverPrefetching,
                 shouldCreateMultipleTestProducts: toolWorkspaceConfiguration.wantsMultipleTestProducts || options.build.buildSystem.shouldCreateMultipleTestProducts,
                 createREPLProduct: toolWorkspaceConfiguration.wantsREPLProduct,
-                additionalFileRules: options.build.buildSystem.additionalFileRules,
+                additionalFileRules: options.build.buildSystem.additionalFileRules(targetTriple: targetTriple),
                 sharedDependenciesCacheEnabled: self.options.caching.useDependenciesCache,
                 fingerprintCheckingMode: self.options.security.fingerprintCheckingMode,
                 signingEntityCheckingMode: self.options.security.signingEntityCheckingMode,
@@ -797,6 +802,41 @@ public final class SwiftCommandState {
             )
         }
     }
+
+    /// The default on-disk location for the build cache, used when caching
+    /// is enabled but no explicit cache path is configured.
+    public var defaultBuildCacheDirectory: AbsolutePath {
+        self.sharedCacheDirectory.appending("build-cache")
+    }
+
+    /// Resolve the effective build cache configuration by merging, in
+    /// decreasing order of precedence: command-line flags, the local (per
+    /// package) configuration, and the shared (global) configuration.
+    public func resolveBuildCacheConfiguration() throws -> BuildCacheConfiguration {
+        try self._buildCacheConfiguration.get()
+    }
+
+    private lazy var _buildCacheConfiguration: Result<BuildCacheConfiguration, Swift.Error> = Result(catching: {
+        let cliConfiguration = try self.options.buildCaching.resolved()
+
+        let localBuildCacheFile = (try? self.getLocalConfigurationDirectory())
+            .map { Workspace.DefaultLocations.buildCacheConfigurationFile(at: $0) }
+
+        let configuration = try Workspace.Configuration.BuildCache(
+            fileSystem: self.fileSystem,
+            localBuildCacheFile: localBuildCacheFile,
+            sharedBuildCacheFile: Workspace.DefaultLocations
+                .buildCacheConfigurationFile(at: self.sharedConfigurationDirectory)
+        )
+
+        var resolved = cliConfiguration.merging(over: configuration.configuration)
+
+        if resolved.enabled == true, resolved.casPath == nil {
+            resolved.casPath = self.defaultBuildCacheDirectory
+        }
+
+        return resolved
+    })
 
     public func getAuthorizationProvider() throws -> AuthorizationProvider? {
         var authorization = Workspace.Configuration.Authorization.default
@@ -1090,6 +1130,18 @@ public final class SwiftCommandState {
             case (true, true): .noLazy
             }
 
+        let buildCaching = try self.resolveBuildCacheConfiguration()
+        // Build caching is only honored by the swiftbuild build system. Warn
+        // once (for the target destination) if it is requested with another one.
+        if destination == .target,
+           self.options.build.buildSystem != .swiftbuild,
+           !buildCaching.isEmpty
+        {
+            self.observabilityScope.emit(
+                warning: "build caching is only supported by the 'swiftbuild' build system and will be ignored"
+            )
+        }
+
         return try BuildParameters(
             destination: destination,
             dataPath: dataPath,
@@ -1149,12 +1201,14 @@ public final class SwiftCommandState {
                 }
             ),
             testingParameters: .init(
+                enableTestability: destination == .target ? self.options.build.enableTestability : nil,
                 forceTestDiscovery: self.options.build.enableTestDiscovery,
                 // backwards compatibility, remove with --enable-test-discovery
                 testEntryPointPath: self.options.build.testEntryPointPath
             ),
             stripProducts: self.options.build.stripProducts,
             shouldPreserveSymlinks: options.locations.skipResolvingPackagePaths,
+            buildCaching: buildCaching,
         )
     }
 
@@ -1392,12 +1446,12 @@ extension BuildSystemProvider.Kind {
         }
     }
 
-    fileprivate var additionalFileRules: [FileRuleDescription] {
+    fileprivate func additionalFileRules(targetTriple: Triple) -> [FileRuleDescription] {
         switch self {
         case .xcode:
             FileRuleDescription.xcbuildFileTypes
         case .swiftbuild:
-            FileRuleDescription.swiftBuildFileTypes
+            FileRuleDescription.swiftBuildFileTypes(targetTriple: targetTriple)
         case .native:
             FileRuleDescription.swiftpmFileTypes
         }

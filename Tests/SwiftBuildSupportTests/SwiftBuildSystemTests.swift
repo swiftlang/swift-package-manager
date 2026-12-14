@@ -9,6 +9,7 @@
 // See http://swift.org/CONTRIBUTORS.txt for the list of Swift project authors
 //
 //===----------------------------------------------------------------------===//
+import Foundation
 
 import Testing
 
@@ -165,9 +166,13 @@ struct SwiftBuildSystemTests {
 
             #expect(replArguments.contains("-Xcc"))
             #expect(!replArguments.contains("-fmodule-map-file="))
-            #expect(replArguments.contains {
-                $0.hasSuffix("/FlatInclude.modulemap") && $0.hasPrefix("-fmodule-map-file=")
-            })
+            let moduleMapPathRegex = try! Regex(#"-fmodule-map-file=.*(/|\\)FlatInclude.modulemap"#)
+            #expect(
+                replArguments.contains {
+                    $0.contains(moduleMapPathRegex)
+                },
+                "replArguments does not contain expected arguments.  REPL arguments: \(replArguments)",
+            )
         }
     }
 
@@ -240,7 +245,7 @@ struct SwiftBuildSystemTests {
     @Test
     func userSwiftExecOverrideIsAlwaysHonoured() async throws {
         let base = try UserToolchain.default
-        let overrideCompiler = base.swiftCompilerPath.parentDirectory.appending("swift")
+        let overrideCompiler = base.swiftCompilerPath.parentDirectory.appending(executableName("swift"))
         var environment = Environment.current
         environment["SWIFT_EXEC"] = overrideCompiler.pathString
         let overridden = try UserToolchain(swiftSDK: base.swiftSDK, environment: environment)
@@ -264,6 +269,41 @@ struct SwiftBuildSystemTests {
 
             let synthesized = try #require(buildSettings.overrides.synthesized)
             #expect(synthesized.table["SWIFT_EXEC"] == overrideCompiler.pathStringWithPosixSlashes)
+        }
+    }
+
+    @Test(
+        arguments: [
+            (architectures: ["arm64"], expected: "YES" as String?),
+            (architectures: ["arm64", "x86_64"], expected: "YES" as String?),
+            (architectures: [String](), expected: nil as String?),
+        ]
+    )
+    func moduleOnlyArchsDisabledWhenArchitecturesAreRequested(
+        architectures: [String],
+        expected: String?,
+    ) async throws {
+        var buildParameters = mockBuildParameters(
+            destination: .host,
+            toolchain: try UserToolchain.default,
+            buildSystemKind: .swiftbuild,
+        )
+        buildParameters.architectures = architectures.isEmpty ? nil : architectures
+
+        try await withInstantiatedSwiftBuildSystem(
+            fromFixture: "PIFBuilder/Simple",
+            buildParameters: buildParameters,
+        ) { swiftBuild, service, session, _, _ in
+            let buildSettings = try await swiftBuild.makeBuildParameters(
+                service: service,
+                session: session,
+                symbolGraphOptions: nil,
+                setToolchainSetting: false,
+                shouldDisableSandbox: false,
+            )
+
+            let synthesized = try #require(buildSettings.overrides.synthesized)
+            #expect(synthesized.table["SWIFT_DISABLE_MODULE_ONLY_ARCHS"] == expected)
         }
     }
 
@@ -424,7 +464,9 @@ struct SwiftBuildSystemTests {
             )
             let arenaInfo = try #require(buildRequest.parameters.arenaInfo)
             #expect(arenaInfo.indexEnableDataStore == (indexStoreSettingUT != .off))
-            #expect(arenaInfo.indexDataStoreFolderPath == expectedPathValue?.pathString)
+            // `indexDataStoreFolderPath` is populated via `AbsolutePath.pathStringWithPosixSlashes`,
+            // SwiftBuild's `Path` wire format, which always uses `/` regardless of host OS.
+            #expect(arenaInfo.indexDataStoreFolderPath == expectedPathValue?.pathStringWithPosixSlashes)
         }
     }
 
@@ -544,6 +586,39 @@ struct SwiftBuildSystemTests {
     }
 
     @Test
+    func bareMetalTripleOverridesAreDestinationOnly() async throws {
+        try await withInstantiatedSwiftBuildSystem(
+            fromFixture: "PIFBuilder/Simple",
+            buildParameters: mockBuildParameters(
+                destination: .target,
+                toolchain: try UserToolchain.default,
+                buildSystemKind: .swiftbuild,
+                triple: try Triple("armv7em-none-none-eabi")
+            )
+        ) { swiftBuild, service, session, _, _ in
+            let parameters = try await swiftBuild.makeBuildParameters(
+                service: service,
+                session: session,
+                symbolGraphOptions: nil,
+                setToolchainSetting: false,
+                shouldDisableSandbox: false
+            )
+            let settings = try #require(parameters.overrides.synthesized).table
+
+            // The same build request also builds host tools, which must keep their host triple.
+            for (key, value) in [
+                "ARCHS": "armv7em",
+                "VALID_ARCHS": "armv7em",
+                "LLVM_TARGET_TRIPLE_VENDOR": "none",
+                "LLVM_TARGET_TRIPLE_SUFFIX": "-eabi",
+            ] {
+                #expect(settings[key] == nil, "Bare-metal overrides must not apply to host tools")
+                #expect(settings["\(key)[__destination_platform=YES]"] == value)
+            }
+        }
+    }
+
+    @Test
     func cFlagsAppliedToSwiftInBuildRequest() async throws {
         try await withTemporaryDirectory { tempDir in
             try await withInstantiatedSwiftBuildSystem(
@@ -600,6 +675,7 @@ struct SwiftBuildSystemTests {
 
                 let overrides = buildRequest.parameters.overrides.synthesized?.table
                 #expect(overrides?["MODULE_CACHE_DIR"] == moduleCachePath)
+                #expect(overrides?["INDEX_MODULE_CACHE_DIR"] == moduleCachePath)
                 let otherSwiftFlags = try #require(overrides?["OTHER_SWIFT_FLAGS"])
                 #expect(!otherSwiftFlags.contains("-module-cache-path"))
                 #expect(otherSwiftFlags.contains("-DFoo"))
@@ -972,6 +1048,34 @@ struct SwiftBuildSystemTests {
         }
     }
 
+    @Test
+    func sdkRootOverrideIsIgnoredForBareMetalRunDestination() async throws {
+        let sdkRoot = AbsolutePath("/fake/sdk/root")
+        let triple = try Triple("armv7em-none-none-eabi")
+        try await withInstantiatedSwiftBuildSystem(
+            fromFixture: "PIFBuilder/Simple",
+            buildParameters: mockBuildParameters(
+                destination: .target,
+                toolchain: try UserToolchain.default,
+                buildSystemKind: .swiftbuild,
+                triple: triple,
+                sdkRootOverride: sdkRoot,
+            ),
+        ) { swiftBuild, service, session, observabilityScope, buildParameters in
+            let buildSettings = try await swiftBuild.makeBuildParameters(
+                service: service,
+                session: session,
+                symbolGraphOptions: nil,
+                setToolchainSetting: false,
+                shouldDisableSandbox: false,
+            )
+
+            let runDestination = try #require(buildSettings.activeRunDestination)
+            let buildTargetInfo = try await session.buildTargetInfo(triple: triple.tripleString)
+            #expect(runDestination.sdk == buildTargetInfo.sdkName)
+        }
+    }
+
     @Suite
     struct AdHocEntitlementsTests {
         private static let getTaskAllowKey = "com.apple.security.get-task-allow"
@@ -1032,5 +1136,98 @@ struct SwiftBuildSystemTests {
 
             #expect(signed == ["get-task-allow": .plBool(true)])
         }
+    }
+}
+
+
+@Suite(
+    .tags(
+        .TestSize.small,
+    ),
+)
+struct BuildCacheSettingsTests {
+    @Test
+    func emptyConfigurationProducesNoSettings() {
+        #expect(BuildCacheConfiguration.none.constructBuildCacheSettingsOverrides(usingXcodeDeveloperDirectory: false).isEmpty)
+    }
+
+    @Test
+    func enablingCachingAlsoEnablesExplicitModulesAndPrefixMapping() {
+        let result = BuildCacheConfiguration(enabled: true)
+            .constructBuildCacheSettingsOverrides(usingXcodeDeveloperDirectory: false)
+        #expect(result["SWIFT_ENABLE_COMPILE_CACHE"] == "YES")
+        #expect(result["CLANG_ENABLE_COMPILE_CACHE"] == "YES")
+        // Build caching requires explicit modules, so they are turned on implicitly.
+        #expect(result["SWIFT_ENABLE_EXPLICIT_MODULES"] == "YES")
+        #expect(result["CLANG_ENABLE_EXPLICIT_MODULES"] == "YES")
+        // With no explicit preference, prefix mapping follows the caching state.
+        #expect(result["CLANG_ENABLE_PREFIX_MAPPING"] == "YES")
+        #expect(result["SWIFT_ENABLE_PREFIX_MAPPING"] == "YES")
+        #expect(result["CLANG_ENABLE_PROJECT_PREFIX_MAPPING"] == "YES")
+        #expect(result["SWIFT_ENABLE_PROJECT_PREFIX_MAPPING"] == "YES")
+        // No plugin path and not an Xcode developer directory, so the plugin isn't enabled.
+        #expect(result["COMPILATION_CACHE_ENABLE_PLUGIN"] == nil)
+    }
+
+    @Test
+    func disablingCachingSetsNoOverrides() throws {
+        let result = BuildCacheConfiguration(
+            enabled: false,
+            casPath: try AbsolutePath(validating: "/tmp/cache"),
+            sizeLimit: .size("10G"),
+            enableDiagnosticRemarks: true,
+            enablePrefixMapping: true
+        ).constructBuildCacheSettingsOverrides(usingXcodeDeveloperDirectory: true)
+        #expect(result.isEmpty)
+    }
+
+    @Test(arguments: [true, false])
+    func explicitPrefixMappingOverridesCachingDefault(prefixMapping: Bool) {
+        let expected = prefixMapping ? "YES" : "NO"
+        let result = BuildCacheConfiguration(enabled: true, enablePrefixMapping: prefixMapping)
+            .constructBuildCacheSettingsOverrides(usingXcodeDeveloperDirectory: false)
+        #expect(result["CLANG_ENABLE_PREFIX_MAPPING"] == expected)
+        #expect(result["SWIFT_ENABLE_PREFIX_MAPPING"] == expected)
+        #expect(result["CLANG_ENABLE_PROJECT_PREFIX_MAPPING"] == expected)
+        #expect(result["SWIFT_ENABLE_PROJECT_PREFIX_MAPPING"] == expected)
+    }
+
+    @Test
+    func absoluteSizeLimitMapsToLimitSize() {
+        let result = BuildCacheConfiguration(enabled: true, sizeLimit: .size("10G"))
+            .constructBuildCacheSettingsOverrides(usingXcodeDeveloperDirectory: false)
+        #expect(result["COMPILATION_CACHE_LIMIT_SIZE"] == "10G")
+        #expect(result["COMPILATION_CACHE_LIMIT_PERCENT"] == nil)
+    }
+
+    @Test
+    func percentSizeLimitMapsToLimitPercent() {
+        let result = BuildCacheConfiguration(enabled: true, sizeLimit: .percent(50))
+            .constructBuildCacheSettingsOverrides(usingXcodeDeveloperDirectory: false)
+        #expect(result["COMPILATION_CACHE_LIMIT_PERCENT"] == "50")
+        #expect(result["COMPILATION_CACHE_LIMIT_SIZE"] == nil)
+    }
+
+    @Test(arguments: [true, false])
+    func diagnosticRemarksMapToSetting(diagnosticRemarks: Bool) {
+        let result = BuildCacheConfiguration(enabled: true, enableDiagnosticRemarks: diagnosticRemarks)
+            .constructBuildCacheSettingsOverrides(usingXcodeDeveloperDirectory: false)
+        #expect(result["COMPILATION_CACHE_ENABLE_DIAGNOSTIC_REMARKS"] == (diagnosticRemarks ? "YES" : "NO"))
+    }
+
+    @Test
+    func pluginPathEnablesPlugin() throws {
+        let result = BuildCacheConfiguration(enabled: true, pluginPath: try AbsolutePath(validating: "/tmp/plugin"))
+            .constructBuildCacheSettingsOverrides(usingXcodeDeveloperDirectory: false)
+        #expect(result["COMPILATION_CACHE_PLUGIN_PATH"] == "/tmp/plugin")
+        #expect(result["COMPILATION_CACHE_ENABLE_PLUGIN"] == "YES")
+    }
+
+    @Test
+    func xcodeDeveloperDirectoryEnablesPlugin() {
+        let result = BuildCacheConfiguration(enabled: true)
+            .constructBuildCacheSettingsOverrides(usingXcodeDeveloperDirectory: true)
+        #expect(result["COMPILATION_CACHE_ENABLE_PLUGIN"] == "YES")
+        #expect(result["COMPILATION_CACHE_PLUGIN_PATH"] == nil)
     }
 }

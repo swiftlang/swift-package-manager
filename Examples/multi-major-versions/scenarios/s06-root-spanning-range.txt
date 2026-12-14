@@ -1,0 +1,7 @@
+# The ROOT declares collections 1.0.0..<3.0.0 while Vapor needs 1.x. Expect two copies: the root's bucket is 2.x,
+# Vapor's is 1.x (the "possible duplicate copies" limitation if a single 1.x could have served both).
+dep: mini-collections 1.0.0..<3.0.0
+dep: mini-vapor 4.0.0..<5.0.0
+build: ok
+contains: MiniCollections v2.0.0
+contains: MiniCollections v1.0.0

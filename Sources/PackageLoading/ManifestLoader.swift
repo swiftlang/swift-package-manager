@@ -11,19 +11,19 @@
 //===----------------------------------------------------------------------===//
 
 import _Concurrency
-import Basics
-import Dispatch
+public import Basics
+public import Dispatch
 import Foundation
-import PackageModel
+public import PackageModel
 import SourceControl
 
-import class TSCBasic.BufferedOutputByteStream
-import struct TSCBasic.ByteString
-import class Basics.AsyncProcess
-import struct Basics.AsyncProcessResult
+public import class TSCBasic.BufferedOutputByteStream
+public import struct TSCBasic.ByteString
+public import class Basics.AsyncProcess
+public import struct Basics.AsyncProcessResult
 
-import enum TSCUtility.Diagnostics
-import struct TSCUtility.Version
+public import enum TSCUtility.Diagnostics
+public import struct TSCUtility.Version
 
 #if os(Windows)
 import WinSDK
@@ -365,6 +365,14 @@ public final class ManifestLoader: ManifestLoaderProtocol {
             ))
         }
 
+        let defaultSwiftSettings = parsedManifest.defaultSwiftSettings ?? []
+        let defaultCSettings = parsedManifest.defaultCSettings ?? []
+        let defaultCXXSettings = parsedManifest.defaultCXXSettings ?? []
+        let defaultLinkerSettings = parsedManifest.defaultLinkerSettings ?? []
+
+        let defaultSettings: [TargetBuildSettingDescription.Setting] =
+            defaultSwiftSettings + defaultCSettings + defaultCXXSettings + defaultLinkerSettings
+
         let manifest = Manifest(
             displayName: parsedManifest.name,
             packageIdentity: packageIdentity,
@@ -372,6 +380,7 @@ public final class ManifestLoader: ManifestLoaderProtocol {
             packageKind: packageKind,
             packageLocation: packageLocation,
             defaultLocalization: parsedManifest.defaultLocalization,
+            defaultSettings: defaultSettings,
             platforms: parsedManifest.platforms,
             version: packageVersion?.version,
             revision: packageVersion?.revision,

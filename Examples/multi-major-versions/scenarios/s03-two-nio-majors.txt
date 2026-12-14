@@ -1,0 +1,6 @@
+# NIO 2 (via Vapor) and NIO 3 (via grpc 2) in one graph. nio 3 prefixes its C symbols, so this should link.
+dep: mini-vapor 4.0.0..<5.0.0
+dep: mini-grpc 2.0.0..<3.0.0
+build: ok
+contains: Vapor v4.0.0 (NIOCore v2.
+contains: GRPC v2.0.0 (NIOCore v3.

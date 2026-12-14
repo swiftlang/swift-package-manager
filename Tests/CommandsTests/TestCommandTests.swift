@@ -288,6 +288,7 @@ struct TestCommandTests {
         .tags(
             .Feature.TargetType.Executable,
         ),
+        .issue("https://github.com/swiftlang/swift-package-manager/issues/10683", relationship: .defect),
         .SWBINTTODO("Test currently fails due to 'error: build failed'"),
         arguments: SupportedBuildSystemOnAllPlatforms,
     )
@@ -310,10 +311,17 @@ struct TestCommandTests {
                     return
                 }
 
-                #expect(
-                    stderr.contains("was not compiled for testing") || stderr.contains("ignore swiftmodule built without '-enable-testing'"),
-                    "got stdout: \(stdout), stderr: \(stderr)",
-                )
+                withKnownIssue(
+                    "because https://github.com/swiftlang/swift-package-manager/issues/10683",
+                    isIntermittent: true
+                ) {
+                    #expect(
+                        stderr.contains("was not compiled for testing") || stderr.contains("ignore swiftmodule built without '-enable-testing'"),
+                        "got stdout: \(stdout), stderr: \(stderr)",
+                    )
+                } when: {
+                    buildSystem == .swiftbuild && ProcessInfo.hostOperatingSystem == .macOS
+                }
             }
     }
 
@@ -1817,7 +1825,7 @@ struct TestCommandTests {
         .tags(
             .Feature.TargetType.Executable,
         ),
-        .skipHostOS(.macOS),  // because this was guarded with `#if !canImport(Darwin)`
+        .skipHostOS(.macOS, because: "This was guarded with `#if !canImport(Darwin)`"),
         .SWBINTTODO("This is a PIF builder missing GUID problem. Further investigation is needed."),
         .IssueWindowsPathNoEntry,
         arguments: SupportedBuildSystemOnAllPlatforms,
@@ -1846,7 +1854,7 @@ struct TestCommandTests {
          .tags(
             .Feature.TargetType.Executable,
         ),
-        .skipHostOS(.macOS),  // because this was guarded with `#if !canImport(Darwin)`
+        .skipHostOS(.macOS, because: "This was guarded with `#if !canImport(Darwin)`"),
         .SWBINTTODO("This is a PIF builder missing GUID problem. Further investigation is needed."),
         .IssueWindowsPathNoEntry,
         arguments: SupportedBuildSystemOnAllPlatforms,
@@ -2164,6 +2172,19 @@ struct TestCommandTests {
             return output.contains("--label")
         }()
 
+        static let lldbCanLaunchProcesses: Bool = {
+            guard ProcessInfo.hostOperatingSystem == .linux else {
+                return true
+            }
+            guard let lldbPath = try? UserToolchain.default.getLLDB().pathString,
+                  let result = try? AsyncProcess.popen(arguments: [lldbPath, "-b", "-o", "run", "--", "/bin/true"])
+            else {
+                return false
+            }
+            let output = ((try? result.utf8Output()) ?? "") + ((try? result.utf8stderrOutput()) ?? "")
+            return !output.contains("personality set failed")
+        }()
+
         private func execute(
             _ args: [String],
             packagePath: AbsolutePath? = nil,
@@ -2195,12 +2216,13 @@ struct TestCommandTests {
 
             #expect(error == ExitCode.failure, "Expected ExitCode.failure, got \(String(describing: error))")
 
-            // The output stream is written to asynchronously on a DispatchQueue and can
-            // receive output after the command has thrown.
-            let found = try await waitForOutputStreamToContain(outputStream, "--debugger")
+            // Diagnostics are written on a background queue; reading the stream before
+            // they drain races the write and can lose it.
+            state.waitForObservabilityEvents(timeout: .now() + .seconds(5))
+            let output = outputStream.bytes.description
             #expect(
-                found,
-                "Expected validation error to surface via the command pipeline, got: \(outputStream.bytes.description)"
+                output.contains("--debugger"),
+                "Expected validation error to surface via the command pipeline, got: \(output)"
             )
         }
 
@@ -2278,10 +2300,14 @@ struct TestCommandTests {
                     )
                 }
             } when: {
+                #if compiler(>=6.4)
+                false
+                #else
                 // Windows lldb ships without python310.dll on PATH, so it crashes
                 // with access violation when the failbreak `command script import`
                 // runs, and swift-test exits abnormally before producing any output.
                 ProcessInfo.hostOperatingSystem == .windows
+                #endif
             }
         }
 
@@ -2322,10 +2348,14 @@ struct TestCommandTests {
                     )
                 }
             } when: {
+                #if compiler(>=6.4)
+                false
+                #else
                 // Windows lldb ships without python310.dll on PATH, so it crashes
                 // with access violation when the failbreak `command script import`
                 // runs, and swift-test exits abnormally before producing any output.
                 ProcessInfo.hostOperatingSystem == .windows
+                #endif
             }
         }
 
@@ -2355,7 +2385,14 @@ struct TestCommandTests {
                     )
                 }
             } when: {
+                #if compiler(>=6.4)
+                false
+                #else
+                // Windows lldb ships without python310.dll on PATH, so it crashes
+                // with access violation when the failbreak `command script import`
+                // runs, and swift-test exits abnormally before producing any output.
                 ProcessInfo.hostOperatingSystem == .windows
+                #endif
             }
         }
 
@@ -2385,7 +2422,11 @@ struct TestCommandTests {
                     )
                 }
             } when: {
+                #if compiler(>=6.4)
+                false
+                #else
                 ProcessInfo.hostOperatingSystem == .windows
+                #endif
             }
         }
 
@@ -2441,10 +2482,14 @@ struct TestCommandTests {
                     #endif
                 }
             } when: {
+                #if compiler(>=6.4)
+                false
+                #else
                 // Windows lldb ships without python310.dll on PATH, so it crashes
                 // with access violation when the failbreak `command script import`
                 // runs, and swift-test exits abnormally before producing any output.
                 ProcessInfo.hostOperatingSystem == .windows
+                #endif
             }
         }
 
@@ -2486,10 +2531,14 @@ struct TestCommandTests {
                     }
                 }
             } when: {
+                #if compiler(>=6.4)
+                false
+                #else
                 // Windows lldb ships without python310.dll on PATH, so it crashes
                 // with access violation when the failbreak `command script import`
                 // runs, and swift-test exits abnormally before producing any output.
                 ProcessInfo.hostOperatingSystem == .windows
+                #endif
             }
         }
 
@@ -2524,10 +2573,14 @@ struct TestCommandTests {
                     )
                 }
             } when: {
+                #if compiler(>=6.4)
+                false
+                #else
                 // Windows lldb ships without python310.dll on PATH, so it crashes
                 // with access violation when the failbreak `command script import`
                 // runs, and swift-test exits abnormally before producing any output.
                 ProcessInfo.hostOperatingSystem == .windows
+                #endif
             }
         }
 
@@ -2562,14 +2615,25 @@ struct TestCommandTests {
                     )
                 }
             } when: {
+                #if compiler(>=6.4)
+                false
+                #else
                 // Windows lldb ships without python310.dll on PATH, so it crashes
                 // with access violation when the failbreak `command script import`
                 // runs, and swift-test exits abnormally before producing any output.
                 ProcessInfo.hostOperatingSystem == .windows
+                #endif
             }
         }
 
-        @Test(arguments: SupportedBuildSystemOnAllPlatforms, ["XCTestCalculatorTests/testAdditionPasses", "calculatorAdditionPasses()"])
+        @Test(
+            .issue("https://github.com/swiftlang/swift-package-manager/issues/10684", relationship: .defect),
+            .enabled(
+                if: LLDBTests.lldbCanLaunchProcesses,
+                "lldb cannot launch processes in this env"
+            ),
+            arguments: SupportedBuildSystemOnAllPlatforms, ["XCTestCalculatorTests/testAdditionPasses", "calculatorAdditionPasses()"],
+        )
         func lldbRunExecutesTestsSuccessfully(buildSystem: BuildSystemProvider.Kind, test: String) async throws {
             try await fixture(name: "Miscellaneous/TestDebugging") { fixturePath in
                 let (stdout, stderr) = try await executeSwiftTest(
@@ -2594,10 +2658,17 @@ struct TestCommandTests {
                     "Expected LLDB to launch the process, got stdout: \(stdout), stderr: \(stderr)"
                 )
 
+                withKnownIssue(
+                    "because https://github.com/swiftlang/swift-package-manager/issues/10684",
+                    isIntermittent: true,
+                ) {
                 #expect(
                     stdout.contains("exited with status = 0"),
                     "Expected process to exit with status 0, got stdout: \(stdout), stderr: \(stderr)"
                 )
+                } when: {
+                    ProcessInfo.hostOperatingSystem == .macOS
+                }
             }
         }
 

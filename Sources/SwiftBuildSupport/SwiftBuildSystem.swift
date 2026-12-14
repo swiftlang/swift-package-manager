@@ -11,32 +11,32 @@
 //===----------------------------------------------------------------------===//
 
 @_spi(SwiftPMInternal)
-import Basics
-import SPMBuildCore // for the Basics.Diagnostic extension
-import Dispatch
-import class Foundation.FileManager
-import class Foundation.JSONEncoder
-import class Foundation.NSArray
-import class Foundation.NSDictionary
-import PackageGraph
-import PackageModel
-import PackageLoading
+public import Basics
+public import SPMBuildCore // for the Basics.Diagnostic extension
+public import Dispatch
+package import class Foundation.FileManager
+package import class Foundation.JSONEncoder
+package import class Foundation.NSArray
+package import class Foundation.NSDictionary
+public import PackageGraph
+public import PackageModel
+public import PackageLoading
 
 @_spi(SwiftPMInternal)
-import SPMBuildCore
+public import SPMBuildCore
 
-import class Basics.AsyncProcess
-import func TSCBasic.memoize
-import protocol TSCBasic.OutputByteStream
-import func TSCBasic.withTemporaryFile
+public import class Basics.AsyncProcess
+public import func TSCBasic.memoize
+public import protocol TSCBasic.OutputByteStream
+public import func TSCBasic.withTemporaryFile
 
 import enum TSCUtility.Diagnostics
 
-import var TSCBasic.stdoutStream
+public import var TSCBasic.stdoutStream
 
-import Foundation
+package import Foundation
 import SWBBuildService
-import SwiftBuild
+public import SwiftBuild
 import enum SWBCore.SwiftAPIDigesterMode
 import SWBUtil
 
@@ -145,6 +145,39 @@ func withSession(
         try await session.close()
     } catch {
         throw SessionFailedError(error: error, diagnostics: diagnostics)
+    }
+}
+
+package func queryBuildCacheInfo(
+    casPath: Basics.AbsolutePath,
+    pluginPath: Basics.AbsolutePath?,
+    remoteServicePath: Basics.AbsolutePath?,
+    toolchain: Toolchain,
+    packageManagerResourcesDirectory: Basics.AbsolutePath?
+) async throws -> SWBBuildCacheInfo {
+    let usingXcodeDeveloperDirectory = (try? toolchainDeveloperPathInfo(toolchain: toolchain))?.isEmbeddedInXcode ?? false
+    let pluginEnabled = pluginPath != nil || usingXcodeDeveloperDirectory
+
+    return try await withService(connectionMode: .inProcessStatic(swiftbuildServiceEntryPoint)) { service in
+        let (session, _) = try await createSession(
+            service: service,
+            name: "swiftpm-build-cache-info",
+            toolchain: toolchain,
+            packageManagerResourcesDirectory: packageManagerResourcesDirectory
+        )
+        do {
+            let info = try await session.buildCacheInfo(
+                casPath: casPath.pathString,
+                pluginPath: pluginPath?.pathString,
+                remoteServicePath: remoteServicePath?.pathString,
+                pluginEnabled: pluginEnabled
+            )
+            try await session.close()
+            return info
+        } catch {
+            try? await session.close()
+            throw error
+        }
     }
 }
 
@@ -327,6 +360,12 @@ public final class SwiftBuildSystem: SPMBuildCore.BuildSystem {
 
     public var enableTaskBacktraces: Bool {
         self.buildParameters.outputParameters.enableTaskBacktraces
+    }
+
+    public var enableTaskCacheKeyReporting: Bool {
+        self.buildParameters.outputParameters.traceEventsFilePath != nil
+            && self.buildParameters.buildCaching.enabled == true
+            && self.buildParameters.buildCaching.enableDiagnosticRemarks == true
     }
 
     public init(
@@ -648,13 +687,16 @@ public final class SwiftBuildSystem: SPMBuildCore.BuildSystem {
                 outputStream: self.outputStream,
                 logLevel: self.logLevel,
                 enableBacktraces: self.enableTaskBacktraces,
+                enableCacheKeyReporting: self.enableTaskCacheKeyReporting,
                 buildDelegate: self.delegate,
                 traceEventsFilePath: self.buildParameters.outputParameters.traceEventsFilePath
             )
 
             do {
                 try await withSession(service: service, name: self.buildParameters.pifManifest.pathString, toolchain: self.buildParameters.toolchain, packageManagerResourcesDirectory: self.packageManagerResourcesDirectory) { session, _ in
-                    self.outputStream.send("Building for \(self.buildParameters.configuration.buildFor)...\n")
+                    if !self.logLevel.isQuiet {
+                        self.outputStream.send("Building for \(self.buildParameters.configuration.buildFor)...\n")
+                    }
 
                     // Load the workspace, and set the system information to the default
                     do {
@@ -859,10 +901,14 @@ public final class SwiftBuildSystem: SPMBuildCore.BuildSystem {
         } else {
             let buildTargetInfo = try await session.buildTargetInfo(triple: buildParameters.triple.tripleString)
 
+            // none-os triples need to ignore SDKROOT overrides for compatibility reasons, as an SDK implies the
+            // corresponding platform.
+            let sdkRootOverride = buildParameters.triple.os == .noneOS ? nil : buildParameters.sdkRootOverride
+
             return SwiftBuild.SWBRunDestinationInfo(
                 buildTarget: .toolchainSDK(
                     platform: buildTargetInfo.platformName,
-                    sdk: buildParameters.sdkRootOverride?.pathString ?? buildTargetInfo.sdkName,
+                    sdk: sdkRootOverride?.pathString ?? buildTargetInfo.sdkName,
                     sdkVariant: buildTargetInfo.sdkVariant
                 ),
                 targetArchitecture: buildParameters.triple.archName,
@@ -904,7 +950,7 @@ public final class SwiftBuildSystem: SPMBuildCore.BuildSystem {
             // If the SwiftPM toolchain also corresponds to a toolchain registered with the lower level build system,
             // add it to the toolchain stack so component lookup stays aligned with the pinned compiler.
             let toolchainID = try await session.lookupToolchain(at: buildParameters.toolchain.toolchainDir.pathString)
-            let overrideToolchains = [buildParameters.toolchain.metalToolchainId, toolchainID?.rawValue].compactMap { $0 }
+            let overrideToolchains = [toolchainID?.rawValue, buildParameters.toolchain.metalToolchainId].compactMap { $0 }
             if !overrideToolchains.isEmpty {
                 settings["TOOLCHAINS"] = (overrideToolchains + ["$(inherited)"]).joined(separator: " ")
             }
@@ -940,6 +986,7 @@ public final class SwiftBuildSystem: SPMBuildCore.BuildSystem {
         settings["LM_SKIP_METADATA_EXTRACTION"] = "YES"
         if let symbolGraphOptions {
             settings["RUN_SYMBOL_GRAPH_EXTRACT"] = "YES"
+            settings["DOCC_EXTRACT_ONLY_SWIFT_INFO_FOR_OBJC_SYMBOLS"] = "YES"
 
             if symbolGraphOptions.prettyPrint {
                 settings["DOCC_PRETTY_PRINT"] = "YES"
@@ -993,11 +1040,11 @@ public final class SwiftBuildSystem: SPMBuildCore.BuildSystem {
 
         // FIXME: "none" triples get a placeholder SDK/platform and don't support any specific triple by default. Unlike most platforms, where the vendor and environment is implied as a function of the arch and "platform", bare metal operates in terms of triples directly. We need to replace this bringup convenience with a more idiomatic mechanism, perhaps in the build request.
         if buildParameters.triple.os == .noneOS {
-            settings["ARCHS"] = buildParameters.triple.archName
-            settings["VALID_ARCHS"] = buildParameters.triple.archName
-            settings["LLVM_TARGET_TRIPLE_VENDOR"] = buildParameters.triple.vendorName
+            settings["ARCHS[__destination_platform=YES]"] = buildParameters.triple.archName
+            settings["VALID_ARCHS[__destination_platform=YES]"] = buildParameters.triple.archName
+            settings["LLVM_TARGET_TRIPLE_VENDOR[__destination_platform=YES]"] = buildParameters.triple.vendorName
             if !buildParameters.triple.environmentName.isEmpty {
-                settings["LLVM_TARGET_TRIPLE_SUFFIX"] = "-" + buildParameters.triple.environmentName
+                settings["LLVM_TARGET_TRIPLE_SUFFIX[__destination_platform=YES]"] = "-" + buildParameters.triple.environmentName
             }
         }
 
@@ -1031,6 +1078,8 @@ public final class SwiftBuildSystem: SPMBuildCore.BuildSystem {
         // Optionally also set the list of architectures to build for.
         if let architectures = buildParameters.architectures, !architectures.isEmpty {
             settings["ARCHS"] = architectures.joined(separator: " ")
+            // When the user explicitly specifies the architectures, don't build module-only archs too.
+            settings["SWIFT_DISABLE_MODULE_ONLY_ARCHS"] = "YES"
         } else {
             // If the user did not explicitly specify a list of architectures, build only the active arch.
             // We may want to consider building universal binaries by default in Apple-platform release builds
@@ -1091,6 +1140,8 @@ public final class SwiftBuildSystem: SPMBuildCore.BuildSystem {
         try settings.merge(Self.constructTestingSettingsOverrides(from: buildParameters.testingParameters), uniquingKeysWith: reportConflict)
         try settings.merge(Self.constructAPIDigesterSettingsOverrides(from: buildParameters.apiDigesterMode), uniquingKeysWith: reportConflict)
         try settings.merge(Self.constructOutputSettingsOverrides(from: buildParameters.outputParameters), uniquingKeysWith: reportConflict)
+        let usingXcodeDeveloperDirectory = (try? toolchainDeveloperPathInfo(toolchain: buildParameters.toolchain))?.isEmbeddedInXcode ?? false
+        try settings.merge(buildParameters.buildCaching.constructBuildCacheSettingsOverrides(usingXcodeDeveloperDirectory: usingXcodeDeveloperDirectory), uniquingKeysWith: reportConflict)
 
         if buildParameters.driverParameters.codesizeProfileEnabled {
             // dSYM generation is required to attribute code size to source locations
@@ -1137,6 +1188,9 @@ public final class SwiftBuildSystem: SPMBuildCore.BuildSystem {
         request.hideShellScriptEnvironment = true
         request.showNonLoggedProgress = true
         request.recordBuildBacktraces = buildParameters.outputParameters.enableTaskBacktraces
+        if self.enableTaskCacheKeyReporting {
+            request.enableTaskCacheKeyReporting = true
+        }
         request.schedulerLaneWidthOverride = buildParameters.workers
 
         // Override the arena. We need to apply the arena info to both the request-global build
@@ -1199,9 +1253,12 @@ public final class SwiftBuildSystem: SPMBuildCore.BuildSystem {
         // // User arguments (from -Xcxx) should follow generated arguments to allow user overrides
         // swiftCompilerFlags += buildParameters.flags.cxxCompilerFlags.rawFlags.asSwiftcCXXCompilerFlags()
 
-        // Filter out module cache path flags and override the build setting independently.
+        // Filter out module cache path flags and override the build settings independently. A module cache
+        // path given by the user applies to both regular builds and index builds (e.g. preparation for
+        // indexing), which use INDEX_MODULE_CACHE_DIR instead of MODULE_CACHE_DIR.
         if let moduleCachePath = Self.extractLastModuleCachePath(from: &swiftCompilerFlags) {
             settings["MODULE_CACHE_DIR"] = moduleCachePath
+            settings["INDEX_MODULE_CACHE_DIR"] = moduleCachePath
         }
 
         let compilerAndLinkerFlags = [
@@ -1372,7 +1429,6 @@ public final class SwiftBuildSystem: SPMBuildCore.BuildSystem {
 
         // Coverage settings
         settings["CLANG_COVERAGE_MAPPING"] = parameters.enableCodeCoverage ? "YES" : "NO"
-
         if let testability = parameters.explicitlyEnabledTestability {
             settings["ENABLE_TESTABILITY"] = testability ? "YES" : "NO"
         }
@@ -1449,14 +1505,18 @@ public final class SwiftBuildSystem: SPMBuildCore.BuildSystem {
     }
 
     public func generatePIFAndAccompanyingMetadata(preserveStructure: Bool) async throws -> PIFGenerationResult {
-        pifBuilder = .init()
-        packageGraph = .init()
         let pifBuilder = try await getPIFBuilder()
         return try await pifBuilder.generatePIF(
             preservePIFModelStructure: preserveStructure,
             printPIFManifestGraphviz: buildParameters.printPIFManifestGraphviz,
             buildParameters: buildParameters
         )
+    }
+
+    /// Drop the cached package graph so the next PIF generation reloads it.
+    public func invalidatePackageGraphCache() {
+        pifBuilder = .init()
+        packageGraph = .init()
     }
 
     public func generatePIF(preserveStructure: Bool) async throws -> String {
@@ -1503,31 +1563,6 @@ public final class SwiftBuildSystem: SPMBuildCore.BuildSystem {
 }
 
 // MARK: - Helpers
-
-extension String {
-    /// Escape the usual shell related things, such as quoting, but also handle Windows
-    /// back-slashes.
-    fileprivate func shellEscaped() -> String {
-        #if os(Windows)
-        return self.spm_shellEscaped().replacingOccurrences(of: "\\", with: "/")
-        #else
-        return self.spm_shellEscaped()
-        #endif
-    }
-}
-
-extension Basics.AbsolutePath {
-    /// Returns a string representation of the path which uses POSIX slashes even on Windows.
-    ///
-    /// This is necessary for some cases where tools may treat the `\` character as part of an escape sequence rather than a path separator even on Windows. Use sparingly.
-    public var pathStringWithPosixSlashes: String {
-        #if os(Windows)
-        pathString.replacingOccurrences(of: "\\", with: "/")
-        #else
-        pathString
-        #endif
-    }
-}
 
 fileprivate extension [BuildFlag] {
     var rawFlagsForSwiftBuild: [String] {

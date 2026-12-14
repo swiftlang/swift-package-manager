@@ -188,7 +188,7 @@ struct APIDiff: AsyncSwiftCommand {
         }
 
         for result in results {
-            try self.printComparisonResult(result, observabilityScope: swiftCommandState.observabilityScope)
+            self.printComparisonResult(result, observabilityScope: swiftCommandState.observabilityScope)
         }
 
         guard failedModules.isEmpty && results.allSatisfy(\.hasNoAPIBreakingChanges) else {
@@ -246,7 +246,7 @@ struct APIDiff: AsyncSwiftCommand {
             if result.hasNoAPIBreakingChanges && !modulesToDiff.contains(result.moduleName) {
                 continue
             }
-            try printComparisonResult(result, observabilityScope: swiftCommandState.observabilityScope)
+            printComparisonResult(result, observabilityScope: swiftCommandState.observabilityScope)
             detectedBreakingChange = detectedBreakingChange || !result.hasNoAPIBreakingChanges
         }
 
@@ -292,14 +292,6 @@ struct APIDiff: AsyncSwiftCommand {
             observabilityScope: swiftCommandState.observabilityScope
         )
 
-        let baselineModules = try Self.determineModulesToDiff(
-            packageGraph: graph,
-            productNames: products,
-            targetNames: targets,
-            observabilityScope: swiftCommandState.observabilityScope,
-            diagnoseMissingNames: false
-        )
-
         // Don't emit a baseline for a module that didn't exist yet in this revision.
         var modulesNeedingBaselines = modulesNeedingBaselines
         modulesNeedingBaselines.formIntersection(graph.apiDigesterModules)
@@ -314,15 +306,22 @@ struct APIDiff: AsyncSwiftCommand {
         productsBuildParameters.dataPath = workspace.location.scratchDirectory
         productsBuildParameters.apiDigesterMode = .generateBaselines(baselinesDirectory: baselineDir, modulesRequestingBaselines: modulesNeedingBaselines)
 
+        // Redirect tools (host) build outputs into the same sandbox so that any
+        // plugin tool paths baked into the build description point at the tools
+        // that this baseline build actually produces, not the root package's.
+        var toolsBuildParameters = try swiftCommandState.toolsBuildParameters
+        toolsBuildParameters.dataPath = workspace.location.scratchDirectory
+
         // Build the baseline module.
         // FIXME: We need to implement the build tool invocation closure here so that build tool plugins work with the APIDigester. rdar://86112934
         let buildSystem = try await swiftCommandState.createBuildSystem(
             cacheBuildManifest: false,
             productsBuildParameters: productsBuildParameters,
+            toolsBuildParameters: toolsBuildParameters,
             packageGraphLoader: { graph }
         )
         try await buildSystem.build()
-        return baselineModules
+        return modulesNeedingBaselines
     }
 
     private static func determineModulesToDiff(packageGraph: ModulesGraph, productNames: [String], targetNames: [String], observabilityScope: ObservabilityScope, diagnoseMissingNames: Bool) throws -> Set<String> {
@@ -382,15 +381,10 @@ struct APIDiff: AsyncSwiftCommand {
     private func printComparisonResult(
         _ comparisonResult: SwiftAPIDigester.ComparisonResult,
         observabilityScope: ObservabilityScope
-    ) throws {
+    ) {
         for diagnostic in comparisonResult.otherDiagnostics {
-            let metadata = try diagnostic.location.map { location -> ObservabilityMetadata in
-                var metadata = ObservabilityMetadata()
-                metadata.fileLocation = .init(
-                    try .init(validating: location.filename),
-                    line: location.line < Int.max ? Int(location.line) : .none
-                )
-                return metadata
+            let metadata = diagnostic.location.flatMap {
+                ObservabilityMetadata.serializedDiagnosticLocation(filename: $0.filename, line: $0.line)
             }
 
             switch diagnostic.level {

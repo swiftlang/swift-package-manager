@@ -11,7 +11,7 @@
 //===----------------------------------------------------------------------===//
 
 
-@_spi(PackageProductSettings) import PackageDescription
+@_spi(PackageProductSettings) public import PackageDescription
 
 #if ENABLE_APPLE_PRODUCT_TYPES
 extension Product {
