@@ -1418,11 +1418,12 @@ extension Workspace {
             uniquingKeysWith: { _, last in last }
         )
 
-        // Identities overridden to a non-remote dependency must not be warmed as remote.
+        // Identities overridden to a non-remote dependency, or provided by a root package, must not be
+        // warmed as remote.
         let locallyOverriddenIdentities = Set(rootDependencies.compactMap { dep -> PackageIdentity? in
             if case .sourceControl(let settings) = dep, case .remote = settings.location { return nil }
             return dep.identity
-        })
+        }).union(rootManifests.values.map(\.packageIdentity))
 
         // Prefer Package.resolved on disk — full transitive closure.
         do {
@@ -1458,7 +1459,8 @@ extension Workspace {
             )
         }
 
-        // Fresh checkout: no Package.resolved. Use root manifest deps.
+        // Fresh checkout: no Package.resolved. Use root manifest deps, once per identity.
+        var seenIdentities = Set<PackageIdentity>()
         return rootManifests.values.flatMap(\.dependencies).compactMap { dep in
             guard case .sourceControl(let settings) = dep,
                   case .remote(let url) = settings.location else { return nil }
@@ -1467,6 +1469,7 @@ extension Workspace {
             case .branch, .revision:
                 return nil
             case .exact, .range:
+                guard seenIdentities.insert(settings.identity).inserted else { return nil }
                 return PackageReference.remoteSourceControl(
                     identity: settings.identity, url: url
                 )
