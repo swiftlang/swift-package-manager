@@ -502,7 +502,7 @@ public final class RegistryClient: AsyncCancellable {
 
         switch response.statusCode {
         case 200:
-            try response.validateAPIVersion()
+            try response.validateAPIVersion(isOptional: true)
             try response.validateContentType(.swift)
 
             guard let data = response.body else {
