@@ -204,6 +204,61 @@ fileprivate var searchURL = URL("\(registryURL)/search?q=foo&limit=20&offset=0")
         ])
     }
 
+    @Test(arguments: [
+        URL("https://attacker.example.com/mona/LinkedList?page=2"),
+        URL("http://packages.example.com/mona/LinkedList?page=2"),
+        URL("https://packages.example.com:8443/mona/LinkedList?page=2"),
+    ])
+    func getPackageMetadataPaginatedRejectsCrossOriginNextPage(nextPageURL: URL) async throws {
+        let handler: HTTPClient.Implementation = { request, _ in
+            let data: Data
+            var headers: [HTTPClientHeaders.Item] = []
+            switch request.url {
+            case releasesURL:
+                data = #"{ "releases": { "1.1.1": {} } }"#.data(using: .utf8)!
+                headers.append(.init(name: "Link", value: "<\(nextPageURL)>; rel=\"next\""))
+            case nextPageURL:
+                Issue.record("followed cross-origin next page, Authorization: \(request.headers.get("Authorization"))")
+                data = #"{ "releases": {} }"#.data(using: .utf8)!
+            default:
+                throw StringError("unexpected url \(request.url)")
+            }
+            return .init(
+                statusCode: 200,
+                headers: .init(headers + [
+                    .init(name: "Content-Length", value: "\(data.count)"),
+                    .init(name: "Content-Type", value: "application/json"),
+                    .init(name: "Content-Version", value: "1"),
+                ]),
+                body: data
+            )
+        }
+
+        var configuration = RegistryConfiguration()
+        configuration.defaultRegistry = Registry(url: registryURL, supportsAvailability: false)
+        let registryClient = makeRegistryClient(
+            configuration: configuration,
+            httpClient: HTTPClient(implementation: handler),
+            authorizationProvider: TestProvider(map: [
+                registryURL.host!: ("user", "registry-secret"),
+                "attacker.example.com": ("user", "other-secret"),
+            ])
+        )
+
+        await #expect {
+            try await registryClient.getPackageMetadata(package: identity)
+        } throws: { error in
+            if case RegistryError.failedRetrievingReleases(
+                registry: configuration.defaultRegistry!,
+                package: identity,
+                error: RegistryError.invalidURL(nextPageURL)
+            ) = error {
+                return true
+            }
+            return false
+        }
+    }
+
     @Test func getPackageMetadataPaginatedCancellation() async throws {
         let releasesURLPage2 = URL("\(registryURL)/\(identity.registry!.scope)/\(identity.registry!.name)?page=2")
 
