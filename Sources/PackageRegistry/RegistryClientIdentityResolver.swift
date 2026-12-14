@@ -10,22 +10,22 @@
 //
 //===----------------------------------------------------------------------===//
 
-import Basics
+package import Basics
 import Foundation
-import NIOSSL
+package import NIOSSL
 
 #if os(macOS)
-import Security
+package import Security
 #endif
 
-public enum RegistryClientIdentity {
+package enum RegistryClientIdentity {
     case files(certificateChain: [NIOSSLCertificate], privateKey: NIOSSLPrivateKey)
     #if os(macOS)
     case keychain(SecIdentity)
     #endif
 }
 
-public enum RegistryClientIdentityError: Error, CustomStringConvertible {
+package enum RegistryClientIdentityError: Error, CustomStringConvertible {
     case missingFile(String)
     case invalidCertificate(path: String, reason: String)
     case invalidPrivateKey(path: String, reason: String)
@@ -33,7 +33,7 @@ public enum RegistryClientIdentityError: Error, CustomStringConvertible {
     case commonNameConflict(name: String, hashes: [String])
     case identityNotInKeychain(commonName: String, hash: String)
 
-    public var description: String {
+    package var description: String {
         switch self {
         case .missingFile(let path):
             return "No file was found at '\(path)'."
@@ -57,18 +57,18 @@ public enum RegistryClientIdentityError: Error, CustomStringConvertible {
     }
 }
 
-public struct RegistryClientIdentityResolver {
+package struct RegistryClientIdentityResolver {
     // All PEM-encoded certs start with 0x30 (MII)
     // https://letsencrypt.org/docs/a-warm-welcome-to-asn1-and-der/#a-little-bonus
     private static let derSequenceTag: UInt8 = 0x30
 
     private let fileSystem: FileSystem
 
-    public init(fileSystem: FileSystem) {
+    package init(fileSystem: FileSystem) {
         self.fileSystem = fileSystem
     }
 
-    public func resolve(_ identity: RegistryConfiguration.Identity) throws -> RegistryClientIdentity {
+    package func resolve(_ identity: RegistryConfiguration.Identity) throws -> RegistryClientIdentity {
         switch identity {
         case .files(let certificatePath, let privateKeyPath):
             return .files(

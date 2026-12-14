@@ -15,34 +15,34 @@ import Foundation
 
 // Identities on only stored in the Keychain on macOS
 #if os(macOS)
-import Security
+package import Security
 #endif
 
-public struct KeychainIdentityAttributes: Hashable, Sendable {
-    public let commonName: String?
-    public let hash: String
+package struct KeychainIdentityAttributes: Hashable, Sendable {
+    package let commonName: String?
+    package let hash: String
 
-    public init(commonName: String?, hash: String) {
+    package init(commonName: String?, hash: String) {
         self.commonName = commonName
         self.hash = hash
     }
 
-    public static func certificateHash(_ derBytes: [UInt8]) -> String {
+    package static func certificateHash(_ derBytes: [UInt8]) -> String {
         Insecure.SHA1.hash(data: derBytes).map { String(format: "%02X", $0) }.joined()
     }
 }
 
-public enum KeychainIdentitySelector: Hashable, Sendable {
+package enum KeychainIdentitySelector: Hashable, Sendable {
     case commonName(String)
     case hash(String)
 }
 
-public enum KeychainIdentityMatch: Hashable, Sendable {
+package enum KeychainIdentityMatch: Hashable, Sendable {
     case match(index: Int)
     case notFound
     case ambiguous([KeychainIdentityAttributes])
 
-    public static func select(
+    package static func select(
         from attributes: [KeychainIdentityAttributes],
         matching selector: KeychainIdentitySelector
     ) -> KeychainIdentityMatch {
@@ -74,11 +74,11 @@ public enum KeychainIdentityMatch: Hashable, Sendable {
 }
 
 #if os(macOS)
-public enum KeychainIdentityError: Error, CustomStringConvertible {
+package enum KeychainIdentityError: Error, CustomStringConvertible {
     case lookupFailed(status: OSStatus)
     case certificateUnavailable(status: OSStatus)
 
-    public var description: String {
+    package var description: String {
         switch self {
         case .lookupFailed(let status):
             return "Failed to search the keychain for identities: status \(status)."
@@ -88,16 +88,16 @@ public enum KeychainIdentityError: Error, CustomStringConvertible {
     }
 }
 
-public enum KeychainIdentityLookup {
+package enum KeychainIdentityLookup {
     case found(identity: SecIdentity, attributes: KeychainIdentityAttributes)
     case notFound
     case ambiguous([KeychainIdentityAttributes])
 }
 
-public struct KeychainIdentityStore {
-    public init() {}
+package struct KeychainIdentityStore {
+    package init() {}
 
-    public func findIdentity(matching selector: KeychainIdentitySelector) throws -> KeychainIdentityLookup {
+    package func findIdentity(matching selector: KeychainIdentitySelector) throws -> KeychainIdentityLookup {
         let identities = try Self.identities()
         let attributes = try identities.map { try Self.attributes(of: $0) }
 
