@@ -34,12 +34,16 @@ class ASTNode: Codable {
 }
 
 // Utility to create a clang AST from the module's umbrella header file
-func loadAST(triple: Triple, headerPaths: [FilePath], headerFile: FilePath) async throws -> ASTNode {
-    let clangArgs = [
+func loadAST(triple: Triple, sysroot: FilePath?, headerPaths: [FilePath], headerFile: FilePath) async throws -> ASTNode {
+    var clangArgs = [
         "-Xclang", "-ast-dump=json", "-fsyntax-only", "-target", triple.description
     ] + headerPaths.flatMap { ["-I", $0.string ]} + [
         headerFile.string
     ]
+
+    if let sysroot {
+        clangArgs += ["--sysroot", sysroot.string]
+    }
 
     let clangOutput = try await run(
         .name("clang"),

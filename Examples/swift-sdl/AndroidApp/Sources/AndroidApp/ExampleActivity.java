@@ -15,6 +15,6 @@ import org.libsdl.app.SDLActivity;
 public class ExampleActivity extends SDLActivity {
     @Override
     protected String[] getLibraries() {
-        return new String[]{ "MyAppAndroid" };
+        return new String[]{ "MyAppSharedLib" };
     }
 }

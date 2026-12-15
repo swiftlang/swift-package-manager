@@ -30,6 +30,9 @@ struct SwiftBindingGenerator: AsyncParsableCommand {
     @Option(help: "The SDK to use when running the Swift interface generator")
     var sdk: FilePath
 
+    @Option(help: "The sysroot to use when building the clang AST")
+    var sysroot: FilePath
+
     @Option(help: "The triple")
     var triple: Triple
 
@@ -82,6 +85,7 @@ struct SwiftBindingGenerator: AsyncParsableCommand {
             outputDir: outputDir,
             triple: triple,
             sdk: sdk.string != "/none" ? sdk : nil,
+            sysroot: sysroot.string != "/none" ? sdk : nil,
             clangResourceDir: clangResourceDir.string != "/none" ? clangResourceDir : nil,
             swiftResourceDir: swiftResourceDir.string != "/none" ? swiftResourceDir : nil,
             headerPaths: headerPath

@@ -19,6 +19,11 @@ import System
 import SystemPackage
 #endif
 
+enum SwiftInterfaceError: Error {
+    case swiftInterfaceFailed
+    case swiftInterfaceNoOutput
+}
+
 // Utility to load up the synthesized interface file for the C module into SwiftSyntax
 func parseInterface(
     moduleName: String,
@@ -60,14 +65,18 @@ func parseInterface(
         synthArgs += ["-I", headerPath.string]
     }
 
-    guard let interface = try await Subprocess.run(
+    let interface = try await Subprocess.run(
         executable,
         arguments: .init(synthArgs),
         output: .string(limit: .max),
         error: .currentStandardError
-    ).standardOutput else {
-            fatalError("No Swift Interface")
+    )
+    guard interface.terminationStatus.isSuccess else {
+        throw SwiftInterfaceError.swiftInterfaceFailed
+    }
+    guard let source = interface.standardOutput else {
+        throw SwiftInterfaceError.swiftInterfaceNoOutput
     }
 
-    return Parser.parse(source: interface)
+    return Parser.parse(source: source)
 }

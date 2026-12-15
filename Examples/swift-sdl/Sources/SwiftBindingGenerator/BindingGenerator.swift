@@ -30,11 +30,17 @@ public func generateBindings(
     outputDir: FilePath,
     triple: Triple,
     sdk: FilePath?,
+    sysroot: FilePath?,
     clangResourceDir: FilePath?,
     swiftResourceDir: FilePath?,
     headerPaths: [FilePath]
 ) async throws -> GenerateBindingsResult {
-    let ast = try await loadAST(triple: triple, headerPaths: headerPaths, headerFile: headerFile)
+    let ast = try await loadAST(
+        triple: triple,
+        sysroot: sysroot,
+        headerPaths: headerPaths,
+        headerFile: headerFile
+    )
     let encoder = JSONEncoder()
     encoder.outputFormatting = .prettyPrinted
     let astData = try encoder.encode(ast)

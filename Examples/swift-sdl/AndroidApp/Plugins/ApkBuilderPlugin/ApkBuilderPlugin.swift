@@ -28,27 +28,24 @@ struct ApkBuilderPlugin: BuildToolPlugin {
         }
         let manifestFile = target.directoryURL.appending(path: "AndroidManifest.xml")
 
-        var libs: [String] = []
-        var jars: [String] = []
-
+        var libs: [URL] = []
+        var jars: [URL] = []
         recurseLinkDependencies(target: target) { dep in
             switch dep {
             case .product(let product):
                 if let library = product as? LibraryProduct, library.kind == .dynamic {
-                    libs.append(library.name)
+                    libs.append(URL.buildProductsDir.appending(path: "lib\(library.name).so"))
                 }
-            case .target(let target):
-                for buildProduct in target.buildProducts {
+            case .target(let depTarget):
+                for buildProduct in depTarget.buildProducts {
                     if let platforms = buildProduct.condition?.platforms, !platforms.contains(.android) {
                         continue
                     }
-                }
-                for targetSetting in target.targetSettings {
-                    if let platforms = targetSetting.condition?.platforms, !platforms.contains(.android) {
-                        continue
+                    if buildProduct.url.pathExtension == "jar" {
+                        jars.append(URL.buildProductsDir.appending(path: buildProduct.url.lastPathComponent))
                     }
-                    if targetSetting.name == "jarFile" {
-                        jars += targetSetting.value
+                    if buildProduct.url.pathExtension == "so" {
+                        libs.append(URL.buildProductsDir.appending(path: buildProduct.url.lastPathComponent))
                     }
                 }
             default:
@@ -77,13 +74,13 @@ struct ApkBuilderPlugin: BuildToolPlugin {
                 arguments: [
                     "--name", target.name,
                     "--manifest-file", manifestFile.path,
-                    "--output-dir", context.pluginWorkDirectoryURL.path,
+                    "--output-dir", buildDir.path,
                     "--swift-resource-dir", "$(SWIFT_RESOURCE_DIR)",
                     "--sysroot", "$(SYSROOT)",
                     "--products-dir", URL.buildProductsDir.path,
                 ] + javaFiles.flatMap { ["--java-file", $0.path] } +
-                    libs.flatMap { ["--lib", $0] } +
-                    jars.flatMap { ["--jar", $0] },
+                    libs.flatMap { ["--lib", $0.path] } +
+                    jars.flatMap { ["--jar", $0.path] },
                 environment: environment,
                 inputFiles: javaFiles + [manifestFile] + [
                 ],
@@ -101,31 +98,39 @@ struct ApkBuilderPlugin: BuildToolPlugin {
 }
 
 func recurseLinkDependencies(target: Target, body: (TargetDependency) -> ()) {
-    var visited: Set<String> = []
+    var visitedTargets: Set<String> = []
+    var visitedProducts: Set<String> = []
 
     func visit(_ target: Target) {
-        guard !visited.contains(target.name) else {
-            return
-        }
-        visited.insert(target.name)
-
         for dep in target.dependencies {
-            body(dep)
-
+            // Skip if not link dependency or already visited
             switch dep {
             case .target(let target):
                 if let sourceModule = target as? SourceModuleTarget, sourceModule.kind != .generic {
                     // Only follow regular source modules or non-source modules
                     continue
                 }
-
-                visit(target)
+                if !visitedTargets.insert(target.name).inserted {
+                    continue
+                }
             case .product(let product):
-                // Only follow library targets
                 guard product is LibraryProduct else {
                     continue
                 }
+                if !visitedProducts.insert(product.name).inserted {
+                    continue
+                }
+            default:
+                break
+            }
 
+            body(dep)
+
+            // Recurse
+            switch dep {
+            case .target(let target):
+                visit(target)
+            case .product(let product):
                 for target in product.targets {
                     visit(target)
                 }

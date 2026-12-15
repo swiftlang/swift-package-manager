@@ -188,6 +188,7 @@ let package = Package(
             dependencies: [
                 "SwiftSDL",
                 "SwiftSDLImage",
+                .product(name: "SystemPackage", package: "swift-system"),
             ],
         ),
 

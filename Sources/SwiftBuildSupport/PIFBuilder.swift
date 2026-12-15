@@ -288,7 +288,14 @@ public final class PIFBuilder {
         var buildToolPluginResultsByTargetName: [ResolvedPackage.ID: [String: [PackagePIFBuilder.BuildToolPluginInvocationResult]]] = [:]
 
         let ordered = try topologicalSortIdentifiable(Array(graph.reachableModules)) {
-            $0.dependencies.compactMap(\.module)
+            $0.dependencies.flatMap {
+                switch $0 {
+                case .module(let module, _):
+                    return [module]
+                case .product(let product, _):
+                    return Array(product.modules)
+                }
+            }
         }.reversed()
 
         for module in ordered {

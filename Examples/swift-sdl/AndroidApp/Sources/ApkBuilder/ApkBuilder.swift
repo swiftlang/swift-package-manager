@@ -40,7 +40,7 @@ struct ApkBuilder: AsyncParsableCommand {
     var sysroot: FilePath
 
     @Option(help: "Native lib to add to APK")
-    var lib: [String] = []
+    var lib: [FilePath] = []
 
     @Option(help: "File path to search for native libs")
     var productsDir: FilePath
@@ -71,9 +71,10 @@ struct ApkBuilder: AsyncParsableCommand {
         try FileManager.default.createDirectory(
             atPath: apkLib.string, withIntermediateDirectories: true)
 
-        for libName in lib {
-            let libFile = libName + ".so"
-            let libPath = productsDir.appending(libFile)
+        for libPath in lib {
+            guard let libFile = libPath.lastComponent else {
+                continue
+            }
             let apkPath = apkLib.appending(libFile)
             try FileManager.default.copyItem(atPath: libPath.string, toPath: apkPath.string)
         }
@@ -89,6 +90,7 @@ struct ApkBuilder: AsyncParsableCommand {
             "libswiftAndroid.so",
             "libswiftCore.so",
             "libswiftDispatch.so",
+            "libswiftObservation.so",
             "libswiftSwiftOnoneSupport.so",
             "libswiftSynchronization.so",
             "libswift_Builtin_float.so",

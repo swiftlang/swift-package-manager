@@ -97,6 +97,7 @@ struct SwiftBindingGenPlugin: BuildToolPlugin {
                     "--output-dir", context.pluginWorkDirectoryURL.path,
                     "--triple", .triple,
                     "--sdk", URL.sdkroot.path,
+                    "--sysroot", URL.sysroot.path,
                     "--clang-resource-dir", URL.clangResourceDir.path,
                     "--swift-resource-dir", URL.swiftResourceDir.path,
                 ] + headerPath.flatMap { ["--header-path", $0] }
