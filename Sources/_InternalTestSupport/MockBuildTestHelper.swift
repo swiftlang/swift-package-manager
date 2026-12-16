@@ -29,7 +29,7 @@ public struct MockToolchain: PackageModel.Toolchain {
     #else
     public let librarianPath = AbsolutePath("/fake/path/to/llvm-ar")
     #endif
-    public let swiftCompilerPath = AbsolutePath("/fake/path/to/swiftc")
+    public let swiftCompilerPath: AbsolutePath
     public let includeSearchPaths = [AbsolutePath]()
     public let librarySearchPaths = [AbsolutePath]()
     public let runtimeLibraryPaths: [AbsolutePath] = [AbsolutePath]()
@@ -59,8 +59,12 @@ public struct MockToolchain: PackageModel.Toolchain {
         #endif
     }
 
-    public init(swiftResourcesPath: AbsolutePath? = nil) throws {
+    public init(
+        swiftResourcesPath: AbsolutePath? = nil,
+        swiftCompilerPath: AbsolutePath = AbsolutePath("/fake/path/to/swiftc")
+    ) throws {
         self.swiftResourcesPath = swiftResourcesPath
+        self.swiftCompilerPath = swiftCompilerPath
         self.metalToolchainPath = nil
         self.metalToolchainId = nil
         self.swiftSDK = try .hostSwiftSDK()
