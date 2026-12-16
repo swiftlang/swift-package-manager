@@ -13,7 +13,6 @@
 import Basics
 import Build
 import SPMBuildCore
-import XCBuildSupport
 import SwiftBuildSupport
 import PackageGraph
 import Workspace
@@ -76,38 +75,6 @@ private struct NativeBuildSystemFactory: BuildSystemFactory {
     }
 }
 
-private struct XcodeBuildSystemFactory: BuildSystemFactory {
-    let swiftCommandState: SwiftCommandState
-
-    func makeBuildSystem(
-        explicitProduct: String?,
-        enableAllTraits: Bool,
-        cacheBuildManifest: Bool,
-        productsBuildParameters: BuildParameters?,
-        toolsBuildParameters: BuildParameters?,
-        packageGraphLoader: (() async throws -> ModulesGraph)?,
-        outputStream: OutputByteStream?,
-        logLevel: Diagnostic.Severity?,
-        observabilityScope: ObservabilityScope?,
-        delegate: BuildSystemDelegate?
-    ) throws -> any BuildSystem {
-        return try XcodeBuildSystem(
-            buildParameters: productsBuildParameters ?? self.swiftCommandState.productsBuildParameters,
-            packageGraphLoader: packageGraphLoader ?? {
-                try await self.swiftCommandState.loadPackageGraph(
-                    explicitProduct: explicitProduct,
-                    enableAllTraits: enableAllTraits
-                )
-            },
-            outputStream: outputStream ?? self.swiftCommandState.outputStream,
-            logLevel: logLevel ?? self.swiftCommandState.logLevel,
-            fileSystem: self.swiftCommandState.fileSystem,
-            observabilityScope: observabilityScope ?? self.swiftCommandState.observabilityScope,
-            delegate: delegate
-        )
-    }
-}
-
 private struct SwiftBuildSystemFactory: BuildSystemFactory {
     let swiftCommandState: SwiftCommandState
 
@@ -156,7 +123,6 @@ extension SwiftCommandState {
         .init(providers: [
             .native: NativeBuildSystemFactory(swiftCommandState: self),
             .swiftbuild: SwiftBuildSystemFactory(swiftCommandState: self),
-            .xcode: XcodeBuildSystemFactory(swiftCommandState: self)
         ])
     }
 }

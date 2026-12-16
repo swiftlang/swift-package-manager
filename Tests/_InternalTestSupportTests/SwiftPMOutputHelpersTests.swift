@@ -130,7 +130,6 @@ struct SwiftPMOutputHelpersTests {
     @Test(
         arguments: [
             BuildSystemProvider.Kind.native,
-            BuildSystemProvider.Kind.xcode,
         ]
     )
     func deprecatedBuildSystemWarningIsExcluded(
@@ -298,16 +297,12 @@ struct SwiftPMOutputHelpersTests {
         let nativeDeprecation = Basics.Diagnostic.deprecatedBuildSystem(
             buildSystem: .native,
         ).message
-        let xcodeDeprecation = Basics.Diagnostic.deprecatedBuildSystem(
-            buildSystem: .xcode,
-        ).message
         let content = [
             "ld: warning: building for macOS, but linking with dylib 'libfoo' which was built for newer version 11",
             "something [logging] here",
             "Unable to locate libSwiftScan",
             "warning: oops: unable to find libclang",
             "warning: \(nativeDeprecation)",
-            "warning: \(xcodeDeprecation)",
         ].joined(separator: "\n")
 
         let filtered = filterSwiftPMOutput(

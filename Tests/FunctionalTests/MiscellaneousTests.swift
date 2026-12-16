@@ -408,7 +408,7 @@ struct MiscellaneousTestCase {
                 switch buildSystem {
                     case .native:
                         expectFileExists(at: binPath.appending(components: "Module_Name_1.build", "Foo.swift.o"))
-                    case .xcode, .swiftbuild:
+                    case .swiftbuild:
                         break
                 }
             }
@@ -810,7 +810,7 @@ struct MiscellaneousTestCase {
                         #expect(stderr.contains("Linking TestableExe1"))
                         #expect(stderr.contains("Linking TestableExe2"))
                         #expect(stderr.contains("Linking TestableExePackageTests"))
-                    case .swiftbuild, .xcode:
+                    case .swiftbuild:
                         break
                 }
                 #expect(stderr.contains("Build complete!"))
@@ -868,7 +868,7 @@ struct MiscellaneousTestCase {
                     #expect(stderr.contains("Linking TestableAsyncExe3"))
                     #expect(stderr.contains("Linking TestableAsyncExe4"))
                     #expect(stderr.contains("Linking TestableAsyncExePackageTests"))
-                case .swiftbuild, .xcode:
+                case .swiftbuild:
                     break
             }
             #expect(stderr.contains("Build complete!"))
@@ -1582,9 +1582,6 @@ struct MiscellaneousTestCase {
                     case .native:
                         let errors = stderr.components(separatedBy: .newlines).filter { !$0.contains("[logging] misuse") && !$0.isEmpty }
                                                                         .filter { !$0.contains("Unable to locate libSwiftScan") }
-                        #expect(errors == ["warning: \(Basics.Diagnostic.deprecatedBuildSystem(buildSystem: buildSystem).message)"])
-                    case  .xcode:
-                        let errors = stderr.components(separatedBy: .newlines)
                         #expect(errors == ["warning: \(Basics.Diagnostic.deprecatedBuildSystem(buildSystem: buildSystem).message)"])
                     case .swiftbuild:
                         break

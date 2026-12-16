@@ -396,7 +396,6 @@ struct ResourcesTests{
                     additionalComponents = switch buildSystem {
                         case .native: []
                         case .swiftbuild: ["Contents", "Resources"]
-                        case .xcode: [] // This test expectation was not validated
                     }
                 #else
                     additionalComponents = []

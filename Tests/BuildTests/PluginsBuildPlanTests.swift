@@ -96,9 +96,6 @@ struct PluginsBuildPlanTests {
                 pluginToolName = "plugintool-tool"
                 case .swiftbuild:
                 pluginToolName = "plugintool"
-                case .xcode:
-                pluginToolName = ""
-                Issue.record("Test has not been updated for this build system")
             }
             expectFileExists(at: hostBinPath.appending(pluginToolName))
             expectFileExists(at: hostDebugBinPath.appending("placeholder"))
@@ -165,10 +162,6 @@ struct PluginsBuildPlanTests {
                 case .swiftbuild:
                 pluginToolName = "plugintool"
                 pluginToolBinPath = targetBinPath
-                case .xcode:
-                pluginToolName = ""
-                pluginToolBinPath = AbsolutePath("/")
-                Issue.record("Test has not been updated for this build system")
             }
 
             expectFileExists(at: targetDebugBinPath.appending("placeholder"))

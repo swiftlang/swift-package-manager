@@ -63,8 +63,6 @@ struct ModuleAliasingFixtureTests {
                         expectFileExists(at: buildPath.appending(components: "Modules", file))
                     case .swiftbuild:
                         expectFileExists(at: buildPath.appending(components: file))
-                    case .xcode:
-                        Issue.record("expectations are not implemented")
                     }
                 }
                 _ = try await executeSwiftBuild(
@@ -111,8 +109,6 @@ struct ModuleAliasingFixtureTests {
                         expectFileExists(at: buildPath.appending(components: "Modules", file))
                     case .swiftbuild:
                         expectFileExists(at: buildPath.appending(components: file))
-                    case .xcode:
-                        Issue.record("expectations are not implemented")
                     }
                 }
                 _ = try await executeSwiftBuild(
@@ -162,8 +158,6 @@ struct ModuleAliasingFixtureTests {
                     expectFileExists(at: buildPath.appending(components: "Modules", file))
                 case .swiftbuild:
                     expectFileExists(at: buildPath.appending(components: file))
-                case .xcode:
-                    Issue.record("expectations are not implemented")
                 }
             }
 
@@ -213,8 +207,6 @@ struct ModuleAliasingFixtureTests {
                     expectFileExists(at: buildPath.appending(components: "Modules", file))
                 case .swiftbuild:
                     expectFileExists(at: buildPath.appending(components: file))
-                case .xcode:
-                    Issue.record("expectations are not implemented")
                 }
             }
             _ = try await executeSwiftBuild(

@@ -57,8 +57,6 @@ struct CFamilyTargetTestCase {
                     expectDirectoryContainsFile(dir: binPath, filename: "Foo.c.o")
                 case .swiftbuild:
                     break
-                case .xcode:
-                    Issue.record("Test expectations have not been implemented.")
                 }
             }
     }
@@ -90,8 +88,6 @@ struct CFamilyTargetTestCase {
                     expectDirectoryContainsFile(dir: binPath, filename: "Foo.c.o")
                 case .swiftbuild:
                     break
-                case .xcode:
-                    Issue.record("Test expectation have not been implemented.")
                 }
                 let path = try SwiftPM.packagePath(for: "Foo", packageRoot: packageRoot)
                 let actualTags = try await GitRepository(path: path).getTags()
@@ -129,8 +125,6 @@ struct CFamilyTargetTestCase {
                     expectDirectoryContainsFile(dir: binPath, filename: "UmbrellaHeader.c.o")
                 case .swiftbuild:
                     break
-                case .xcode:
-                    Issue.record("Test expectation have not been implemented.")
                 }
             }
         } when: {
@@ -192,8 +186,6 @@ struct CFamilyTargetTestCase {
                     expectDirectoryContainsFile(dir: binPath, filename: "Foo.c.o")
                 case .swiftbuild:
                     break
-                case .xcode:
-                    Issue.record("Test expectation ahve not been implemented.")
                 }
             }
     }
@@ -225,7 +217,7 @@ struct CFamilyTargetTestCase {
                 )
                 expectDirectoryContainsFile(dir: binPath, filename: "HelloWorldExample.m.o")
                 expectDirectoryContainsFile(dir: binPath, filename: "HelloWorldExample.m.o")
-            case .swiftbuild, .xcode:
+            case .swiftbuild:
                 // there aren't any specific expectations to look for
                 break
             }
@@ -263,7 +255,7 @@ struct CFamilyTargetTestCase {
                         buildSystem: data.buildSystem,
                     )
                     expectDirectoryContainsFile(dir: binPath, filename: "HeaderInclude.swiftmodule")
-                case .swiftbuild, .xcode:
+                case .swiftbuild:
                     // there aren't any specific expectations to look for
                     break
                 }
