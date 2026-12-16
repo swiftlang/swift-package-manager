@@ -105,6 +105,7 @@ public class RegistryDownloadsManager: AsyncCancellable {
             pendingLookups[lookupId] = lookupTask
             return lookupTask
         }
+        defer { self.pendingLookups.withLock { if $0[lookupId] == task { $0[lookupId] = nil } } }
         return try await task.value
     }
 
