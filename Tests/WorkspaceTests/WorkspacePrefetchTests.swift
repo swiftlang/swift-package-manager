@@ -68,6 +68,61 @@ final class WorkspacePrefetchTests: XCTestCase {
         XCTAssertNoDiagnostics(observability.diagnostics)
     }
 
+    /// Identities provided by a root package are not prefetched, from root manifests or from
+    /// Package.resolved, and a dependency shared by several roots is prefetched once.
+    func testPrefetchPackagesSkipsRootPackagesAndDuplicates() async throws {
+        let mockWorkspace = try await MockWorkspace(
+            sandbox: AbsolutePath("/tmp/ws/"),
+            fileSystem: InMemoryFileSystem(),
+            roots: [
+                MockPackage(
+                    name: "Foo",
+                    targets: [MockTarget(name: "Foo", dependencies: [
+                        .product(name: "Bar", package: "bar"),
+                        .product(name: "Baz", package: "baz"),
+                    ])],
+                    products: [MockProduct(name: "Foo", modules: ["Foo"])],
+                    dependencies: [
+                        .sourceControl(url: "https://scm.com/org/bar", requirement: .upToNextMajor(from: "1.0.0")),
+                        .sourceControl(url: "https://scm.com/org/baz", requirement: .upToNextMajor(from: "1.0.0")),
+                    ]
+                ),
+                MockPackage(name: "Bar", targets: [MockTarget(name: "Bar")], products: [MockProduct(name: "Bar", modules: ["Bar"])]),
+                MockPackage(
+                    name: "Qux",
+                    targets: [MockTarget(name: "Qux", dependencies: [.product(name: "Baz", package: "baz")])],
+                    products: [MockProduct(name: "Qux", modules: ["Qux"])],
+                    dependencies: [
+                        .sourceControl(url: "https://scm.com/org/baz", requirement: .upToNextMajor(from: "1.0.0")),
+                    ]
+                ),
+            ],
+            packages: [
+                MockPackage(name: "Bar", url: "https://scm.com/org/bar", targets: [MockTarget(name: "Bar")], products: [MockProduct(name: "Bar", modules: ["Bar"])], versions: ["1.0.0"]),
+                MockPackage(name: "Baz", url: "https://scm.com/org/baz", targets: [MockTarget(name: "Baz")], products: [MockProduct(name: "Baz", modules: ["Baz"])], versions: ["1.0.0"]),
+            ]
+        )
+
+        let workspace = try mockWorkspace.getOrCreateWorkspace()
+        let observability = ObservabilitySystem.makeForTesting()
+        let rootManifests = try await workspace.loadRootManifests(
+            packages: try ["Foo", "Bar", "Qux"].map { try mockWorkspace.pathToRoot(withName: $0) },
+            observabilityScope: observability.topScope
+        )
+
+        let prefetched = {
+            workspace.prefetchPackages(rootManifests: rootManifests, observabilityScope: observability.topScope)
+                .map(\.identity.description)
+        }
+
+        XCTAssertEqual(prefetched(), ["baz"])
+
+        try await mockWorkspace.checkPackageGraph(roots: ["Foo"]) { _, diagnostics in
+            XCTAssertNoDiagnostics(diagnostics)
+        }
+        XCTAssertEqual(prefetched(), ["baz"])
+    }
+
     /// Branch and revision dependencies in root manifests must NOT be
     /// prefetched — only exact/range version requirements are eligible.
     func testPrefetchPackagesSkipsBranchAndRevisionRootDeps() async throws {
