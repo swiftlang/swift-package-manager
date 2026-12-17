@@ -484,7 +484,6 @@ struct PackageRegistryCommandTests {
     func archiving(
         buildSystem: BuildSystemProvider.Kind,
     ) async throws {
-        let config = BuildConfiguration.debug
         let observability = ObservabilitySystem.makeForTesting()
 
         let packageIdentity = PackageIdentity.plain("org.package")
@@ -627,9 +626,9 @@ struct PackageRegistryCommandTests {
 
             let extractedPath = try await validatePackageArchive(at: archivePath)
             for name in secretFiles {
-                expectFileDoesNotExists(at: extractedPath.appending(component: name))
+                expectFileDoesNotExist(at: extractedPath.appending(component: name))
             }
-            expectFileDoesNotExists(at: extractedPath.appending(components: "Sources", "api.key"))
+            expectFileDoesNotExist(at: extractedPath.appending(components: "Sources", "api.key"))
         }
 
         // git repo: .gitattributes export-ignore must be honored
@@ -674,7 +673,7 @@ struct PackageRegistryCommandTests {
             let extractedPath = try await validatePackageArchive(at: archivePath)
             // `git archive` honors `export-ignore` for the file contents but still emits an
             // empty directory entry for `secret/`, so only its contents must be excluded.
-            expectFileDoesNotExists(at: extractedPath.appending(components: "secret", "data.txt"))
+            expectFileDoesNotExist(at: extractedPath.appending(components: "secret", "data.txt"))
             let secretDirectory = extractedPath.appending(component: "secret")
             if localFileSystem.isDirectory(secretDirectory) {
                 #expect(try localFileSystem.getDirectoryContents(secretDirectory).isEmpty)
@@ -720,9 +719,9 @@ struct PackageRegistryCommandTests {
 
             let extractedPath = try await validatePackageArchive(at: archivePath)
             for name in secretFiles {
-                expectFileDoesNotExists(at: extractedPath.appending(component: name))
+                expectFileDoesNotExist(at: extractedPath.appending(component: name))
             }
-            expectFileDoesNotExists(at: extractedPath.appending(components: "Sources", "api.key"))
+            expectFileDoesNotExist(at: extractedPath.appending(components: "Sources", "api.key"))
         }
 
         @discardableResult
@@ -1672,6 +1671,27 @@ struct PackageRegistryCommandTests {
         #expect(stdout.contains("--json"))
     }
 
+    @Test(arguments: [
+        (["--limit", "0"], "--limit must be at least 1"),
+        // `--offset -1` fails at parsing because `-1` looks like a flag; `=` reaches validation.
+        (["--offset=-1"], "--offset must not be negative"),
+    ])
+    func searchRejectsOutOfRangePaging(_ arguments: [String], expectedMessage: String) async throws {
+        let error = await #expect(throws: SwiftPMError.self) {
+            try await SwiftPM.Registry.execute(["search", "networking"] + arguments)
+        }
+        guard case .executionFailure(_, _, let stderr) = error else {
+            Issue.record("unexpected error: \(String(describing: error))")
+            return
+        }
+        #expect(stderr.contains(expectedMessage), "got: \(stderr)")
+    }
+
+    @Test func searchLeavesUpperLimitToTheRegistry() throws {
+        let search = try PackageRegistryCommand.Search.parse(["networking", "--limit", "500"])
+        #expect(search.limit == 500)
+    }
+
     @Test func interleavingRoundRobinsAcrossRegistries() {
         let registryA = Registry(url: URL("https://a.example.com"), supportsAvailability: true)
         let registryB = Registry(url: URL("https://b.example.com"), supportsAvailability: true)
@@ -1702,5 +1722,34 @@ struct PackageRegistryCommandTests {
 
         #expect(interleaved.map(\.result.identity) == ["a.one", "b.one", "a.two", "b.two", "a.three"])
         #expect(interleaved.map(\.registry.url.host) == ["a.example.com", "b.example.com", "a.example.com", "b.example.com", "a.example.com"])
+    }
+
+    @Test func pagingReportsLimitTheRegistryClampedTo() {
+        let registry = Registry(url: URL("https://a.example.com"), supportsAvailability: true)
+        let results = RegistryClient.SearchResults(results: [], total: 4, offset: 0, limit: 100)
+
+        let paging = PackageRegistryCommand.Search.reportedPaging([(registry, results)])
+
+        #expect(paging.limit == 100)
+    }
+
+    @Test func pagingReportsLargestLimitAcrossRegistries() {
+        let registryA = Registry(url: URL("https://a.example.com"), supportsAvailability: true)
+        let registryB = Registry(url: URL("https://b.example.com"), supportsAvailability: true)
+        let resultsA = RegistryClient.SearchResults(results: [], total: 0, offset: 0, limit: 100)
+        let resultsB = RegistryClient.SearchResults(results: [], total: 0, offset: 0, limit: 50)
+
+        let paging = PackageRegistryCommand.Search.reportedPaging([(registryB, resultsB), (registryA, resultsA)])
+
+        #expect(paging.limit == 100)
+    }
+
+    @Test func pagingReportsOffsetFromResults() {
+        let registry = Registry(url: URL("https://a.example.com"), supportsAvailability: true)
+        let results = RegistryClient.SearchResults(results: [], total: 40, offset: 30, limit: 10)
+
+        let paging = PackageRegistryCommand.Search.reportedPaging([(registry, results)])
+
+        #expect(paging.offset == 30)
     }
 }

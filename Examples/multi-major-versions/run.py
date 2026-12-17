@@ -10,7 +10,6 @@
 ## See http://swift.org/CONTRIBUTORS.txt for the list of Swift project authors
 ##
 ##===----------------------------------------------------------------------===##
-
 """Local "mini ecosystem" for exercising multiple-major-version resolution.
 
 Everything lives in a mirror directory of git repos (default

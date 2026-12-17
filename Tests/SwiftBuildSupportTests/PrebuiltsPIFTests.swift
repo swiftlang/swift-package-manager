@@ -22,7 +22,10 @@ import _InternalTestSupport
 @_spi(DontAdoptOutsideOfSwiftPMExposedForBenchmarksAndTestsOnly) @testable import PackageGraph
 @_spi(SwiftPMInternal) @testable import PackageModel
 
-@Suite struct PrebuiltsPIFTests {
+@Suite(
+    .disabled(if: PackageModel.Platform.prebuiltsHost == nil, "Prebuilts aren't supported on this host")
+)
+struct PrebuiltsPIFTests {
     let prebuiltLibrary = PrebuiltLibrary(
         identity: .plain("swift-syntax"),
         libraryName: "MacroSupport",

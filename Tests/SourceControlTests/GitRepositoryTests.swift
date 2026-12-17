@@ -220,6 +220,15 @@ class GitRepositoryTests: XCTestCase {
         let validHash = "0123456789012345678901234567890123456789"
         XCTAssertNotEqual(GitRepository.Hash(validHash), nil)
 
+        let validSHA256Hash = "0123456789012345678901234567890123456789012345678901234567890123"
+        XCTAssertNotEqual(GitRepository.Hash(validSHA256Hash), nil)
+
+        let invalidShortSHA256Hash = String(validSHA256Hash.dropLast())
+        XCTAssertEqual(GitRepository.Hash(invalidShortSHA256Hash), nil)
+
+        let invalidLongSHA256Hash = validSHA256Hash + "1"
+        XCTAssertEqual(GitRepository.Hash(invalidLongSHA256Hash), nil)
+
         let invalidHexHash = validHash + "1"
         XCTAssertEqual(GitRepository.Hash(invalidHexHash), nil)
 
@@ -292,6 +301,37 @@ class GitRepositoryTests: XCTestCase {
             XCTAssertEqual(funnyNamesTree.contents.map(\.name), [
                 "a\u{08}", "a\tb", "a\nb", "a\u{12}b", "a b", "a\"b", "a$b",
             ])
+        }
+    }
+
+    func testSHA256Repository() async throws {
+        try XCTSkipOnWindows(because: "The file names in this test are not portable to Windows")
+
+        try await testWithTemporaryDirectory { path in
+            let repositoryPath = path.appending("repo")
+            try makeDirectories(repositoryPath)
+            do {
+                try await AsyncProcess.checkNonZeroExit(
+                    args: Git.tool, "-C", repositoryPath.pathString, "init", "--object-format=sha256",
+                    environment: .init(Git.environmentBlock)
+                )
+            } catch {
+                throw XCTSkip("git does not support the SHA-256 object format, skipping test")
+            }
+            try localFileSystem.writeFileContents(repositoryPath.appending("file.swift"), string: "")
+            try localFileSystem.writeFileContents(repositoryPath.appending("a\tb"), string: "")
+
+            let repository = GitRepository(path: repositoryPath)
+            try repository.stageEverything()
+            try repository.commit()
+            try repository.tag(name: "1.0.0")
+
+            let revision = try repository.resolveRevision(tag: "1.0.0")
+            XCTAssertEqual(revision.identifier.count, 64)
+            XCTAssertEqual(Set(try repository.readTree(tag: "1.0.0").contents.map(\.name)), ["file.swift", "a\tb"])
+
+            let view = try repository.openFileView(revision: revision)
+            XCTAssertEqual(Set(try view.getDirectoryContents(.root)), ["file.swift", "a\tb"])
         }
     }
 

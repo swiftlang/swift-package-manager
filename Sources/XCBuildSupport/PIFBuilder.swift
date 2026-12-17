@@ -318,8 +318,8 @@ final class PackagePIFProjectBuilder: PIFProjectBuilder {
         // (including the Swift overlays).
         settings[.ENABLE_TESTING_SEARCH_PATHS] = "YES"
 
-        // XCTest search paths should only be specified for certain platforms (watchOS doesn't have XCTest).
-        for platform: PIF.BuildSettings.Platform in [.macOS, .iOS, .tvOS] {
+        // XCTest search paths should only be specified for certain platforms (DriverKit doesn't have XCTest).
+        for platform: PIF.BuildSettings.Platform in [.macOS, .iOS, .tvOS, .watchOS, .visionOS] {
             settings[.FRAMEWORK_SEARCH_PATHS, for: platform, default: ["$(inherited)"]]
                 .append("$(PLATFORM_DIR)/Developer/Library/Frameworks")
         }
@@ -1951,6 +1951,7 @@ extension PIF.BuildSettings.Platform {
         case .macOS: .macOS
         case .tvOS: .tvOS
         case .watchOS: .watchOS
+        case .visionOS: .visionOS
         case .driverKit: .driverKit
         default: nil
         }
