@@ -391,7 +391,7 @@ struct SwiftBuildSystemTests {
 
                 // AND we expect the build setting to be set correctly
                 let synthesizedArgs = try #require(buildSettings.overrides.synthesized)
-                #expect(synthesizedArgs.table["SWIFT_FORCE_STATIC_LINK_STDLIB"] == expectedValue)
+                #expect(synthesizedArgs.table["SWIFT_FORCE_STATIC_LINK_STDLIB[__destination_platform=YES]"] == expectedValue)
             }
         }
     }
