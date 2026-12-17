@@ -12,6 +12,7 @@
 
 import XCTest
 
+import Basics
 @testable import PackageModel
 
 final class PackageIdentityParserTests: XCTestCase {
@@ -27,4 +28,17 @@ final class PackageIdentityParserTests: XCTestCase {
         XCTAssertEqual(PackageIdentityParser("git@github.com/foo/bar/baz.git").description, "baz")
         XCTAssertEqual(PackageIdentityParser("/path/to/foo/bar/baz.git").description, "baz")
     }
+
+    #if os(Windows)
+    func testWindowsDriveRoot() throws {
+        XCTAssertEqual(PackageIdentityParser(#"X:\"#).description, "x")
+        XCTAssertEqual(PackageIdentityParser("X:/").description, "x")
+        XCTAssertEqual(PackageIdentityParser(#"X:\foo"#).description, "foo")
+
+        // The identity is used to name files, so it must not be able to redirect a path to another drive.
+        let directory = try AbsolutePath(validating: #"C:\tmp"#)
+        let identity = try PackageIdentity(path: AbsolutePath(validating: #"X:\"#))
+        XCTAssertEqual(directory.appending("\(identity)-manifest.exe").parentDirectory, directory)
+    }
+    #endif
 }
