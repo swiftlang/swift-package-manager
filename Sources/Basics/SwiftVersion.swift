@@ -58,7 +58,7 @@ public struct SwiftVersion: Sendable {
 extension SwiftVersion {
     /// The current version of the package manager.
     public static let current = SwiftVersion(
-        version: (6, 4, 4),
+        version: (6, 4, 5),
         isDevelopment: false,
         buildIdentifier: getBuildIdentifier()
     )
