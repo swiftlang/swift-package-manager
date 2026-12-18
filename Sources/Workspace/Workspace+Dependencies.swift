@@ -474,45 +474,139 @@ extension Workspace {
             )
         }
 
-        // Determine which packages actually need to be cloned or re-checked-out before
-        // touching the network. A package is "required" when workspace-state.json has no
-        // record of it, or when its recorded checkout state does not match the resolved pin
-        // in the Package.resolved.
-        //
-        // Computing this set first is important for --force-resolved-versions:
-        // 1) If all checkouts are already correct then the set of required dependencies is empty
-        //    and we skip both the prefetch and the checkout loops below
-        // 2) This avoids any network access even when .build/repositories/ is absent (e.g. after
-        //    moving the project to a different machine or container).
-        //
-        // Previously the prefetch loop ran over every resolved package unconditionally,
-        // which caused RepositoryManager.performLookup to call fetchAndPopulateCache for
-        // each one whenever the bare-repo cache (.build/repositories) was missing.
-        let dependencies = await state.dependencies
-        let requiredResolvedPackages = resolvedPackagesStore.resolvedPackages.values.filter { pin in
-            // also compare the location in case it has changed
-            guard let dependency = dependencies[comparingLocation: pin.packageRef] else {
-                return true
+        // Only pins reachable from the root manifests may be fetched or checked
+        // out. Reachability is discovered level by level: checking out a package
+        // makes its manifest available, which can make further (transitive) pins
+        // reachable. Pins that never become reachable belong to dependencies that
+        // were removed from the manifests.
+        var processedPinIdentities: Set<PackageIdentity> = []
+        var requiredIdentities: Set<PackageIdentity> = []
+        var currentManifests = try await self.loadDependencyManifests(
+            root: graphRoot,
+            automaticallyAddManagedDependencies: true,
+            observabilityScope: observabilityScope
+        )
+        while true {
+            requiredIdentities = Set(
+                try currentManifests.requiredPackages.map { $0.identity.withoutMajor() }
+            )
+            let reachablePins = resolvedPackagesStore.resolvedPackages.values.filter { pin in
+                requiredIdentities.contains(pin.packageRef.identity.withoutMajor())
+                    && !processedPinIdentities.contains(pin.packageRef.identity)
             }
-            switch dependency.state {
-            case .sourceControlCheckout(let checkoutState):
-                return !pin.state.equals(checkoutState)
-            case .registryDownload(let version, _):
-                return !pin.state.equals(version)
-            case .edited, .fileSystem, .custom:
-                return true
+            if reachablePins.isEmpty {
+                break
             }
+            processedPinIdentities.formUnion(reachablePins.map(\.packageRef.identity))
+
+            // Determine which packages actually need to be cloned or re-checked-out before
+            // touching the network. A package is "required" when workspace-state.json has no
+            // record of it, or when its recorded checkout state does not match the resolved pin
+            // in the Package.resolved.
+            //
+            // Computing this set first is important for --force-resolved-versions:
+            // 1) If all checkouts are already correct then the set of required dependencies is empty
+            //    and we skip both the prefetch and the checkout loops below
+            // 2) This avoids any network access even when .build/repositories/ is absent (e.g. after
+            //    moving the project to a different machine or container).
+            //
+            // Previously the prefetch loop ran over every resolved package unconditionally,
+            // which caused RepositoryManager.performLookup to call fetchAndPopulateCache for
+            // each one whenever the bare-repo cache (.build/repositories) was missing.
+            let dependencies = await state.dependencies
+            let requiredResolvedPackages = reachablePins.filter { pin in
+                // also compare the location in case it has changed
+                guard let dependency = dependencies[comparingLocation: pin.packageRef] else {
+                    return true
+                }
+                switch dependency.state {
+                case .sourceControlCheckout(let checkoutState):
+                    return !pin.state.equals(checkoutState)
+                case .registryDownload(let version, _):
+                    return !pin.state.equals(version)
+                case .edited, .fileSystem, .custom:
+                    return true
+                }
+            }
+
+            if requiredResolvedPackages.isEmpty {
+                // Everything reachable is already checked out at its pin, so the
+                // manifests above already cover the full transitive graph.
+                break
+            }
+
+            await self.prefetchAndCheckoutResolvedPackages(
+                requiredResolvedPackages,
+                observabilityScope: observabilityScope
+            )
+
+            currentManifests = try await self.loadDependencyManifests(
+                root: graphRoot,
+                automaticallyAddManagedDependencies: true,
+                observabilityScope: observabilityScope
+            )
         }
 
+        let removedPins = resolvedPackagesStore.resolvedPackages.values
+            .filter { !requiredIdentities.contains($0.packageRef.identity.withoutMajor()) }
+            .map(\.packageRef)
+            .sorted { $0.identity < $1.identity }
+
+        // Pins for removed dependencies make the resolved file out of date, even
+        // when every remaining constraint is satisfied by the other pins. Skip
+        // this when errors were already reported, as reachability may then be
+        // incomplete and the earlier error is the one to surface.
+        if !removedPins.isEmpty, !observabilityScope.errorsReported {
+            return (currentManifests, .required(reason: .removedPackages(packages: removedPins)))
+        }
+
+
+        try await self.updateBinaryArtifacts(
+            manifests: currentManifests,
+            addedOrUpdatedPackages: [],
+            observabilityScope: observabilityScope
+        )
+
+        // Update prebuilts
+        try await self.updatePrebuilts(
+            manifests: currentManifests,
+            addedOrUpdatedPackages: [],
+            observabilityScope: observabilityScope
+        )
+
+        // Update traits; validation check
+        try await self.validateUpdatedTraits(
+            manifests: currentManifests,
+            addedOrUpdatedPackages: [],
+            observabilityScope: observabilityScope
+        )
+
+
+        let precomputationResult = try await self.precomputeResolution(
+            root: graphRoot,
+            dependencyManifests: currentManifests,
+            resolvedPackagesStore: resolvedPackagesStore,
+            constraints: [],
+            observabilityScope: observabilityScope
+        )
+
+        return (currentManifests, precomputationResult)
+    }
+
+    /// Prefetches containers for, and checks out, the given resolved packages.
+    private func prefetchAndCheckoutResolvedPackages(
+        _ resolvedPackages: [ResolvedPackagesStore.ResolvedPackage],
+        observabilityScope: ObservabilityScope
+    ) async {
         // Prefetch containers for packages that need work, in parallel.
         //
         // RepositoryManager will deduplicate concurrent lookups for the same specifier,
         // so it is safe to fire these without additional coordination. We limit the set to
-        // requiredResolvedPackages so that packages with valid existing checkouts never
+        // resolvedPackages so that packages with valid existing checkouts never
         // trigger a bare-repo lookup (and therefore never trigger a network fetch when the
         // .build/repositories/ cache is unavailable).
         await withThrowingTaskGroup(of: Void.self) { taskGroup in
-            for resolvedPackage in requiredResolvedPackages {
+            for resolvedPackage in resolvedPackages {
                 let observabilityScope = observabilityScope.makeChildScope(
                     description: "requesting package containers",
                     metadata: resolvedPackage.packageRef.diagnosticsMetadata
@@ -547,7 +641,7 @@ extension Workspace {
 
         // Check out only the packages that are actually needed.
         await withThrowingTaskGroup(of: Void.self) { taskGroup in
-            for resolvedPackage in requiredResolvedPackages {
+            for resolvedPackage in resolvedPackages {
                 let observabilityScope = observabilityScope.makeChildScope(
                     description: "retrieving resolved package versions for dependencies",
                     metadata: resolvedPackage.packageRef.diagnosticsMetadata
@@ -574,42 +668,6 @@ extension Workspace {
                 }
             }
         }
-
-        let currentManifests = try await self.loadDependencyManifests(
-            root: graphRoot,
-            automaticallyAddManagedDependencies: true,
-            observabilityScope: observabilityScope
-        )
-        
-        try await self.updateBinaryArtifacts(
-            manifests: currentManifests,
-            addedOrUpdatedPackages: [],
-            observabilityScope: observabilityScope
-        )
-
-        // Update prebuilts
-        try await self.updatePrebuilts(
-            manifests: currentManifests,
-            addedOrUpdatedPackages: [],
-            observabilityScope: observabilityScope
-        )
-
-        // Update traits; validation check
-        try await self.validateUpdatedTraits(
-            manifests: currentManifests,
-            addedOrUpdatedPackages: [],
-            observabilityScope: observabilityScope
-        )
-
-        let precomputationResult = try await self.precomputeResolution(
-            root: graphRoot,
-            dependencyManifests: currentManifests,
-            resolvedPackagesStore: resolvedPackagesStore,
-            constraints: [],
-            observabilityScope: observabilityScope
-        )
-
-        return (currentManifests, precomputationResult)
     }
 
     /// Implementation of resolve(root:diagnostics:).

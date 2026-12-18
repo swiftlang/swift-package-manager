@@ -5738,6 +5738,130 @@ final class WorkspaceTests: XCTestCase {
         }
     }
 
+    // A pin for a dependency that is no longer declared anywhere in the graph
+    // makes Package.resolved out of date under --force-resolved-versions, and
+    // the removed package must not be fetched or checked out. Transitive pins
+    // (Baz, via Foo) remain valid.
+    func testForceResolvedVersionsDetectsRemovedDependencyPin() async throws {
+        let sandbox = AbsolutePath("/tmp/ws/")
+        let fs = InMemoryFileSystem()
+
+        let workspace = try await MockWorkspace(
+            sandbox: sandbox,
+            fileSystem: fs,
+            roots: [
+                MockPackage(
+                    name: "Root",
+                    targets: [
+                        MockTarget(name: "Root", dependencies: ["Foo"]),
+                    ],
+                    products: [],
+                    dependencies: [
+                        .sourceControl(path: "./Foo", requirement: .exact("1.0.0")),
+                    ]
+                ),
+            ],
+            packages: [
+                MockPackage(
+                    name: "Foo",
+                    targets: [
+                        MockTarget(name: "Foo", dependencies: ["Baz"]),
+                    ],
+                    products: [
+                        MockProduct(name: "Foo", modules: ["Foo"]),
+                    ],
+                    dependencies: [
+                        .sourceControl(path: "./Baz", requirement: .exact("1.0.0")),
+                    ],
+                    versions: ["1.0.0"]
+                ),
+                MockPackage(
+                    name: "Baz",
+                    targets: [
+                        MockTarget(name: "Baz"),
+                    ],
+                    products: [
+                        MockProduct(name: "Baz", modules: ["Baz"]),
+                    ],
+                    versions: ["1.0.0"]
+                ),
+                MockPackage(
+                    name: "Bar",
+                    targets: [
+                        MockTarget(name: "Bar"),
+                    ],
+                    products: [
+                        MockProduct(name: "Bar", modules: ["Bar"]),
+                    ],
+                    versions: ["1.0.0"]
+                ),
+            ]
+        )
+
+        try await workspace.checkPackageGraph(roots: ["Root"]) { _, diagnostics in
+            XCTAssertNoDiagnostics(diagnostics)
+        }
+        workspace.checkResolved { result in
+            result.check(dependency: "foo", at: .checkout(.version("1.0.0")))
+            result.check(dependency: "baz", at: .checkout(.version("1.0.0")))
+            result.check(notPresent: "bar")
+        }
+
+        // Simulate Bar having been removed from Package.swift without
+        // updating Package.resolved.
+        do {
+            let ws = try workspace.getOrCreateWorkspace()
+            let resolvedPackagesStore = try ws.resolvedPackagesStore.load()
+            let barPath = try workspace.pathToPackage(withName: "Bar")
+            let barRef = PackageReference.localSourceControl(
+                identity: PackageIdentity(path: barPath),
+                path: barPath
+            )
+            let barRepo = try XCTUnwrap(
+                workspace.repositoryProvider.specifierMap[RepositorySpecifier(path: barPath)]
+            )
+            let revision = try barRepo.resolveRevision(tag: "1.0.0")
+            resolvedPackagesStore.track(
+                packageRef: barRef,
+                state: .version("1.0.0", revision: revision.identifier),
+                scm: nil
+            )
+            try resolvedPackagesStore.saveState(toolsVersion: ToolsVersion.current, originHash: .none)
+        }
+
+        // Simulate a clean build directory.
+        try await workspace.closeWorkspace(resetState: true, resetResolvedFile: false)
+        workspace.repositoryProvider.fetchedMap.clear()
+        let checkoutsBefore = Set(workspace.repositoryProvider.checkoutsMap.get().keys)
+
+        await workspace.checkPackageGraphFailure(roots: ["Root"], forceResolvedVersions: true) { diagnostics in
+            testDiagnostics(diagnostics) { result in
+                result.check(
+                    diagnostic: .contains("an out-of-date resolved file was detected"),
+                    severity: .error
+                )
+            }
+        }
+
+        // The removed package was neither fetched nor checked out, while the
+        // reachable direct and transitive packages were.
+        XCTAssertFalse(
+            workspace.repositoryProvider.fetchedMap.get().keys.contains(where: { $0.basename == "Bar" }),
+            "removed dependency Bar should not be fetched"
+        )
+        let newCheckouts = Set(workspace.repositoryProvider.checkoutsMap.get().keys)
+            .subtracting(checkoutsBefore)
+        XCTAssertFalse(
+            newCheckouts.contains(where: { $0.pathString.contains("Bar") }),
+            "removed dependency Bar should not be checked out"
+        )
+        await workspace.checkManagedDependencies { result in
+            result.check(dependency: "foo", at: .checkout(.version("1.0.0")))
+            result.check(dependency: "baz", at: .checkout(.version("1.0.0")))
+            result.check(notPresent: "bar")
+        }
+    }
+
     // This verifies that the simplest possible loading APIs are available for package clients.
     func testSimpleAPI() async throws {
         try await testWithTemporaryDirectory { path in
