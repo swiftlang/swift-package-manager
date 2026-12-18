@@ -78,6 +78,105 @@ struct DependencyMapperTests {
         let resolved = try mappedFileSystemPath("Sibling", fileSystem: InMemoryFileSystem())
         #expect(resolved == parentPath.appending(component: "Sibling"))
     }
+
+    private func sourceControlDependency(
+        url: String,
+        name: String? = nil,
+        mirrors: [String: String] = [:]
+    ) throws -> PackageDependency {
+        let mapper = DefaultDependencyMapper(identityResolver: DefaultIdentityResolver(locationMapper: { mirrors[$0] ?? $0 }))
+        let dependency = MappablePackageDependency(
+            parentPackagePath: parentPath,
+            kind: .sourceControl(name: name, location: url, requirement: .exact("1.0.0")),
+            productFilter: .everything,
+            traits: nil
+        )
+        return try mapper.mappedDependency(dependency, fileSystem: InMemoryFileSystem())
+    }
+
+    @Test
+    func mirroredPackageNamesMapsRenamedDependencyToItsMirrorIdentity() throws {
+        let url = "https://scm.com/org/foo"
+        let names = PackageDependency.mirroredPackageNames(
+            declared: [try sourceControlDependency(url: url)],
+            mapped: [try sourceControlDependency(url: url, mirrors: [url: "https://scm.com/mirror/Foo-Mirror"])]
+        )
+        #expect(names == ["foo": "foo-mirror"])
+    }
+
+    @Test
+    func mirroredPackageNamesMapsRegistryMirrorToItsIdentity() throws {
+        let url = "https://scm.com/org/foo"
+        let names = PackageDependency.mirroredPackageNames(
+            declared: [try sourceControlDependency(url: url)],
+            mapped: [try sourceControlDependency(url: url, mirrors: [url: "org.foo"])]
+        )
+        #expect(names == ["foo": "org.foo"])
+    }
+
+    @Test
+    func mirroredPackageNamesIsEmptyWithoutMirrors() throws {
+        let dependency = try sourceControlDependency(url: "https://scm.com/org/foo")
+        #expect(PackageDependency.mirroredPackageNames(declared: [dependency], mapped: [dependency]).isEmpty)
+    }
+
+    @Test
+    func mirroredPackageNamesKeepsExplicitNameAcrossSourceControlMirror() throws {
+        let url = "https://scm.com/org/foo"
+        let names = PackageDependency.mirroredPackageNames(
+            declared: [try sourceControlDependency(url: url, name: "Foo")],
+            mapped: [try sourceControlDependency(url: url, name: "Foo", mirrors: [url: "https://scm.com/mirror/foo-mirror"])]
+        )
+        #expect(names.isEmpty)
+    }
+
+    @Test
+    func mirroredPackageNamesKeepsFirstOfDependenciesSharingAName() throws {
+        let first = "https://scm.com/a/foo"
+        let second = "https://scm.com/b/foo"
+        let mirrors = [first: "https://scm.com/mirror/foo-a", second: "https://scm.com/mirror/foo-b"]
+        let names = PackageDependency.mirroredPackageNames(
+            declared: [try sourceControlDependency(url: first), try sourceControlDependency(url: second)],
+            mapped: [
+                try sourceControlDependency(url: first, mirrors: mirrors),
+                try sourceControlDependency(url: second, mirrors: mirrors),
+            ]
+        )
+        #expect(names == ["foo": "foo-a"])
+    }
+
+    @Test
+    func identityResolverConformanceDoesNotNeedMappedIdentity() throws {
+        struct LocationOnlyResolver: IdentityResolver {
+            let base = DefaultIdentityResolver(locationMapper: { $0 == "https://scm.com/org/foo" ? "https://scm.com/mirror/foo-mirror" : $0 })
+
+            func resolveIdentity(for packageKind: PackageReference.Kind) throws -> PackageIdentity {
+                try base.resolveIdentity(for: packageKind)
+            }
+
+            func resolveIdentity(for url: SourceControlURL) throws -> PackageIdentity {
+                try base.resolveIdentity(for: url)
+            }
+
+            func resolveIdentity(for path: Basics.AbsolutePath) throws -> PackageIdentity {
+                try base.resolveIdentity(for: path)
+            }
+
+            func mappedLocation(for location: String) -> String {
+                base.mappedLocation(for: location)
+            }
+        }
+
+        let mapper = DefaultDependencyMapper(identityResolver: LocationOnlyResolver())
+        let dependency = MappablePackageDependency(
+            parentPackagePath: parentPath,
+            kind: .sourceControl(name: nil, location: "https://scm.com/org/foo", requirement: .exact("1.0.0")),
+            productFilter: .everything,
+            traits: nil
+        )
+        let mapped = try mapper.mappedDependency(dependency, fileSystem: InMemoryFileSystem())
+        #expect(mapped.identity == .plain("foo-mirror"))
+    }
 }
 
 // MARK: - Test FileSystem stub

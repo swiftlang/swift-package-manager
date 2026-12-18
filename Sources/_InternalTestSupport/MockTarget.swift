@@ -53,12 +53,13 @@ public struct MockTarget {
         self.pluginUsages = pluginUsages
     }
 
-    func convert(identityResolver: IdentityResolver) throws -> TargetDescription {
+    func convert(mirroredPackageNames: [String: String]) throws -> TargetDescription {
+        let dependencies = self.dependencies.map { $0.renamingPackage(using: mirroredPackageNames) }
         switch self.type {
         case .regular:
             return try TargetDescription(
                 name: self.name,
-                dependencies: self.dependencies.map{ try $0.convert(identityResolver: identityResolver) },
+                dependencies: dependencies,
                 path: self.path,
                 exclude: [],
                 sources: nil,
@@ -71,7 +72,7 @@ public struct MockTarget {
         case .test:
             return try TargetDescription(
                 name: self.name,
-                dependencies: self.dependencies.map{ try $0.convert(identityResolver: identityResolver) },
+                dependencies: dependencies,
                 path: self.path,
                 exclude: [],
                 sources: nil,
@@ -84,7 +85,7 @@ public struct MockTarget {
         case .binary:
             return try TargetDescription(
                 name: self.name,
-                dependencies: self.dependencies.map{ try $0.convert(identityResolver: identityResolver) },
+                dependencies: dependencies,
                 path: self.path,
                 url: self.url,
                 exclude: [],
@@ -98,7 +99,7 @@ public struct MockTarget {
         case .macro:
             return try TargetDescription(
                 name: self.name,
-                dependencies: self.dependencies.map{ try $0.convert(identityResolver: identityResolver) },
+                dependencies: dependencies,
                 path: self.path,
                 exclude: [],
                 sources: nil,
@@ -111,7 +112,7 @@ public struct MockTarget {
         case .executable:
             return try TargetDescription(
                 name: self.name,
-                dependencies: self.dependencies.map{ try $0.convert(identityResolver: identityResolver) },
+                dependencies: dependencies,
                 path: self.path,
                 exclude: [],
                 sources: nil,
@@ -124,7 +125,7 @@ public struct MockTarget {
         case .plugin:
             return try TargetDescription(
                 name: self.name,
-                dependencies: self.dependencies.map{ try $0.convert(identityResolver: identityResolver) },
+                dependencies: dependencies,
                 path: self.path,
                 exclude: [],
                 sources: nil,
@@ -134,22 +135,6 @@ public struct MockTarget {
                 pluginCapability: pluginCapability,
                 settings: self.settings,
             )
-        }
-    }
-}
-
-extension TargetDescription.Dependency {
-    func convert(identityResolver: IdentityResolver) throws -> Self {
-        switch self {
-        case .product(let name, let package, let moduleAliases, let condition):
-            return .product(
-                name: name,
-                package: try package.flatMap { try identityResolver.mappedIdentity(for: .plain($0)).description },
-                moduleAliases: moduleAliases,
-                condition: condition
-            )
-        default:
-            return self
         }
     }
 }
