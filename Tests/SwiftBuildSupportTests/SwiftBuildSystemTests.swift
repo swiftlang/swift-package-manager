@@ -355,19 +355,19 @@ struct SwiftBuildSystemTests {
         @Test(
             arguments: [
                 (shouldLinkStaticSwiftStdlib: true, expectedValue: "YES"),
-                (shouldLinkStaticSwiftStdlib: false, expectedValue: "NO"),
+                (shouldLinkStaticSwiftStdlib: false, expectedValue: nil),
             ]
         )
         func swiftStaticStdLibSettingIsSetCorrectly(
             shouldLinkStaticSwiftStdlib: Bool,
-            expectedValue: String
+            expectedValue: String?
         ) async throws {
             // GIVEN we have a non-darwin triple AND we want statically link Swift sdtlib or not
             let nonDarwinTriple = try Triple("i686-pc-windows-cygnus")
             try await withInstantiatedSwiftBuildSystem(
                 fromFixture: "PIFBuilder/Simple",
                 buildParameters: mockBuildParameters(
-                    destination: .host,
+                    destination: .target,
                     toolchain: try UserToolchain.default,
                     buildSystemKind: .swiftbuild,
                     shouldLinkStaticSwiftStdlib: shouldLinkStaticSwiftStdlib,
@@ -390,8 +390,9 @@ struct SwiftBuildSystemTests {
                 #expect(warnings.isEmpty)
 
                 // AND we expect the build setting to be set correctly
-                let synthesizedArgs = try #require(buildSettings.overrides.synthesized)
-                #expect(synthesizedArgs.table["SWIFT_FORCE_STATIC_LINK_STDLIB"] == expectedValue)
+                let settings = try #require(buildSettings.overrides.synthesized).table
+                #expect(settings["SWIFT_FORCE_STATIC_LINK_STDLIB"] == nil)
+                #expect(settings["SWIFT_FORCE_STATIC_LINK_STDLIB[__destination_platform=YES]"] == expectedValue)
             }
         }
     }
