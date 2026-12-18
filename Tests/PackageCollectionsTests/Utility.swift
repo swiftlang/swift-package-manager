@@ -29,7 +29,7 @@ func makeMockSources(count: Int = Int.random(in: 5 ... 10)) -> [PackageCollectio
     }
 }
 
-fileprivate let platforms: [PackageModel.Platform] = [.macOS, .iOS, .tvOS, .watchOS, .linux, .android, .windows, .wasi, .openbsd]
+fileprivate let platforms: [PackageModel.Platform] = [.macOS, .iOS, .tvOS, .watchOS, .linux, .android, .windows, .wasi, .openbsd, .freebsd]
 fileprivate let supportedPlatforms: [PackageModel.SupportedPlatform] = [
     .init(platform: .macOS, version: .init("10.15")),
     .init(platform: .iOS, version: .init("13")),

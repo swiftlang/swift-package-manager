@@ -71,11 +71,11 @@ public struct Platform: Equatable, Sendable {
     public static let openbsd: Platform = Platform(name: "openbsd")
 
     /// The FreeBSD platform.
-    @available(_PackageDescription, introduced: 999.0)
+    @available(_PackageDescription, introduced: 6.5)
     public static let freebsd: Platform = Platform(name: "freebsd")
 
     /// Any Apple platform.
-    @available(_PackageDescription, introduced: 999.0)
+    @available(_PackageDescription, introduced: 6.5)
     public static let anyAppleOS: Platform = Platform(name: "anyappleos")
 }
 
@@ -284,7 +284,7 @@ public struct SupportedPlatform: Equatable, Sendable {
     ///
     /// - Parameter version: The minimum deployment target that the package supports.
     /// - Returns: A `SupportedPlatform` instance.
-    @available(_PackageDescription, introduced: 999.0)
+    @available(_PackageDescription, introduced: 6.5)
     public static func anyAppleOS(_ version: SupportedPlatform.AnyAppleOSVersion) -> SupportedPlatform {
         return SupportedPlatform(platform: .anyAppleOS, version: version.version)
     }
@@ -295,7 +295,7 @@ public struct SupportedPlatform: Equatable, Sendable {
     /// - Parameter versionString: The minimum deployment target as a string
     ///     representation of two or three dot-separated integers, such as `26.0.1`.
     /// - Returns: A `SupportedPlatform` instance.
-    @available(_PackageDescription, introduced: 999.0)
+    @available(_PackageDescription, introduced: 6.5)
     public static func anyAppleOS(_ versionString: String) -> SupportedPlatform {
         return SupportedPlatform(platform: .anyAppleOS, version: SupportedPlatform.AnyAppleOSVersion(string: versionString).version)
     }
@@ -910,14 +910,14 @@ extension SupportedPlatform {
 
         /// The value that represents version 26.0 of all Apple platforms.
         ///
-        /// - Since: First available in PackageDescription 999.0.
-        @available(_PackageDescription, introduced: 999.0)
+        /// - Since: First available in PackageDescription 6.5.
+        @available(_PackageDescription, introduced: 6.5.0)
         public static let v26: AnyAppleOSVersion = .init(string: "26.0")
 
         /// The value that represents version 27.0 of all Apple platforms.
         ///
-        /// - Since: First available in PackageDescription 999.0.
-        @available(_PackageDescription, introduced: 999.0)
+        /// - Since: First available in PackageDescription 6.5.
+        @available(_PackageDescription, introduced: 6.5)
         public static let v27: AnyAppleOSVersion = .init(string: "27.0")
     }
 
