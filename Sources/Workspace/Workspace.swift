@@ -535,7 +535,7 @@ public class Workspace {
             configuration: registriesConfiguration,
             fingerprintStorage: fingerprints,
             fingerprintCheckingMode: FingerprintCheckingMode.map(configuration.fingerprintCheckingMode),
-            skipSignatureValidation: skipSignatureValidation,
+            skipSignatureValidation: skipSignatureValidation || configuration.skipSignatureValidation,
             signingEntityStorage: signingEntities,
             signingEntityCheckingMode: SigningEntityCheckingMode.map(configuration.signingEntityCheckingMode),
             authorizationProvider: registryAuthorizationProvider,
