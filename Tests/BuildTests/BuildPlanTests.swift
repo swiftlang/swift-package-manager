@@ -1008,6 +1008,9 @@ class BuildPlanTestCase: BuildSystemProviderTestCase {
                 )","\(
                 buildPath
                     .appending(components: "exe.build", "sources").escapedPathString
+                )","\(
+                buildPath
+                    .appending(components: "exe.build", "output-file-map.json").escapedPathString
                 )"]
                 """)
             )
@@ -1044,6 +1047,9 @@ class BuildPlanTestCase: BuildSystemProviderTestCase {
             )","\(swiftGetVersionFilePath.escapedPathString)","\(
                 buildPath
                     .appending(components: "exe.build", "sources").escapedPathString
+            )","\(
+                buildPath
+                    .appending(components: "exe.build", "output-file-map.json").escapedPathString
             )"]
             """))
         }
@@ -5688,6 +5694,9 @@ class BuildPlanTestCase: BuildSystemProviderTestCase {
         )","\(
             buildPath
                 .appending(components: "swiftlib.build", "sources").escapedPathString
+        )","\(
+            buildPath
+                .appending(components: "swiftlib.build", "output-file-map.json").escapedPathString
         )"]
             outputs: ["\(
                 buildPath.appending(components: "swiftlib.build", "lib.swift.o")

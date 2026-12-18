@@ -15,6 +15,7 @@ import Basics
 @testable import Commands
 @testable import CoreCommands
 import Foundation
+import LLBuildManifest
 import PackageGraph
 import PackageLoading
 import PackageModel
@@ -23,6 +24,7 @@ import SPMBuildCore
 import enum SWBUtil.PropertyList
 import enum SWBUtil.PropertyListItem
 import Testing
+import class TSCBasic.BufferedOutputByteStream
 import TSCTestSupport
 import Workspace
 
@@ -1616,6 +1618,20 @@ struct BuildCommandTestCases {
             ).stdout
             #expect(output.hasPrefix("digraph Jobs {"))
         }
+    }
+
+    @Test(
+        .tags(
+            .Feature.CommandLineArguments.PrintManifestJobGraph,
+        ),
+    )
+    func manifestJobGraphEscapesNodeNames() {
+        var manifest = LLBuildManifest()
+        manifest.addEntitlementPlistCommand(entitlement: #"a"b\c"#, outputPath: "/out.plist")
+        let stream = BufferedOutputByteStream()
+        var serializer = DOTManifestSerializer(manifest: manifest)
+        serializer.writeDOT(to: stream)
+        #expect(stream.bytes.description.contains(#"  "<a\"b\\c>" [fontsize=12];"#))
     }
 
     @Test(
