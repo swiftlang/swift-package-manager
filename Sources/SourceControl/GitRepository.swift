@@ -33,7 +33,7 @@ public import enum TSCUtility.Git
 // MARK: - GitShellHelper
 
 /// Helper for shelling out to `git`
-private struct GitShellHelper {
+struct GitShellHelper {
     private let cancellator: Cancellator
     private let cachedIsGitLFSInstalled = ThreadSafeBox<Bool?>()
 
@@ -562,13 +562,13 @@ public final class GitRepository: Repository, WorkingCheckout {
     public let path: AbsolutePath
 
     /// Concurrent queue to execute git cli on.
-    private let git: GitShellHelper
+    let git: GitShellHelper
 
     // lock to protect concurrent modifications to the repository
-    private let lock = NSLock()
+    let lock = NSLock()
 
     /// If this repo is a work tree repo (checkout) as opposed to a bare repo.
-    private let isWorkingRepo: Bool
+    let isWorkingRepo: Bool
 
     /// Dictionary for memoizing results of git calls that are not expected to change.
     private var cachedHashes = ThreadSafeKeyValueStore<String, Hash>()
@@ -587,7 +587,7 @@ public final class GitRepository: Repository, WorkingCheckout {
         self.init(git: git, path: path, isWorkingRepo: isWorkingRepo)
     }
 
-    fileprivate init(git: GitShellHelper, path: AbsolutePath, isWorkingRepo: Bool = true) {
+    init(git: GitShellHelper, path: AbsolutePath, isWorkingRepo: Bool = true) {
         self.git = git
         self.path = path
         self.isWorkingRepo = isWorkingRepo
@@ -606,7 +606,7 @@ public final class GitRepository: Repository, WorkingCheckout {
     /// path of the repository as the one to operate on.  The specified failure message is used only in case of error.
     /// This function waits for the invocation to finish and returns the output as a string.
     @discardableResult
-    private func callGit(
+    func callGit(
         _ args: String...,
         environment: Environment = .init(Git.environmentBlock),
         failureMessage: String = "",
@@ -1048,26 +1048,6 @@ public final class GitRepository: Repository, WorkingCheckout {
                 "-b",
                 newBranch,
                 failureMessage: "Couldn’t check out new branch ‘\(newBranch)’"
-            )
-        }
-    }
-
-    public func archive(to path: AbsolutePath) throws {
-        guard self.isWorkingRepo else {
-            throw InternalError("This operation is only valid in a working repository")
-        }
-
-        try self.lock.withLock {
-            try callGit(
-                "archive",
-                "--format",
-                "zip",
-                "--prefix",
-                "\(path.basenameWithoutExt)/",
-                "--output",
-                path.pathString,
-                "HEAD",
-                failureMessage: "Couldn’t create an archive"
             )
         }
     }

@@ -68,12 +68,24 @@ extension SwiftPackageCommand {
         fileSystem: FileSystem,
         cancellator: Cancellator?
     ) async throws {
+        let archiver = UniversalArchiver(fileSystem, cancellator)
+        // `zip` updates an existing archive in place, which would leave
+        // entries from a previous archive behind.
+        if fileSystem.exists(archivePath) {
+            try fileSystem.removeFileTree(archivePath)
+        }
         let gitRepositoryProvider = GitRepositoryProvider()
         if (try? gitRepositoryProvider.isValidDirectory(packageDirectory)) == true {
             let repository = GitRepository(path: packageDirectory, cancellator: cancellator)
-            try repository.archive(to: archivePath)
+            // Export `HEAD`, including submodule contents, into a staging
+            // directory named after the archive so the archive keeps its
+            // single top-level directory.
+            try await withTemporaryDirectory { temporaryDirectory in
+                let stagingDirectory = temporaryDirectory.appending(archivePath.basenameWithoutExt)
+                try await repository.export(to: stagingDirectory, archiver: archiver)
+                try await archiver.compress(directory: stagingDirectory, to: archivePath)
+            }
         } else {
-            let archiver = UniversalArchiver(fileSystem, cancellator)
             try await archiver.compress(directory: packageDirectory, to: archivePath)
         }
     }
