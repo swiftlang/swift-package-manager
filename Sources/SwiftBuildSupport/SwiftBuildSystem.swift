@@ -1415,11 +1415,12 @@ public final class SwiftBuildSystem: SPMBuildCore.BuildSystem {
             break
         }
 
-        if triple.isDarwin() && parameters.shouldLinkStaticSwiftStdlib {
-            self.observabilityScope.emit(Basics.Diagnostic.swiftBackDeployWarning)
-        } else {
-            settings["SWIFT_FORCE_STATIC_LINK_STDLIB[__destination_platform=YES]"] =
-                parameters.shouldLinkStaticSwiftStdlib ? "YES" : "NO"
+        if parameters.shouldLinkStaticSwiftStdlib {
+            if triple.isDarwin() {
+                self.observabilityScope.emit(Basics.Diagnostic.swiftBackDeployWarning)
+            } else {
+                settings["SWIFT_FORCE_STATIC_LINK_STDLIB[__destination_platform=YES]"] = "YES"
+            }
         }
 
         return settings
