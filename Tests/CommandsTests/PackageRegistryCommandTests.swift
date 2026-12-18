@@ -31,6 +31,7 @@ import Android
 
 import enum TSCBasic.JSON
 import struct Basics.AsyncProcessResult
+import struct TSCUtility.Version
 
 let defaultRegistryBaseURL = URL("https://packages.example.com")
 let customRegistryBaseURL = URL("https://custom.packages.example.com")
@@ -934,6 +935,153 @@ struct PackageRegistryCommandTests {
                 )
             }
         }
+    }
+
+    @Test(
+        .tags(
+            .TestSize.large,
+            .Feature.Command.PackageRegistry.Publish,
+        ),
+        .requiresWorkingDirectorySupport,
+        arguments: SupportedBuildSystemOnAllPlatforms,
+    )
+    func publishingWithOIDCTokenRequestsPublishToken(
+        buildSystem: BuildSystemProvider.Kind,
+    ) async throws {
+        try await withTemporaryDirectory { temporaryDirectory in
+            let (packageDirectory, workingDirectory) = try makePublishablePackage(in: temporaryDirectory)
+
+            let error = await #expect(throws: SwiftPMError.self) {
+                try await executeSwiftPackageRegistry(
+                    packageDirectory,
+                    extraArgs: [
+                        "publish",
+                        "test.my-package",
+                        "0.1.0",
+                        "--url=https://127.0.0.1:1",
+                        "--scratch-directory=\(workingDirectory.pathString)",
+                    ],
+                    env: ["SWIFT_OIDC_TOKEN": "oidc"],
+                    buildSystem: buildSystem,
+                )
+            }
+            guard case SwiftPMError.executionFailure(_, _, let stderr) = try #require(error) else {
+                Issue.record("Incorrect error was raised.")
+                return
+            }
+            #expect(stderr.contains("failed requesting a publish token"))
+        }
+    }
+
+    @Test(
+        .tags(
+            .TestSize.large,
+            .Feature.Command.PackageRegistry.Publish,
+        ),
+        .requiresWorkingDirectorySupport,
+        arguments: SupportedBuildSystemOnAllPlatforms,
+    )
+    func publishingWithOIDCTokenRefusesHTTPRegistry(
+        buildSystem: BuildSystemProvider.Kind,
+    ) async throws {
+        try await withTemporaryDirectory { temporaryDirectory in
+            let (packageDirectory, workingDirectory) = try makePublishablePackage(in: temporaryDirectory)
+
+            let error = await #expect(throws: SwiftPMError.self) {
+                try await executeSwiftPackageRegistry(
+                    packageDirectory,
+                    extraArgs: [
+                        "publish",
+                        "test.my-package",
+                        "0.1.0",
+                        "--url=http://packages.example.com",
+                        "--scratch-directory=\(workingDirectory.pathString)",
+                        "--allow-insecure-http",
+                        "--dry-run",
+                    ],
+                    env: ["SWIFT_OIDC_TOKEN": "oidc"],
+                    buildSystem: buildSystem,
+                )
+            }
+            guard case SwiftPMError.executionFailure(_, _, let stderr) = try #require(error) else {
+                Issue.record("Incorrect error was raised.")
+                return
+            }
+            #expect(stderr.contains("insecure HTTP URL: http://packages.example.com"))
+        }
+    }
+
+    @Test(
+        .tags(
+            .TestSize.small,
+            .Feature.Command.PackageRegistry.Publish,
+        ),
+    )
+    func publishTokenIsSentAsBearerEvenWhenRegistryUsesBasicAuth() async throws {
+        let registryURL = URL("https://packages.example.com")
+        let publishToken = "publish-\(UUID().uuidString)"
+        var storedConfiguration = RegistryConfiguration()
+        try storedConfiguration.add(authentication: .init(type: .basic), for: registryURL)
+
+        let sentAuthorization = SendableBox<[String]>([])
+        let httpClient = HTTPClient(implementation: { request, _ in
+            await sentAuthorization.set(request.headers.get("Authorization"))
+            return .init(statusCode: 201, headers: .init([.init(name: "Content-Version", value: "1")]))
+        })
+
+        let authorization = try PackageRegistryCommand.Publish.authorization(
+            publishToken: publishToken,
+            registryURL: registryURL,
+            configuration: storedConfiguration
+        )
+        let registryClient = RegistryClient(
+            configuration: authorization.configuration,
+            fingerprintStorage: .none,
+            fingerprintCheckingMode: .strict,
+            skipSignatureValidation: false,
+            signingEntityStorage: .none,
+            signingEntityCheckingMode: .strict,
+            authorizationProvider: authorization.provider,
+            customHTTPClient: httpClient,
+            delegate: .none,
+            checksumAlgorithm: MockHashAlgorithm()
+        )
+
+        try await withTemporaryDirectory { temporaryDirectory in
+            let archivePath = temporaryDirectory.appending("archive.zip")
+            try localFileSystem.writeFileContents(archivePath, string: "archive")
+            _ = try await registryClient.publish(
+                registryURL: registryURL,
+                packageIdentity: .plain("mona.LinkedList"),
+                packageVersion: Version(1, 0, 0),
+                packageArchive: archivePath,
+                packageMetadata: .none,
+                signature: .none,
+                metadataSignature: .none,
+                signatureFormat: .none,
+                fileSystem: localFileSystem,
+                observabilityScope: ObservabilitySystem.NOOP
+            )
+        }
+
+        #expect(await sentAuthorization.value == ["Bearer \(publishToken)"])
+    }
+
+    private func makePublishablePackage(
+        in temporaryDirectory: AbsolutePath
+    ) throws -> (packageDirectory: AbsolutePath, workingDirectory: AbsolutePath) {
+        let packageDirectory = temporaryDirectory.appending("MyPackage")
+        try localFileSystem.createDirectory(packageDirectory)
+        try InitPackage(
+            name: "MyPackage",
+            packageType: .executable,
+            destinationPath: packageDirectory,
+            fileSystem: localFileSystem
+        ).writePackageStructure()
+
+        let workingDirectory = temporaryDirectory.appending(component: UUID().uuidString)
+        try localFileSystem.createDirectory(workingDirectory)
+        return (packageDirectory, workingDirectory)
     }
 
     @Test(

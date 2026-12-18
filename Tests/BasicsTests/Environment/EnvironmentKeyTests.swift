@@ -49,6 +49,7 @@ struct EnvironmentKeyTests {
             ConfigurableEnvVar.SWIFTPM_REGISTRY_LOGIN,
             ConfigurableEnvVar.SWIFTPM_REGISTRY_PASSWORD,
             ConfigurableEnvVar.SWIFTPM_REGISTRY_TOKEN,
+            ConfigurableEnvVar.SWIFT_OIDC_TOKEN,
             ConfigurableEnvVar.SWIFTPM_BUILD_SBOM_SPEC,
             ConfigurableEnvVar.SWIFTPM_BUILD_SBOM_FILTER,
             ConfigurableEnvVar.SWIFTPM_BUILD_SBOM_OUTPUT_DIR,
