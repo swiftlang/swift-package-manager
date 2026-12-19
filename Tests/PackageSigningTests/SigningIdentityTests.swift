@@ -14,7 +14,7 @@ import Foundation
 import Testing
 import XCTest
 
-import _CryptoExtras // For RSA
+import CryptoExtras // For RSA
 import Basics
 import Crypto
 @testable import PackageSigning

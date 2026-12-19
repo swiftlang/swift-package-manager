@@ -18,11 +18,11 @@ public import PackageCollectionsModel
 import SwiftASN1
 
 #if USE_IMPL_ONLY_IMPORTS
-@_implementationOnly import _CryptoExtras
+@_implementationOnly import CryptoExtras
 @_implementationOnly import Crypto
 @_implementationOnly import X509
 #else
-import _CryptoExtras
+import CryptoExtras
 import Crypto
 import X509
 #endif

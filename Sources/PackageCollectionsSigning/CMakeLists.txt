@@ -21,7 +21,7 @@ target_link_libraries(PackageCollectionsSigning PUBLIC
   Basics
   PackageCollectionsModel
   Crypto
-  _CryptoExtras
+  CryptoExtras
   SwiftASN1
   X509)
 if(NOT APPLE)
