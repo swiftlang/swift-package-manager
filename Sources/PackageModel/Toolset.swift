@@ -168,7 +168,6 @@ extension Toolset {
             .cxxCompiler: .init(extraCLIOptions: buildFlags.cxxCompilerFlags.rawFlags),
             .swiftCompiler: .init(extraCLIOptions: buildFlags.swiftCompilerFlags.rawFlags),
             .linker: .init(extraCLIOptions: buildFlags.linkerFlags.rawFlags),
-            .xcbuild: .init(extraCLIOptions: buildFlags.xcbuildFlags ?? []),
         ]
     }
 }

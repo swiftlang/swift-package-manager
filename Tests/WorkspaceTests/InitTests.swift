@@ -134,9 +134,6 @@ struct InitTests {
                     expectedOutput = ["Modules", "Foo.swiftmodule"]
                     case .swiftbuild:
                     expectedOutput = ["Foo.swiftmodule"]
-                    case .xcode:
-                    expectedOutput = ["Foo.swiftmodule"]
-                    Issue.record("Test expectation is not implemented")
                 }
                 let expectedFile = binPath.appending(components: expectedOutput)
 
@@ -250,9 +247,6 @@ struct InitTests {
                     expectedOutput = ["Modules", "Foo.swiftmodule"]
                     case .swiftbuild:
                     expectedOutput = ["Foo.swiftmodule"]
-                    case .xcode:
-                    expectedOutput = ["Foo.swiftmodule"]
-                    Issue.record("Test expectation is not implemented")
                 }
                 let expectedFile = binPath.appending(components: expectedOutput)
                 expectFileExists(at: expectedFile)
@@ -466,9 +460,6 @@ struct InitTests {
                     expectedFile = binPath.appending(components: ["Modules", "some_package.swiftmodule"])
                     case .swiftbuild:
                     expectedFile = binPath.appending("some_package.swiftmodule")
-                    case .xcode:
-                    expectedFile = binPath.appending("some_package.swiftmodule")
-                    Issue.record("Test expectation is not implemented")
                 }
 
                 expectFileExists(at: expectedFile)

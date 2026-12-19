@@ -13,7 +13,7 @@
 public import struct SPMBuildCore.BuildSystemProvider
 public import enum PackageModel.BuildConfiguration
 
-public var SupportedBuildSystemOnAllPlatforms: [BuildSystemProvider.Kind] = BuildSystemProvider.Kind.allCases.filter { $0 != .xcode }
+public var SupportedBuildSystemOnAllPlatforms: [BuildSystemProvider.Kind] = BuildSystemProvider.Kind.allCases
 
 public struct BuildData {
     public let buildSystem: BuildSystemProvider.Kind

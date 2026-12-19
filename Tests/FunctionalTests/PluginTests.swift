@@ -59,8 +59,6 @@ struct PluginTests {
                 #expect(stdout.contains("Build of product 'MyLocalTool' complete!"), "stdout:\n\(stdout)")
             case .swiftbuild:
                 #expect(stdout.contains("Build complete!"), "stdout:\n\(stdout)")
-            case .xcode:
-                Issue.record("Test expectations must be defined.")
             }
         }
     }
@@ -115,8 +113,6 @@ struct PluginTests {
                 #expect(stdout.contains("Build of product 'MyTool' complete!"), "stdout:\n\(stdout)")
             case .swiftbuild:
                 #expect(stdout.contains("Build complete!"), "stdout:\n\(stdout)")
-                case .xcode:
-                Issue.record("Test expectations must be defined.")
             }
         }
     }
@@ -148,8 +144,6 @@ struct PluginTests {
                 #expect(stdout.contains("Build of product 'MyOtherLocalTool' complete!"), "stdout:\n\(stdout)")
             case .swiftbuild:
                 #expect(stdout.contains("Build complete!"), "stdout:\n\(stdout)")
-            case .xcode:
-                Issue.record("Test expectations must be defined.")
             }
         }
     }
@@ -177,8 +171,6 @@ struct PluginTests {
                 #expect(stdout.contains("Build complete!"), "stdout:\n\(stdout)")
             case .swiftbuild:
                 #expect(stdout.contains("Build complete!"), "stdout:\n\(stdout)")
-            case .xcode:
-                Issue.record("Test expectations must be defined.")
             }
         }
     }
@@ -238,8 +230,6 @@ struct PluginTests {
                 #expect(stdout.contains("Build complete!"), "stdout:\n\(stdout)")
             case .swiftbuild:
                 #expect(stdout.contains("Build complete!"), "stdout:\n\(stdout)")
-            case .xcode:
-                Issue.record("Test expectations must be defined.")
             }
         }
     }
@@ -266,8 +256,6 @@ struct PluginTests {
                 #expect(stdout.contains("Build complete!"), "stdout:\n\(stdout)")
             case .swiftbuild:
                 #expect(stdout.contains("Build complete!"), "stdout:\n\(stdout)")
-            case .xcode:
-                Issue.record("Test expectations must be defined.")
             }
         }
     }
@@ -281,7 +269,7 @@ struct PluginTests {
     ) async throws {
         try await fixture(name: "Miscellaneous/Plugins/ContrivedTestPlugin") { fixturePath in
             let buildSpecificArgs: [String] = switch buildSystem {
-                case .native, .xcode:
+                case .native:
                     []
                 case .swiftbuild:
                     ["--disable-sandbox"]
@@ -300,8 +288,6 @@ struct PluginTests {
                 #expect(stdout.contains("Build of product 'MyLocalTool' complete!"), "stdout:\n\(stdout)")
             case .swiftbuild:
                 #expect(stdout.contains("Build complete!"), "stdout:\n\(stdout)")
-            case .xcode:
-                Issue.record("Test expectations must be defined.")
             }
         }
     }
@@ -327,8 +313,6 @@ struct PluginTests {
                 #expect(stdout.contains("Build of product 'MyLocalTool' complete!"), "stdout:\n\(stdout)")
             case .swiftbuild:
                 #expect(stdout.contains("Build complete!"), "stdout:\n\(stdout)")
-            case .xcode:
-                Issue.record("Test expectations must be defined.")
             }
         }
     }
@@ -352,8 +336,6 @@ struct PluginTests {
                 #expect(stdout.contains("Build of product 'MyLocalTool' complete!"), "stdout:\n(stdout)")
             case .swiftbuild:
                 #expect(stdout.contains("Build complete!"), "stdout:\n\(stdout)")
-            case .xcode:
-                Issue.record("Test has no expectation for \(buildSystem)")
             }
         }
     }
@@ -379,8 +361,6 @@ struct PluginTests {
                 #expect(stdout.contains("Build of product 'MyLocalTool' complete!"), "stdout:\n\(stdout)")
             case .swiftbuild:
                 #expect(stdout.contains("Build complete!"), "stdout:\n\(stdout)")
-            case .xcode:
-                Issue.record("Test expectations must be defined.")
             }
         }
     }
@@ -836,7 +816,7 @@ struct PluginTests {
                 #expect(stderr.contains("Linking LocalTool"), "stdout:\n\(stderr)\n\(stdout)")
                 #expect(stderr.contains("Linking ImpliedLocalTool"), "stdout:\n\(stderr)\n\(stdout)")
                 #expect(stderr.contains("Build of product 'ImpliedLocalTool' complete!"), "stdout:\n\(stderr)\n\(stdout)")
-            case .swiftbuild, .xcode:
+            case .swiftbuild:
                 // There are nothing specific to expect
                 break
             }
@@ -1512,8 +1492,6 @@ struct PluginTests {
                 #expect("\(error)".contains("You don’t have permission to save the file “generated” in the folder “MyLibrary”."))
             case .swiftbuild:
                 #expect("\(error)".contains("Operation not permitted"))
-            case .xcode:
-                Issue.record("Test expected have not been considered")
             }
         }
 
@@ -1548,8 +1526,6 @@ struct PluginTests {
                 #expect(stdout.contains("Hello, Build Tool Plugin!"), "stdout:\n\(stdout)")
             case .swiftbuild:
                 #expect(stderr.contains("Hello, Build Tool Plugin!"), "stderr:\n\(stderr)")
-            case .xcode:
-                Issue.record("Test expected have not been considered")
             }
         }
     }
@@ -1577,8 +1553,6 @@ struct PluginTests {
                 #expect(stdout.contains("Build complete!"), "stdout:\n\(stdout)")
             case .swiftbuild:
                 #expect(stdout.contains("Build complete!"), "stdout:\n\(stdout)")
-            case .xcode:
-                Issue.record("Test expected have not been considered")
             }
         }
     }
@@ -1673,8 +1647,6 @@ struct PluginTests {
                 #expect(stdout.contains("Build complete!"), "stdout:\n\(stdout)")
             case .swiftbuild:
                 #expect(stdout.contains("Build complete!"), "stdout:\n\(stdout)")
-            case .xcode:
-                Issue.record("Test expected have not been considered")
             }
         }
     }
@@ -1694,7 +1666,7 @@ struct PluginTests {
     ) async throws {
         try await fixture(name: "Miscellaneous/Plugins/MySourceGenPlugin") { fixturePath in
             let buildArgs: [String] = switch buildSystem {
-                case .native, .xcode: []
+                case .native: []
                 case .swiftbuild: ["-v"]
             }
             let (stdout, stderr) = try await executeSwiftBuild(
@@ -1714,8 +1686,6 @@ struct PluginTests {
                 #expect(stdout.contains("MySourceGenBuildTool-product"), "stdout:\n\(stdout)\nstderr:\n\(stderr)")
                 #expect(stdout.contains("Creating foo.swift from foo.dat"), "stdout:\n\(stdout)\nstderr:\n\(stderr)")
                 #expect(stdout.contains("Build complete!"), "stdout:\n\(stdout)\nstderr:\n\(stderr)")
-            case .xcode:
-                Issue.record("Test expected have not been considered")
             }
         }
     }

@@ -152,11 +152,7 @@ extension SwiftCommand {
 
         swiftCommandState.releaseLockIfNeeded()
 
-        if globalOptions.build._buildSystem != .swiftbuild {
-            swiftCommandState.observabilityScope.emit(
-                .deprecatedBuildSystem(buildSystem: globalOptions.build._buildSystem)
-            )
-        }
+        globalOptions.build.emitDeprecationWarnings(to: swiftCommandState.observabilityScope)
         // wait for all observability items to process
         swiftCommandState.waitForObservabilityEvents(timeout: .now() + 5)
 
@@ -270,11 +266,7 @@ extension AsyncSwiftCommand {
 
         swiftCommandState.releaseLockIfNeeded()
 
-        if globalOptions.build._buildSystem != .swiftbuild {
-            swiftCommandState.observabilityScope.emit(
-                .deprecatedBuildSystem(buildSystem: globalOptions.build._buildSystem)
-            )
-        }
+        globalOptions.build.emitDeprecationWarnings(to: swiftCommandState.observabilityScope)
 
         // wait for all observability items to process
         swiftCommandState.waitForObservabilityEvents(timeout: .now() + 5)
@@ -1463,7 +1455,7 @@ public final class SwiftCommandState {
 extension BuildSystemProvider.Kind {
     fileprivate var shouldCreateMultipleTestProducts: Bool {
         switch self {
-        case .xcode, .swiftbuild:
+        case .swiftbuild:
             return true
         case .native:
             return false
@@ -1472,8 +1464,6 @@ extension BuildSystemProvider.Kind {
 
     fileprivate func additionalFileRules(targetTriple: Triple) -> [FileRuleDescription] {
         switch self {
-        case .xcode:
-            FileRuleDescription.xcbuildFileTypes
         case .swiftbuild:
             FileRuleDescription.swiftBuildFileTypes(targetTriple: targetTriple)
         case .native:

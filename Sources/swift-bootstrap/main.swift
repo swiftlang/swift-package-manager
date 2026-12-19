@@ -25,7 +25,6 @@ import PackageGraph
 import PackageLoading
 public import PackageModel
 import SPMBuildCore
-import XCBuildSupport
 import SwiftBuildSupport
 
 import struct TSCBasic.KeyedPair
@@ -93,9 +92,9 @@ struct SwiftBootstrapBuildTool: AsyncParsableCommand {
     @Option(name: .customLong("Xxcbuild", withSingleDash: true),
             parsing: .unconditionalSingleValue,
             help: ArgumentHelp(
-                "Pass flag through to the Xcode build system invocations.",
+                "Ignored; `--build-system xcode` is no longer supported.",
                 visibility: .hidden))
-    public var xcbuildFlags: [String] = []
+    var _ignoredXcbuildFlags: [String] = []
 
     @Option(name: .customLong("Xbuild-tools-swiftc", withSingleDash: true),
             parsing: .unconditionalSingleValue,
@@ -162,8 +161,7 @@ struct SwiftBootstrapBuildTool: AsyncParsableCommand {
             cCompilerFlags: self.cCompilerFlags.constructBuildFlags(source: .commandLineOptions),
             cxxCompilerFlags: self.cxxCompilerFlags.constructBuildFlags(source: .commandLineOptions),
             swiftCompilerFlags: self.swiftCompilerFlags.constructBuildFlags(source: .commandLineOptions),
-            linkerFlags: self.linkerFlags.constructBuildFlags(source: .commandLineOptions),
-            xcbuildFlags: self.xcbuildFlags
+            linkerFlags: self.linkerFlags.constructBuildFlags(source: .commandLineOptions)
         )
     }
 
@@ -188,6 +186,10 @@ struct SwiftBootstrapBuildTool: AsyncParsableCommand {
                     print(diagnostics)
                 }
             }, outputStream: stdoutStream, logLevel: .debug).topScope
+
+            if !self._ignoredXcbuildFlags.isEmpty {
+                observabilityScope.emit(.ignoredXcbuildFlags)
+            }
 
             guard let cwd: AbsolutePath = fileSystem.currentWorkingDirectory else {
                 observabilityScope.emit(error: "couldn't determine the current working directory")
@@ -422,16 +424,6 @@ struct SwiftBootstrapBuildTool: AsyncParsableCommand {
                     traitConfiguration: nil,
                     additionalFileRules: [],
                     pkgConfigDirectories: [],
-                    outputStream: TSCBasic.stdoutStream,
-                    logLevel: logLevel,
-                    fileSystem: self.fileSystem,
-                    observabilityScope: self.observabilityScope,
-                    delegate: nil
-                )
-            case .xcode:
-                return try XcodeBuildSystem(
-                    buildParameters: buildParameters,
-                    packageGraphLoader: asyncUnsafePackageGraphLoader,
                     outputStream: TSCBasic.stdoutStream,
                     logLevel: logLevel,
                     fileSystem: self.fileSystem,

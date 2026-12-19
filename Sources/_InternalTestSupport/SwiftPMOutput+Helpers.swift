@@ -49,9 +49,6 @@ public func filterSwiftPMOutput(
         .filter {
                 !$0.contains(Basics.Diagnostic.deprecatedBuildSystem(buildSystem: .native).message)
         }
-        .filter {
-                !$0.contains(Basics.Diagnostic.deprecatedBuildSystem(buildSystem: .xcode).message)
-        }
 
     return contentArray.map { String($0) }
 }

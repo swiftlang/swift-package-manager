@@ -18,6 +18,8 @@ public import var Basics.localFileSystem
 public import enum Basics.TestingLibrary
 public import struct Basics.Triple
 public import struct Basics.Environment
+import struct Basics.Diagnostic
+import class Basics.ObservabilityScope
 
 public import struct Foundation.URL
 
@@ -502,11 +504,11 @@ public struct BuildOptions: ParsableArguments {
         name: .customLong("Xxcbuild", withSingleDash: true),
         parsing: .unconditionalSingleValue,
         help: ArgumentHelp(
-            "Pass flag through to the Xcode build system invocations.",
+            "Ignored; `--build-system xcode` is no longer supported.",
             visibility: .hidden
         )
     )
-    public var xcbuildFlags: [String] = []
+    var _ignoredXcbuildFlags: [String] = []
 
     @Option(
         name: .customLong("Xbuild-tools-swiftc", withSingleDash: true),
@@ -543,8 +545,7 @@ public struct BuildOptions: ParsableArguments {
             cCompilerFlags: self.cCompilerFlags.constructBuildFlags(source: .commandLineOptions),
             cxxCompilerFlags: self.cxxCompilerFlags.constructBuildFlags(source: .commandLineOptions),
             swiftCompilerFlags: self.swiftCompilerFlags.constructBuildFlags(source: .commandLineOptions),
-            linkerFlags: self.linkerFlags.constructBuildFlags(source: .commandLineOptions),
-            xcbuildFlags: self.xcbuildFlags
+            linkerFlags: self.linkerFlags.constructBuildFlags(source: .commandLineOptions)
         )
     }
 
@@ -640,7 +641,11 @@ public struct BuildOptions: ParsableArguments {
         name: .customLong("build-system"),
         help: "Specify the build system to use.",
     )
-    var _buildSystem: BuildSystemProvider.Kind = .swiftbuild
+    var _buildSystemArgument: BuildSystemArgument = .supported(.swiftbuild)
+
+    var _buildSystem: BuildSystemProvider.Kind {
+        self._buildSystemArgument.kind ?? .swiftbuild
+    }
 
     /// The Debug Information Format to use.
     @Option(name: .customLong("debug-info-format", withSingleDash: true), help: "The Debug Information Format to use.")
@@ -661,10 +666,10 @@ public struct BuildOptions: ParsableArguments {
 
     public var buildSystem: BuildSystemProvider.Kind {
         switch self._buildSystem {
-        case .swiftbuild, .xcode:
+        case .swiftbuild:
             return self._buildSystem
         case .native:
-            // Maintain legacy behavior and force use of the Xcode build system if we want to build more than one arch.
+            // Multi-arch builds are not supported by `.native`. For backwards compatibility we silently fall back to `.swiftbuild`
             return self.architectures.count > 1 ? .swiftbuild : .native
         }
     }
@@ -777,6 +782,66 @@ public struct BuildOptions: ParsableArguments {
         help: "Whether or not to strip debug symbols from the final binary.",
     )
     public var stripProducts: Bool?
+
+    public func validate() throws {
+        if case .removed(let name) = self._buildSystemArgument {
+            throw ValidationError(
+                "'--build-system \(name)' is no longer supported; use '--build-system \(BuildSystemProvider.Kind.swiftbuild)' instead."
+            )
+        }
+    }
+
+    func emitDeprecationWarnings(to observabilityScope: ObservabilityScope) {
+        if self._buildSystem != .swiftbuild {
+            observabilityScope.emit(.deprecatedBuildSystem(buildSystem: self._buildSystem))
+        }
+        if !self._ignoredXcbuildFlags.isEmpty {
+            observabilityScope.emit(.ignoredXcbuildFlags)
+        }
+    }
+
+    enum BuildSystemArgument: ExpressibleByArgument {
+        case supported(BuildSystemProvider.Kind)
+        case removed(String)
+
+        private static let removedBuildSystems: Set<String> = ["xcode"]
+
+        init?(argument: String) {
+            if let kind = BuildSystemProvider.Kind(argument: argument) {
+                self = .supported(kind)
+            } else if Self.removedBuildSystems.contains(argument) {
+                self = .removed(argument)
+            } else {
+                return nil
+            }
+        }
+
+        var kind: BuildSystemProvider.Kind? {
+            switch self {
+            case .supported(let kind): kind
+            case .removed: nil
+            }
+        }
+
+        var defaultValueDescription: String {
+            switch self {
+            case .supported(let kind): kind.rawValue
+            case .removed(let name): name
+            }
+        }
+
+        static var allValueStrings: [String] {
+            BuildSystemProvider.Kind.allValueStrings
+        }
+
+        static var allValueDescriptions: [String: String] {
+            BuildSystemProvider.Kind.allValueDescriptions
+        }
+
+        static var defaultCompletionKind: CompletionKind {
+            BuildSystemProvider.Kind.defaultCompletionKind
+        }
+    }
 }
 
 public struct LinkerOptions: ParsableArguments {
