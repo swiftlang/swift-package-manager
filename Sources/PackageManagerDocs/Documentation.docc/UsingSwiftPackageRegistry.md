@@ -123,7 +123,10 @@ For more information on Package manager's registry security features, see <doc:P
 
 ### Publishing to Registry
 
- [`swift package-registry publish`](https://github.com/swiftlang/swift-evolution/blob/main/proposals/0391-package-registry-publish.md#new-package-registry-publish-subcommand) is an all-in-one command for publishing a package release to registry. 
+ [`swift package-registry publish`](https://github.com/swiftlang/swift-evolution/blob/main/proposals/0391-package-registry-publish.md#new-package-registry-publish-subcommand) is an all-in-one command for publishing a package release to registry.
+
+When publishing from a Git checkout, you can use `.gitattributes` with `export-ignore` to omit files that package consumers do not need.
+See <doc:PackageRegistryPublish#Excluding-files-from-the-source-archive> for examples and important constraints.
 
 #### Package signing
 
