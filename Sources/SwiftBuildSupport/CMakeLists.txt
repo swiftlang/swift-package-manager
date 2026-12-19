@@ -22,6 +22,7 @@ add_library(SwiftBuildSupport
   PIF.swift
   PIFBuilder.swift
   PIFGenerationInputs.swift
+  PIFInputsSignature.swift
   PluginConfiguration.swift
   SwiftBuildSystem.swift
   SwiftBuildSystemMessageHandler.swift

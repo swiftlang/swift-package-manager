@@ -331,9 +331,13 @@ public final class BuildOperation: PackageStructureDelegate, SPMBuildCore.BuildS
                         // return the build description that's on disk.
                         let buildDescription = try BuildDescription.load(fileSystem: self.fileSystem, path: buildDescriptionPath)
 
-                        // We need to check that the build has same traits enabled for the cached build operation
-                        // match otherwise we have to re-plan.
-                        if buildDescription.traitConfiguration == self.config.traitConfiguration {
+                        // We need to check that the cached plan was made with the same traits enabled and the same
+                        // sandbox setting, and that it records the products it builds so a build that reuses it can
+                        // report them, otherwise we have to re-plan.
+                        if buildDescription.traitConfiguration == self.config.traitConfiguration,
+                           buildDescription.sandboxDisabled == (self.pluginConfiguration?.disableSandbox ?? false),
+                           buildDescription.builtProducts != nil
+                        {
                             return buildDescription
                         }
                     }
@@ -501,35 +505,9 @@ public final class BuildOperation: PackageStructureDelegate, SPMBuildCore.BuildS
         let buildResultBuildPlan = buildOutputs.contains(.buildPlan) ? try buildPlan : nil
         let buildResultReplArgs = buildOutputs.contains(.replArguments) ? try buildPlan.createREPLArguments() : nil
 
-        let artifacts: [BuildResult.BuiltArtifact]?
-        if buildOutputs.contains(.builtArtifacts) {
-            let builtProducts = try buildPlan.buildProducts
-            artifacts = try builtProducts.compactMap {
-                switch $0.product.type {
-                case .library(let kind):
-                    let artifactKind: PluginInvocationBuildResult.BuiltArtifact.Kind
-                    switch kind {
-                        case .dynamic: artifactKind = .dynamicLibrary
-                        case .static, .automatic: artifactKind = .staticLibrary
-                    }
-                    return try BuildResult.BuiltArtifact(
-                        name: $0.product.name,
-                        artifact: .init(path: $0.binaryPath.pathString, kind: artifactKind),
-                        umbrellaTestProductName: nil
-                    )
-                case .executable:
-                    return try BuildResult.BuiltArtifact(
-                        name: $0.product.name,
-                        artifact: .init(path: $0.binaryPath.pathString, kind: .executable),
-                        umbrellaTestProductName: nil
-                    )
-                default:
-                    return nil
-                }
-            }
-        } else {
-            artifacts = nil
-        }
+        // Taken from the build description rather than the build plan, so that builds that reuse a cached
+        // description without planning can report them too.
+        let artifacts = buildOutputs.contains(.builtArtifacts) ? buildDescription.builtArtifacts : nil
 
         result = BuildResult(
             serializedDiagnosticPathsByTargetName: result.serializedDiagnosticPathsByTargetName,
@@ -1124,7 +1102,8 @@ extension BuildDescription {
             copyCommands: copyCommands,
             writeCommands: writeCommands,
             pluginDescriptions: plan.pluginDescriptions,
-            traitConfiguration: config.traitConfiguration
+            traitConfiguration: config.traitConfiguration,
+            sandboxDisabled: disableSandboxForPluginCommands
         )
         try fileSystem.createDirectory(
             config.buildDescriptionPath.parentDirectory,
