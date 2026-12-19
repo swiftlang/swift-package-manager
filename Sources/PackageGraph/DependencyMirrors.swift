@@ -19,7 +19,10 @@ import struct TSCBasic.StringError
 
 /// A collection of dependency mirrors.
 public final class DependencyMirrors: Equatable {
-    private var index: [String: String]
+    private var index: [String: String] {
+        didSet { self.canonicalIndex = Self.canonicalIndex(for: self.index) }
+    }
+    private var canonicalIndex: [CanonicalPackageLocation: String]
     private var mirrorIndex: [PackageIdentity: PackageIdentity]
     private var reverseIndex: [String: [String]]
     private var visited: OrderedCollections.OrderedSet<String>
@@ -33,6 +36,7 @@ public final class DependencyMirrors: Equatable {
 
     public init(_ mirrors: [String: String] = [:]) throws {
         self.index = mirrors
+        self.canonicalIndex = Self.canonicalIndex(for: mirrors)
         self.reverseIndex = [String: [String]]()
         self.mirrorIndex = [PackageIdentity: PackageIdentity]()
         for entry in mirrors {
@@ -110,17 +114,21 @@ public final class DependencyMirrors: Equatable {
     }
 
     /// Returns the mirrored for a package dependency.
+    ///
+    /// An exact match on the original wins; otherwise originals that differ only by `.git` suffix, scheme or
+    /// case match, the same way the conflicting identity check compares locations.
     /// - Parameters:
     ///   - for: The original
     /// - Returns: The mirrored, if one exists.
     public func mirror(for key: String) -> String? {
         self.lock.withLock {
-            let value = self.index[key]
-            if value != nil {
-                // record visited mirrors for reverse index lookup sorting
-                self.visited.append(key)
+            let original = self.index[key] == nil ? self.canonicalIndex[CanonicalPackageLocation(key)] : key
+            guard let original else {
+                return nil
             }
-            return value
+            // record visited mirrors for reverse index lookup sorting
+            self.visited.append(original)
+            return self.index[original]
         }
     }
 
@@ -160,6 +168,10 @@ public final class DependencyMirrors: Equatable {
 
     public func effectiveIdentity(for identity: PackageIdentity) throws -> PackageIdentity {
         return mirrorIndex[identity] ?? identity
+    }
+
+    private static func canonicalIndex(for index: [String: String]) -> [CanonicalPackageLocation: String] {
+        Dictionary(index.keys.map { (CanonicalPackageLocation($0), $0) }, uniquingKeysWith: Swift.min)
     }
 
     private static func parseLocation(_ location: String) throws -> PackageIdentity {

@@ -12,6 +12,7 @@
 
 import Foundation
 import Basics
+import PackageGraph
 import Workspace
 import Testing
 import struct TSCBasic.ByteString
@@ -476,5 +477,37 @@ fileprivate struct MirrorsConfigurationTests {
         for (expectedOriginal, _) in mirrors {
             #expect(originalUrls.contains(expectedOriginal), "All mirrors should be present in output")
         }
+    }
+
+    @Test(arguments: [
+        ("https://github.com/apple/swift-cmark", "https://github.com/apple/swift-cmark.git"),
+        ("https://github.com/apple/swift-cmark.git", "https://github.com/apple/swift-cmark"),
+        ("https://github.com/apple/swift-cmark.git", "git@github.com:apple/swift-cmark.git"),
+        ("https://github.com/apple/swift-cmark.git", "https://GitHub.com/Apple/swift-cmark.git"),
+    ])
+    func mirrorMatchesEquivalentLocationSpelling(configured: String, declared: String) throws {
+        let mirrorURL = "https://mirror.com/apple/swift-cmark.git"
+        let mirrors = try DependencyMirrors([configured: mirrorURL])
+
+        #expect(mirrors.mirror(for: declared) == mirrorURL)
+        #expect(mirrors.effective(for: declared) == mirrorURL)
+    }
+
+    @Test
+    func exactMirrorWinsOverEquivalentLocationSpelling() throws {
+        let mirrors = try DependencyMirrors([
+            "https://github.com/apple/swift-cmark": "https://mirror.com/plain",
+            "https://github.com/apple/swift-cmark.git": "https://mirror.com/dot-git",
+        ])
+
+        #expect(mirrors.mirror(for: "https://github.com/apple/swift-cmark") == "https://mirror.com/plain")
+        #expect(mirrors.mirror(for: "https://github.com/apple/swift-cmark.git") == "https://mirror.com/dot-git")
+    }
+
+    @Test
+    func mirrorDoesNotMatchDifferentLocation() throws {
+        let mirrors = try DependencyMirrors(["https://github.com/apple/swift-cmark.git": "https://mirror.com/cmark"])
+
+        #expect(mirrors.mirror(for: "https://github.com/swiftlang/swift-cmark.git") == nil)
     }
 }
