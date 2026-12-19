@@ -93,6 +93,46 @@ final class PackageDescription6_0LoadingTests: PackageDescriptionLoadingTests {
         }
     }
 
+    #if os(Windows)
+    func testManifestAtDriveRoot() async throws {
+        // A package at the root of a Windows drive, such as `X:\`, has the identity `x:`.
+        let identity = PackageIdentity(path: try AbsolutePath(validating: #"X:\"#))
+        XCTAssertEqual(identity.description, "x:")
+
+        try await testWithTemporaryDirectory { tmpdir in
+            let manifestPath = tmpdir.appending(component: Manifest.filename)
+            try localFileSystem.writeFileContents(
+                manifestPath,
+                string: """
+                import PackageDescription
+                let package = Package(name: "Trivial")
+                """
+            )
+
+            let observability = ObservabilitySystem.makeForTesting()
+            let identityResolver = DefaultIdentityResolver()
+            let manifest = try await manifestLoader.load(
+                manifestPath: manifestPath,
+                manifestToolsVersion: self.toolsVersion,
+                packageIdentity: identity,
+                packageKind: .root(tmpdir),
+                packageLocation: tmpdir.pathString,
+                packageVersion: nil,
+                identityResolver: identityResolver,
+                dependencyMapper: DefaultDependencyMapper(identityResolver: identityResolver),
+                fileSystem: localFileSystem,
+                observabilityScope: observability.topScope,
+                delegateQueue: .sharedConcurrent
+            )
+
+            XCTAssertNoDiagnostics(observability.diagnostics)
+            XCTAssertEqual(manifest.displayName, "Trivial")
+            // Nothing from compiling the manifest should be written next to it.
+            XCTAssertEqual(try localFileSystem.getDirectoryContents(tmpdir), [Manifest.filename])
+        }
+    }
+    #endif
+
     private func loadRootManifestWithBasicGitRepository(
         manifestContent: String,
         validator: (Manifest, TestingObservability) async throws -> ()
