@@ -339,14 +339,6 @@ struct PackageIdentityParser {
             lastComponent = lastComponent.dropLast(4)
         }
 
-        #if os(Windows)
-        // The root of a drive has no last component, so use the drive letter. Keeping the colon would turn any file
-        // name derived from the identity into a drive-relative path, such as `x:-manifest.exe`.
-        if separatorIndex == nil, lastComponent.count == 2, lastComponent.last == ":" {
-            lastComponent = lastComponent.dropLast()
-        }
-        #endif
-
         return String(lastComponent)
     }
 }

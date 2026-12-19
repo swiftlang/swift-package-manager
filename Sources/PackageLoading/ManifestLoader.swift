@@ -803,12 +803,15 @@ public final class ManifestLoader: ManifestLoaderProtocol {
         // Compile the manifest in a temporary directory
         return try await Basics.withTemporaryDirectory(removeTreeOnDeinit: true) { tmpDir in
             // Set path to compiled manifest executable.
+            // The directory is only used for this manifest, so its files don't need the package identity in their
+            // names. Leaving it out also keeps an identity like `x:`, for a package at the root of a Windows drive,
+            // from turning the file name into a path on another drive.
             #if os(Windows)
             let executableSuffix = ".exe"
             #else
             let executableSuffix = ""
             #endif
-            let compiledManifestFile = tmpDir.appending("\(packageIdentity)-manifest\(executableSuffix)")
+            let compiledManifestFile = tmpDir.appending("manifest\(executableSuffix)")
             cmd += ["-o", compiledManifestFile.pathString]
 
             evaluationResult.compilerCommandLine = cmd
@@ -855,7 +858,7 @@ public final class ManifestLoader: ManifestLoaderProtocol {
             }
 
             // Pass an open file descriptor of a file to which the JSON representation of the manifest will be written.
-            let jsonOutputFile = tmpDir.appending("\(packageIdentity)-output.json")
+            let jsonOutputFile = tmpDir.appending("output.json")
             guard let jsonOutputFileDesc = fopen(jsonOutputFile.pathString, "w") else {
                  throw StringError("couldn't create the manifest's JSON output file")
             }
