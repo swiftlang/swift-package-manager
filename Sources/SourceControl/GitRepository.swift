@@ -835,14 +835,16 @@ public final class GitRepository: Repository, WorkingCheckout {
 
     public func hasUnpushedCommits() throws -> Bool {
         try self.lock.withLock {
-            let hasOutput = try callGit(
-                "log",
+            let output = try callGit(
+                "rev-list",
                 "--branches",
                 "--not",
                 "--remotes",
+                "-n",
+                "1",
                 failureMessage: "Couldn’t check for unpushed commits"
-            ).isEmpty
-            return !hasOutput
+            )
+            return !output.isEmpty
         }
     }
 
