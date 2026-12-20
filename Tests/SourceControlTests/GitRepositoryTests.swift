@@ -1125,6 +1125,34 @@ class GitRepositoryTests: XCTestCase {
         }
     }
 
+    func testAreIgnoredWithQuotePathAndSpecialCharacters() throws {
+        try XCTSkipOnWindows(because: "https://github.com/swiftlang/swift-package-manager/issues/8564", skipSelfHostedCI: true)
+        try testWithTemporaryDirectory { path in
+            let testRepoPath = path.appending("test_repo")
+            try makeDirectories(testRepoPath)
+            initGitRepo(testRepoPath)
+            let repo = GitRepository(path: testRepoPath)
+
+            try localFileSystem.writeFileContents(testRepoPath.appending(".gitignore"), bytes: "*.ignored\n")
+
+            let globalConfigPath = path.appending("gitconfig")
+            try localFileSystem.writeFileContents(globalConfigPath, string: "[core]\n\tquotePath = true\n")
+            var environment = Git.environmentBlock
+            environment["GIT_CONFIG_GLOBAL"] = globalConfigPath.pathString
+            environment["GIT_CONFIG_SYSTEM"] = "/dev/null"
+            Git.environmentBlock = environment
+
+            let paths = [
+                testRepoPath.appending("ascii.ignored"),
+                testRepoPath.appending("café.ignored"),
+                testRepoPath.appending("has\"quote.ignored"),
+                testRepoPath.appending("kept.swift"),
+            ]
+            let ignored = try repo.areIgnored(paths)
+            XCTAssertEqual(ignored, [true, true, true, false])
+        }
+    }
+
     func testMissingDefaultBranch() async throws {
         try XCTSkipOnWindows(because: "https://github.com/swiftlang/swift-package-manager/issues/8564", skipSelfHostedCI: true)
         try await testWithTemporaryDirectory { path in
