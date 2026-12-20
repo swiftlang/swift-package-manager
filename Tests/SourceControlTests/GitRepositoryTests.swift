@@ -819,6 +819,54 @@ class GitRepositoryTests: XCTestCase {
         }
     }
 
+    func testHasUncommittedChangesIgnoresUserGitConfig() async throws {
+        try XCTSkipOnWindows(because: "https://github.com/swiftlang/swift-package-manager/issues/8564", skipSelfHostedCI: true)
+        try await testWithTemporaryDirectory { path in
+            let subRepoPath = path.appending("sub-repo")
+            try makeDirectories(subRepoPath)
+            initGitRepo(subRepoPath)
+
+            let testRepoPath = path.appending("test-repo")
+            try makeDirectories(testRepoPath)
+            initGitRepo(testRepoPath)
+            try await AsyncProcess.checkNonZeroExit(
+                args: Git.tool, "-C", testRepoPath.pathString, "submodule", "add", subRepoPath.pathString, "sub",
+                environment: .init(Git.environmentBlock)
+            )
+            let repo = GitRepository(path: testRepoPath)
+            try repo.commit(message: "Add submodule")
+
+            let globalConfigPath = path.appending("gitconfig")
+            func writeGlobalConfig(_ contents: String) throws {
+                try localFileSystem.writeFileContents(globalConfigPath, string: contents)
+                var environment = Git.environmentBlock
+                environment["GIT_CONFIG_GLOBAL"] = globalConfigPath.pathString
+                environment["GIT_CONFIG_SYSTEM"] = "/dev/null"
+                environment["GIT_ALLOW_PROTOCOL"] = "file"
+                Git.environmentBlock = environment
+            }
+
+            // Clean repository must report no uncommitted changes even when status.branch=true.
+            try writeGlobalConfig("[status]\n\tbranch = true\n")
+            let dirtyWithStatusBranch = try await repo.hasUncommittedChanges()
+            XCTAssertFalse(dirtyWithStatusBranch)
+
+            // Untracked files must be detected even when status.showUntrackedFiles=no.
+            let untrackedFile = testRepoPath.appending("untracked.txt")
+            try localFileSystem.writeFileContents(untrackedFile, bytes: "wip")
+            try writeGlobalConfig("[status]\n\tshowUntrackedFiles = no\n")
+            let dirtyWithNoUntracked = try await repo.hasUncommittedChanges()
+            XCTAssertTrue(dirtyWithNoUntracked)
+            try localFileSystem.removeFileTree(untrackedFile)
+
+            // Dirty submodules must be detected even when diff.ignoreSubmodules=all.
+            try localFileSystem.writeFileContents(testRepoPath.appending(components: "sub", "file.swift"), bytes: "modified")
+            try writeGlobalConfig("[diff]\n\tignoreSubmodules = all\n")
+            let dirtyWithIgnoredSubmodule = try await repo.hasUncommittedChanges()
+            XCTAssertTrue(dirtyWithIgnoredSubmodule)
+        }
+    }
+
     func testBranchOperations() async throws {
         try XCTSkipOnWindows(because: "https://github.com/swiftlang/swift-package-manager/issues/8564", skipSelfHostedCI: true)
         try await testWithTemporaryDirectory { path in
