@@ -791,6 +791,7 @@ public final class GitRepository: Repository, WorkingCheckout {
                 "-v",
                 "update",
                 "-p",
+                "origin",
                 failureMessage: "Couldn’t fetch updates from remote repositories",
                 progress: progress
             )
