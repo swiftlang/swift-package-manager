@@ -791,6 +791,44 @@ class GitRepositoryTests: XCTestCase {
         }
     }
 
+    func testRemoteLookupsIgnoreGlobalGitConfig() throws {
+        try XCTSkipOnWindows(because: "https://github.com/swiftlang/swift-package-manager/issues/8564", skipSelfHostedCI: true)
+        try testWithTemporaryDirectory { path in
+            let testRepoPath = path.appending("test-repo")
+            try makeDirectories(testRepoPath)
+            initGitRepo(testRepoPath)
+            let repo = GitRepository(path: testRepoPath)
+
+            let globalConfigPath = path.appending("gitconfig")
+            try localFileSystem.writeFileContents(
+                globalConfigPath,
+                string: """
+                [remote "upstream"]
+                \tprune = true
+                [remote "origin"]
+                \turl = https://wrong-global.example.com/repo.git
+                [branch "main"]
+                \tremote = origin
+                """
+            )
+            var environment = Git.environmentBlock
+            environment["GIT_CONFIG_GLOBAL"] = globalConfigPath.pathString
+            environment["GIT_CONFIG_SYSTEM"] = "/dev/null"
+            Git.environmentBlock = environment
+
+            // Global [remote] entries without a local URL must not crash or leak into remotes().
+            XCTAssertTrue(try repo.remotes().isEmpty)
+
+            // Global [branch] / [remote] entries must not leak into getRemote(for:).
+            XCTAssertNil(try repo.getRemote(for: "main"))
+
+            // Global remote.origin.url must not satisfy isValidDirectory(_:for:).
+            let provider = GitRepositoryProvider()
+            let wrongSpec = RepositorySpecifier(url: SourceControlURL("https://wrong-global.example.com/repo.git"))
+            XCTAssertThrowsError(try provider.isValidDirectory(testRepoPath, for: wrongSpec))
+        }
+    }
+
     func testUncommittedChanges() throws {
         try XCTSkipOnWindows(because: "https://github.com/swiftlang/swift-package-manager/issues/8564", skipSelfHostedCI: true)
         try testWithTemporaryDirectory { path in
