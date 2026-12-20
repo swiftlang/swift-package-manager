@@ -758,6 +758,7 @@ public final class GitRepository: Repository, WorkingCheckout {
                 let tagList = try callGit(
                     "tag",
                     "-l",
+                    "--no-column",
                     failureMessage: "Couldn’t get the list of tags"
                 )
                 return tagList.split(whereSeparator: { $0.isNewline }).map(String.init)

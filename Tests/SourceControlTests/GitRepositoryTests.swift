@@ -14,6 +14,7 @@
 import Basics
 @testable import SourceControl
 import _InternalTestSupport
+import Testing
 import XCTest
 
 import struct TSCBasic.ByteString
@@ -574,6 +575,24 @@ class GitRepositoryTests: XCTestCase {
                 XCTAssertEqual(try workingCopy.getCurrentRevision(), initialRevision)
                 XCTAssertNoSuchPath(path.appending("test.txt"))
             }
+        }
+    }
+
+    func testGetTagsIgnoresColumnFormatting() async throws {
+        try XCTSkipOnWindows(
+            because: "https://github.com/swiftlang/swift-package-manager/issues/8564",
+            skipSelfHostedCI: true
+        )
+        try await testWithTemporaryDirectory { path in
+            let tags = ["1.0.0", "1.1.0", "2.0.0"]
+            initGitRepo(path, tags: tags)
+            try await AsyncProcess.checkNonZeroExit(
+                args: Git.tool, "-C", path.pathString, "config", "--local", "column.tag", "always",
+                environment: .init(Git.environmentBlock)
+            )
+
+            let actual = try await GitRepository(path: path).getTags()
+            XCTAssertEqual(actual.sorted(), tags)
         }
     }
 
