@@ -28,7 +28,11 @@ let package = Package(
             name: "MyAppSharedLib",
             type: .dynamic,
             targets: ["MyApp"]
-        )
+        ),
+        .plugin(
+            name: "ApkBuilderPlugin",
+            targets: ["ApkBuilderPlugin"]
+        ),
     ],
     dependencies: [
         .package(url: "https://github.com/apple/swift-argument-parser", from: "1.6.1"),
@@ -219,6 +223,21 @@ let package = Package(
         ),
         .executableTarget(
             name: "SwiftBindingGenerator",
+            dependencies: [
+                .product(name: "ArgumentParser", package: "swift-argument-parser"),
+                .product(name: "Subprocess", package: "swift-subprocess"),
+                .product(name: "SystemPackage", package: "swift-system"),
+            ]
+        ),
+
+        // APK Builder Plugin
+        .plugin(
+            name: "ApkBuilderPlugin",
+            capability: .buildTool(),
+            dependencies: ["ApkBuilder"]
+        ),
+        .executableTarget(
+            name: "ApkBuilder",
             dependencies: [
                 .product(name: "ArgumentParser", package: "swift-argument-parser"),
                 .product(name: "Subprocess", package: "swift-subprocess"),
