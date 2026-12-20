@@ -290,6 +290,7 @@ public struct GitRepositoryProvider: RepositoryProvider, Cancellable {
     ) throws {
         let invocation: [String] = [
             "clone",
+            "--origin", "origin",
             // Enable symbolic links for Windows support.
             "-c", "core.symlinks=true",
             // Disable fsmonitor to avoid spawning a monitor process.
