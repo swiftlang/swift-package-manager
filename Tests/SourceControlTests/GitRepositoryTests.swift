@@ -618,6 +618,40 @@ class GitRepositoryTests: XCTestCase {
         }
     }
 
+    func testCreateWorkingCopySucceedsWhenFileProtocolDisallowed() async throws {
+        try XCTSkipOnWindows(because: "https://github.com/swiftlang/swift-package-manager/issues/8564", skipSelfHostedCI: true)
+        try await testWithTemporaryDirectory { path in
+            let testRepoPath = path.appending("test-repo")
+            try makeDirectories(testRepoPath)
+            initGitRepo(testRepoPath, tag: "1.0.0")
+
+            let provider = GitRepositoryProvider()
+            let repoSpec = RepositorySpecifier(path: testRepoPath)
+            let bareClonePath = path.appending("bare-clone")
+            try await provider.fetch(repository: repoSpec, to: bareClonePath)
+
+            let globalConfigPath = path.appending("gitconfig")
+            try localFileSystem.writeFileContents(
+                globalConfigPath,
+                string: "[protocol \"file\"]\n\tallow = never\n"
+            )
+            var environment = Git.environmentBlock
+            environment["GIT_ALLOW_PROTOCOL"] = nil
+            environment["GIT_CONFIG_GLOBAL"] = globalConfigPath.pathString
+            environment["GIT_CONFIG_SYSTEM"] = "/dev/null"
+            Git.environmentBlock = environment
+
+            let checkoutPath = path.appending("checkout")
+            let checkoutRepo = try await provider.createWorkingCopy(
+                repository: repoSpec,
+                sourcePath: bareClonePath,
+                at: checkoutPath,
+                editable: false
+            )
+            XCTAssertEqual(try checkoutRepo.getTags(), ["1.0.0"])
+        }
+    }
+
     func testCheckoutToleratesDanglingRemoteTrackingRef() async throws {
         try XCTSkipOnWindows(because: "https://github.com/swiftlang/swift-package-manager/issues/8564", skipSelfHostedCI: true)
         try await testWithTemporaryDirectory { path in

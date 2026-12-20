@@ -286,9 +286,11 @@ public struct GitRepositoryProvider: RepositoryProvider, Cancellable {
         _ origin: String,
         _ destination: String,
         _ options: [String],
+        allowFileProtocol: Bool = false,
         progress: FetchProgress.Handler? = nil
     ) throws {
-        let invocation: [String] = [
+        let leadingConfig = allowFileProtocol ? ["-c", "protocol.file.allow=always"] : []
+        let invocation: [String] = leadingConfig + [
             "clone",
             // Enable symbolic links for Windows support.
             "-c", "core.symlinks=true",
@@ -402,7 +404,8 @@ public struct GitRepositoryProvider: RepositoryProvider, Cancellable {
                 repository,
                 sourcePath.pathString,
                 destinationPath.pathString,
-                ["--no-checkout"]
+                ["--no-checkout"],
+                allowFileProtocol: true
             )
 
             // The default name of the remote.
@@ -427,7 +430,8 @@ public struct GitRepositoryProvider: RepositoryProvider, Cancellable {
                 repository,
                 sourcePath.pathString,
                 destinationPath.pathString,
-                ["--shared", "--no-checkout"]
+                ["--shared", "--no-checkout"],
+                allowFileProtocol: true
             )
         }
         return try self.openWorkingCopy(at: destinationPath)
