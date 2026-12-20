@@ -21,7 +21,6 @@ struct SwiftBindingGenPlugin: BuildToolPlugin {
     ) async throws -> [Command] {
         let generator = try context.tool(named: "SwiftBindingGenerator")
         let workDir = context.pluginWorkDirectoryURL
-        let typesFileName = "types.json"
 
         // TODO conditional headers
         var headerContents: String = ""
@@ -46,39 +45,57 @@ struct SwiftBindingGenPlugin: BuildToolPlugin {
 
         try headerContents.write(to: workDir.appending(path: "\(target.name).h"), atomically: true, encoding: .utf8)
 
-        // Add header paths from
         var headerPath: [String] = []
+        var includePath: [String] = []
+        var imports: [String] = []
         var inputHeaders: [URL] = []
         for dependency in target.dependencies {
             if case let .target(depTarget) = dependency {
-                for cSetting in depTarget.cSettings {
-                    // TODO, should private settings even be here?
-                    if cSetting.name == .headerSearchPath, (cSetting.usage == .public || cSetting.usage == .interface) {
-                        headerPath += cSetting.value.map { depTarget.directoryURL.appending(path: $0).path }
+                if let sourceTarget = depTarget as? SourceModuleTarget {
+                    guard sourceTarget.kind == .generic else {
+                        continue
                     }
-                }
 
-                for product in depTarget.buildProducts {
-                    for include in includes {
-                        if product.url.path.hasSuffix("/\(include)") {
-                            var url = URL.buildProductsDir
-                            if let subdir = product.subDir {
-                                url.append(path: subdir)
-                            }
-                            url.append(path: product.url.lastPathComponent)
-                            inputHeaders.append(url)
+                    imports.append(sourceTarget.name)
+                    for cSetting in depTarget.cSettings {
+                        // TODO, should private settings even be here?
+                        if cSetting.name == .headerSearchPath, (cSetting.usage == .public || cSetting.usage == .interface) {
+                            includePath += cSetting.value.map { depTarget.directoryURL.appending(path: $0).path }
                         }
                     }
-                }
-            }
-        }
+                } else if depTarget is CustomTarget {
+                    for cSetting in depTarget.cSettings {
+                        // TODO, should private settings even be here?
+                        if cSetting.name == .headerSearchPath, (cSetting.usage == .public || cSetting.usage == .interface) {
+                            headerPath += cSetting.value.map { depTarget.directoryURL.appending(path: $0).path }
+                        }
+                    }
 
-        let typesSetting = "bindingsWrappedTypesFile"
-        var typesFiles: [URL] = []
-        recurseLinkDependencies(target: target) {
-            if case let .target(depTarget) = $0 {
-                typesFiles += depTarget.targetSettings.filter { $0.name == typesSetting }.flatMap {
-                    $0.value.map { URL(filePath: $0) }
+                    recurseLinkDependencies(target: depTarget) {
+                        guard case let .target(linkTarget) = $0 else {
+                            return
+                        }
+
+                        for cSetting in linkTarget.cSettings {
+                            // TODO, should private settings even be here?
+                            if cSetting.name == .headerSearchPath, (cSetting.usage == .public || cSetting.usage == .interface) {
+                                includePath += cSetting.value.map { linkTarget.directoryURL.appending(path: $0).path }
+                            }
+                        }
+                    }
+
+                    for product in depTarget.buildProducts {
+                        for include in includes {
+                            if product.url.path.hasSuffix("/\(include)") {
+                                var url = URL.buildProductsDir
+                                if let subdir = product.subDir {
+                                    url.append(path: subdir)
+                                }
+                                url.append(path: product.url.lastPathComponent)
+                                inputHeaders.append(url)
+                            }
+                        }
+                    }
                 }
             }
         }
@@ -88,39 +105,31 @@ struct SwiftBindingGenPlugin: BuildToolPlugin {
             environment["DEVELOPER_DIR"] = developerDir
         }
 
+        var arguments: [String] = [
+            "--module-name", target.name,
+            "--output-dir", context.pluginWorkDirectoryURL.path,
+            "--triple", .triple,
+            "--sysroot", URL.sysroot.path,
+        ]
+        arguments += headerPath.flatMap { ["--header-path", $0] }
+        arguments += includePath.flatMap { ["--include-path", $0] }
+        arguments += imports.flatMap { ["--import", $0] }
+
         return [
             .buildCommand(
                 displayName: "Swift Binding Generator",
                 executable: generator.url,
-                arguments: [
-                    "--module-name", target.name,
-                    "--output-dir", context.pluginWorkDirectoryURL.path,
-                    "--triple", .triple,
-                    "--sdk", URL.sdkroot.path,
-                    "--sysroot", URL.sysroot.path,
-                    "--clang-resource-dir", URL.clangResourceDir.path,
-                    "--swift-resource-dir", URL.swiftResourceDir.path,
-                ] + headerPath.flatMap { ["--header-path", $0] }
-                  + typesFiles.flatMap { ["--types-file", $0.path ] },
+                arguments: arguments,
                 environment: environment,
                 inputFiles: [
                     workDir.appending(path: "\(target.name).h"),
-                ] + inputHeaders + typesFiles,
+                ] + inputHeaders,
                 outputFiles: [
                     workDir.appending(path: "module.modulemap"),
                     workDir.appending(path: "\(target.name).apinotes"),
                     workDir.appending(path: "\(target.name).swift"),
-                    workDir.appending(path: typesFileName),
                 ]
             ),
-            .targetInfo(
-                cSettings: [
-                    .headerSearchPath(".", usage: .public),
-                ],
-                targetSettings: [
-                    .setting(name: typesSetting, value: workDir.appending(path: typesFileName).path),
-                ]
-            )
         ]
     }
 }

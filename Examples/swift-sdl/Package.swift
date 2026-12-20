@@ -112,7 +112,7 @@ let package = Package(
                     .setting(name: "product", value: "lib/libSDL3.so", .when(platforms: [.android])),
                     .setting(name: "product", value: "lib/SDL3.lib", .when(platforms: [.windows])),
                     .setting(name: "product", value: "lib/SDL3.dll", .when(platforms: [.windows])),
-                    .setting(name: "product", value: "share/java/SDL3/SDL3-3.4.18.jar", .when(platforms: [.android])),
+                    .setting(name: "product", value: "share/java/SDL3/SDL3-3.4.22.jar", .when(platforms: [.android])),
                     // The second value is the subdir for the product
                     .setting(name: "product", values: ["include/SDL3/SDL.h", "include/SDL3"]),
                     .setting(name: "product", values: ["include/SDL3/SDL_main.h", "include/SDL3"]),
@@ -135,7 +135,7 @@ let package = Package(
                     .setting(name: "output", values: ["SDL3_image.lib", "SDL3_image.dll"], .when(platforms: [.windows])),
                     .setting(name: "product", value: "lib/libSDL3_image.dylib", .when(platforms: [.macOS])),
                     .setting(name: "product", value: "lib/libSDL3_image.0.dylib", .when(platforms: [.macOS])),
-                    .setting(name: "product", value: "lib/libSDL3_image.0.4.8.dylib", .when(platforms: [.macOS])),
+                    .setting(name: "product", value: "lib/libSDL3_image.0.4.10.dylib", .when(platforms: [.macOS])),
                     .setting(name: "product", value: "lib/libSDL3_image.so", .when(platforms: [.android])),
                     .setting(name: "product", values: ["include/SDL3_image/SDL_image.h", "include/SDL3_image"]),
                 ])
@@ -171,13 +171,11 @@ let package = Package(
             name: "SwiftSDLImage",
             dependencies: [
                 "SwiftSDL",
-                // TODO, this should be picked up transitively
-                "SDL3",
                 "SDL3_image",
             ],
             plugins: [
                 .plugin(name: "SwiftBindingGenPlugin", settings: [
-                    .setting(name: "headerInclude", values: ["SwiftSDL.h", "SDL3_image/SDL_image.h"]),
+                    .setting(name: "headerInclude", values: ["SDL3_image/SDL_image.h"]),
                 ])
             ]
         ),
@@ -225,8 +223,6 @@ let package = Package(
                 .product(name: "ArgumentParser", package: "swift-argument-parser"),
                 .product(name: "Subprocess", package: "swift-subprocess"),
                 .product(name: "SystemPackage", package: "swift-system"),
-                .product(name: "SwiftSyntax", package: "swift-syntax"),
-                .product(name: "SwiftParser", package: "swift-syntax"),
             ]
         ),
     ]

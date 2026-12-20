@@ -21,9 +21,5 @@ func loadTexture(renderer: SDL_Renderer, file: String) -> UnsafeMutablePointer<S
         _ = SDL_CloseIO(io)
     }
 
-    guard let texture = IMG_LoadTexture_IO(renderer, io, false) else {
-        fatalError()
-    }
-
-    return texture
+    return IMG_LoadTexture_IO(renderer, io, false)
 }

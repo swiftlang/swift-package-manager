@@ -9,8 +9,6 @@
 // See http://swift.org/CONTRIBUTORS.txt for the list of Swift project authors
 //
 //===----------------------------------------------------------------------===//
-import Foundation
-import Subprocess
 #if canImport(System)
 import System
 #else
@@ -19,6 +17,7 @@ import SystemPackage
 
 enum ASTLoadingError: Error {
     case astFailed
+    case noNodes
 }
 
 class ASTNode: Codable {
@@ -26,33 +25,30 @@ class ASTNode: Codable {
     var name: String?
     var tagUsed: String?
     var type: ASTType?
+    var text: String?
     var inner: [ASTNode]?
+    var loc: Loc?
 
     struct ASTType: Codable {
         var qualType: String
     }
-}
 
-// Utility to create a clang AST from the module's umbrella header file
-func loadAST(triple: Triple, sysroot: FilePath?, headerPaths: [FilePath], headerFile: FilePath) async throws -> ASTNode {
-    var clangArgs = [
-        "-Xclang", "-ast-dump=json", "-fsyntax-only", "-target", triple.description
-    ] + headerPaths.flatMap { ["-I", $0.string ]} + [
-        headerFile.string
-    ]
-
-    if let sysroot {
-        clangArgs += ["--sysroot", sysroot.string]
+    struct Loc: Codable {
+        var file: String?
     }
 
-    let clangOutput = try await run(
-        .name("clang"),
-        arguments: .init(clangArgs),
-        output: .data(limit: .max),
-        error: .currentStandardError)
-    guard clangOutput.terminationStatus.isSuccess else {
-        print("clang AST gen failed:", clangArgs)
-        throw ASTLoadingError.astFailed
+    func `in`(headerPath: [FilePath]) -> Bool {
+        guard let path = loc?.file.map({ FilePath($0) }) else {
+            return false
+        }
+        return headerPath.contains(where: { path.starts(with: $0) })
     }
-    return try JSONDecoder().decode(ASTNode.self, from: clangOutput.standardOutput)
+
+    var returnType: String? {
+        guard kind == "FunctionDecl", let match = type?.qualType.firstMatch(of: #/^([^(]+)\(/#) else {
+            return nil
+        }
+        let type = String(match.1).trimmingCharacters(in: .whitespaces)
+        return type == "void" ? nil : type
+    }
 }
