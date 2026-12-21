@@ -14,7 +14,6 @@
 import Basics
 @testable import SourceControl
 import _InternalTestSupport
-import Testing
 import XCTest
 
 import struct TSCBasic.ByteString
@@ -578,6 +577,27 @@ class GitRepositoryTests: XCTestCase {
         }
     }
 
+    func testGetBranchesIgnoresColumnFormatting() async throws {
+        try XCTSkipOnWindows(
+            because: "https://github.com/swiftlang/swift-package-manager/issues/8564",
+            skipSelfHostedCI: true
+        )
+        try await testWithTemporaryDirectory { path in
+            initGitRepo(path, tag: "main")
+            try await AsyncProcess.checkNonZeroExit(
+                args: Git.tool, "-C", path.pathString, "branch", "feature/topic", "refs/heads/main",
+                environment: .init(Git.environmentBlock)
+            )
+            try await AsyncProcess.checkNonZeroExit(
+                args: Git.tool, "-C", path.pathString, "config", "--local", "column.branch", "always",
+                environment: .init(Git.environmentBlock)
+            )
+
+            let branches = try GitRepository(path: path).getBranches()
+            XCTAssertEqual(branches.sorted(), ["feature/topic", "main"])
+        }
+    }
+
     func testGetTagsIgnoresColumnFormatting() async throws {
         try XCTSkipOnWindows(
             because: "https://github.com/swiftlang/swift-package-manager/issues/8564",
@@ -585,13 +605,17 @@ class GitRepositoryTests: XCTestCase {
         )
         try await testWithTemporaryDirectory { path in
             let tags = ["1.0.0", "1.1.0", "2.0.0"]
-            initGitRepo(path, tags: tags)
+            initGitRepo(path)
+            let repository = GitRepository(path: path)
+            for tag in tags {
+                try repository.tag(name: tag)
+            }
             try await AsyncProcess.checkNonZeroExit(
                 args: Git.tool, "-C", path.pathString, "config", "--local", "column.tag", "always",
                 environment: .init(Git.environmentBlock)
             )
 
-            let actual = try await GitRepository(path: path).getTags()
+            let actual = try await repository.getTags()
             XCTAssertEqual(actual.sorted(), tags)
         }
     }

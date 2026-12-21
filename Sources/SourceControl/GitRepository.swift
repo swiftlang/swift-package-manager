@@ -695,8 +695,13 @@ public final class GitRepository: Repository, WorkingCheckout {
     public func getBranches() throws -> [String] {
         try self.lock.withLock {
             try self.cachedBranches.memoize {
-                let branches = try callGit("branch", "-l", failureMessage: "Couldn’t get the list of branches")
-                return branches.split(whereSeparator: { $0.isNewline }).map { $0.dropFirst(2) }.map(String.init)
+                let branches = try callGit(
+                    "for-each-ref",
+                    "--format=%(refname:lstrip=2)",
+                    "refs/heads",
+                    failureMessage: "Couldn’t get the list of branches"
+                )
+                return branches.split(whereSeparator: { $0.isNewline }).map(String.init)
             }
         }
     }
@@ -752,13 +757,12 @@ public final class GitRepository: Repository, WorkingCheckout {
 
     /// Returns the tags present in repository.
     public func getTags() throws -> [String] {
-        // Get the contents using `ls-tree`.
         try self.lock.withLock {
             try self.cachedTags.memoize {
                 let tagList = try callGit(
-                    "tag",
-                    "-l",
-                    "--no-column",
+                    "for-each-ref",
+                    "--format=%(refname:lstrip=2)",
+                    "refs/tags",
                     failureMessage: "Couldn’t get the list of tags"
                 )
                 return tagList.split(whereSeparator: { $0.isNewline }).map(String.init)
