@@ -360,14 +360,14 @@ public struct GitRepositoryProvider: RepositoryProvider, Cancellable {
     public func isValidDirectory(_ directory: Basics.AbsolutePath, for repository: RepositorySpecifier) throws -> Bool {
         let remoteURL: String
         do {
-            remoteURL = try self.git.run(["-C", directory.pathString, "config", "--local", "--get", "remote.origin.url"])
+            remoteURL = try self.git.run(["-C", directory.pathString, "config", "--local", "--includes", "--get", "remote.origin.url"])
         } catch let error as GitShellError {
             // Discovery is refused for a bare repository under `safe.bareRepository=explicit`,
             // so git exits non-zero without reading the config; re-read it with the directory
             // named as an explicit git directory.
             do {
                 remoteURL = try self.git.run(
-                    gitLocationArguments(directory.pathString, bare: true) + ["config", "--local", "--get", "remote.origin.url"]
+                    gitLocationArguments(directory.pathString, bare: true) + ["config", "--local", "--includes", "--get", "remote.origin.url"]
                 )
             } catch is GitShellError {
                 throw error
@@ -677,6 +677,7 @@ public final class GitRepository: Repository, WorkingCheckout {
                 guard let url = try? callGit(
                     "config",
                     "--local",
+                    "--includes",
                     "--get",
                     "remote.\(name).url",
                     failureMessage: "Couldn’t get the URL of the remote ‘\(name)’"
@@ -722,6 +723,7 @@ public final class GitRepository: Repository, WorkingCheckout {
             guard let remoteName = try? callGit(
                 "config",
                 "--local",
+                "--includes",
                 "--get",
                 "branch.\(branch).remote",
                 failureMessage: "Couldn't get remote for branch '\(branch)'"
@@ -732,6 +734,7 @@ public final class GitRepository: Repository, WorkingCheckout {
             let url = try callGit(
                 "config",
                 "--local",
+                "--includes",
                 "--get",
                 "remote.\(remoteName).url",
                 failureMessage: "Couldn't get URL for remote '\(remoteName)'"
