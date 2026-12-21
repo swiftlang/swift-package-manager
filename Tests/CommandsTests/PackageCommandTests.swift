@@ -1933,6 +1933,31 @@ struct PackageCommandTests {
         ),
     )
     struct ShowDependenciesCommandTests {
+        @Test(arguments: SupportedBuildSystemOnAllPlatforms)
+        func strictResolutionReusesSingleMajorPin(buildSystem: BuildSystemProvider.Kind) async throws {
+            try await fixture(name: "DependencyResolution/External/Simple", createGitRepo: true) { fixturePath in
+                let root = fixturePath.appending("Bar")
+                try await execute(["resolve"], packagePath: root, configuration: .debug, buildSystem: buildSystem)
+                let lock = root.appending("Package.resolved")
+                let original: ByteString = try localFileSystem.readFileContents(lock)
+
+                let (output, stderr) = try await execute(
+                    [
+                        "--experimental-multiple-major-versions",
+                        "--only-use-versions-from-resolved-file",
+                        "show-dependencies",
+                    ],
+                    packagePath: root,
+                    configuration: .debug,
+                    buildSystem: buildSystem
+                )
+                #expect(!stderr.contains("an out-of-date resolved file was detected"))
+                #expect(output.contains("Foo@1.2.3"))
+                let current: ByteString = try localFileSystem.readFileContents(lock)
+                #expect(current == original)
+            }
+        }
+
         @Test(
             .tags(
                 .Feature.Command.Package.ShowDependencies,

@@ -18,6 +18,7 @@ import class Basics.ObservabilityScope
 import struct Dispatch.DispatchTime
 import enum PackageGraph.PackageRequirement
 import class PackageGraph.ResolvedPackagesStore
+import struct PackageModel.PackageIdentity
 import struct PackageModel.PackageReference
 import enum PackageModel.MultiMajorVersions
 import struct SourceControl.RepositorySpecifier
@@ -139,10 +140,14 @@ extension Workspace {
     ) async throws -> AbsolutePath {
         switch resolutionStater {
         case .version(let version, revision: let revision) where revision != nil:
+            // Restore the resolver's scoped checkout only for a matching source-control pin.
+            // A literal '@' in a repository name does not imply multiple majors.
+            let isMultipleMajor = MultiMajorVersions.isEnabled &&
+                package.identity.description == "\(PackageIdentity(urlString: package.locationString))@\(version.major)"
             return try await self.checkoutRepository(
                 package: package,
                 at: .version(version, revision: .init(identifier: revision!)), // nil checked above
-                isMultipleMajor: false,
+                isMultipleMajor: isMultipleMajor,
                 observabilityScope: observabilityScope
             )
         case .branch(let branch, revision: let revision):
