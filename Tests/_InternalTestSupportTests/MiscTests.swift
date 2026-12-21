@@ -20,6 +20,9 @@ import System
 #else
 import SystemPackage
 #endif
+#if canImport(Android)
+import Android
+#endif
 import struct TSCBasic.ByteString
 
 @Suite(
