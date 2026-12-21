@@ -188,7 +188,7 @@ public final class PackagePIFBuilder {
     let createDynamicVariantsForLibraryProducts: Bool
 
     /// Controls whether local rpaths are imparted to package consumers and in which configurations.
-    public enum AddLocalRpaths: Sendable {
+    public enum AddLocalRpaths: Sendable, Encodable {
         /// Do not add local rpaths.
         case never
         /// Add rpaths only in the Debug configuration.

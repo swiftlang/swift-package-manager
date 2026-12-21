@@ -316,9 +316,7 @@ public struct BuildParameters: Encodable {
     public var pifManifest: Basics.AbsolutePath {
         // FIXME: this path isn't specific to `BuildParameters` due to its use of `..`
         // FIXME: it should be calculated in a different place
-        // Named after the configuration, like `llbuildManifest`. The PIF depends on the configuration, so builds in
-        // different configurations sharing one PIF would generate it again each time they alternate.
-        return dataPath.appending(components: "..", configuration.dirname + ".pif")
+        return dataPath.appending(components: "..", "manifest.pif")
     }
 
     /// Returns the path to the dynamic library of a product for the current build parameters.

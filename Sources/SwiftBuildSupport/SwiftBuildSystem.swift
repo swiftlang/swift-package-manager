@@ -293,9 +293,14 @@ public final class SwiftBuildSystem: SPMBuildCore.BuildSystem {
     /// Whether to disable the use sandbox on external subcommands
     private let shouldDisableSandbox: Bool
 
-    /// Whether a build can reuse the PIF on disk instead of generating it again when nothing it's generated from has
-    /// changed (see `PIFInputsSignature`).
+    /// Whether a build can reuse a PIF from the `PIFCache` instead of generating it again when nothing it's generated
+    /// from has changed.
     private let cachePIF: Bool
+
+    /// The build parameters that PIF generation depends on.
+    private var pifBuildParameters: PIFRelevantBuildParameters {
+        PIFRelevantBuildParameters(self.buildParameters)
+    }
 
     public var builtTestProducts: [BuiltTestProduct] {
         get async {
@@ -513,7 +518,7 @@ public final class SwiftBuildSystem: SPMBuildCore.BuildSystem {
             return result
         }
 
-        try await writePIF(buildParameters: self.buildParameters)
+        let pifPath = try await writePIF(buildParameters: self.buildParameters)
 
         guard !self.observabilityScope.errorsReported else {
             throw Diagnostics.fatalError
@@ -521,6 +526,7 @@ public final class SwiftBuildSystem: SPMBuildCore.BuildSystem {
 
         let graph = try await getPackageGraph()
         return try await startSWBuildOperation(
+            pifPath: pifPath,
             pifTargetName: subset.pifTargetName(for: graph),
             buildOutputs: buildOutputs,
         )
@@ -668,6 +674,7 @@ public final class SwiftBuildSystem: SPMBuildCore.BuildSystem {
     }
 
     private func startSWBuildOperation(
+        pifPath: Basics.AbsolutePath,
         pifTargetName: String,
         buildOutputs: [BuildOutput]
     ) async throws -> BuildResult {
@@ -699,14 +706,14 @@ public final class SwiftBuildSystem: SPMBuildCore.BuildSystem {
             )
 
             do {
-                try await withSession(service: service, name: self.buildParameters.pifManifest.pathString, toolchain: self.buildParameters.toolchain, packageManagerResourcesDirectory: self.packageManagerResourcesDirectory) { session, _ in
+                try await withSession(service: service, name: pifPath.pathString, toolchain: self.buildParameters.toolchain, packageManagerResourcesDirectory: self.packageManagerResourcesDirectory) { session, _ in
                     if !self.logLevel.isQuiet {
                         self.outputStream.send("Building for \(self.buildParameters.configuration.buildFor)...\n")
                     }
 
                     // Load the workspace, and set the system information to the default
                     do {
-                        try await session.loadWorkspace(containerPath: self.buildParameters.pifManifest.pathString)
+                        try await session.loadWorkspace(containerPath: pifPath.pathString)
                         try await session.setSystemInfo(.default())
                     } catch {
                         self.observabilityScope.emit(error: error.localizedDescription)
@@ -1488,16 +1495,18 @@ public final class SwiftBuildSystem: SPMBuildCore.BuildSystem {
             // @_dynamicReplacement(for:). For now, disable this option if there is more than one
             // root package, but we should reconsider this decision in the future.
             let materializeStaticArchiveProductsForRootPackages = graph.rootPackages.count == 1
+            let pifBuildParameters = self.pifBuildParameters
             let pifBuilder = try PIFBuilder(
                 graph: graph,
                 parameters: .init(
-                    buildParameters,
+                    pifBuildParameters,
                     supportedSwiftVersions: supportedSwiftVersions(),
                     pluginScriptRunner: self.pluginConfiguration.scriptRunner,
+                    pluginCompilationWorkers: self.buildParameters.workers,
                     disableSandbox: self.pluginConfiguration.disableSandbox,
                     pluginWorkingDirectory: self.pluginConfiguration.workDirectory,
                     additionalFileRules: additionalFileRules,
-                    addLocalRpaths: self.buildParameters.linkingParameters.shouldDisableLocalRpath ? .never : .always,
+                    addLocalRpaths: pifBuildParameters.shouldDisableLocalRpath ? .never : .always,
                     materializeStaticArchiveProductsForRootPackages: materializeStaticArchiveProductsForRootPackages,
                     createDynamicVariantsForLibraryProducts: true,
                     hostBuildProductsPath: try await self.buildProductsPath(for: self.hostBuildParameters),
@@ -1515,7 +1524,7 @@ public final class SwiftBuildSystem: SPMBuildCore.BuildSystem {
         return try await pifBuilder.generatePIF(
             preservePIFModelStructure: preserveStructure,
             printPIFManifestGraphviz: buildParameters.printPIFManifestGraphviz,
-            buildParameters: buildParameters
+            buildParameters: self.pifBuildParameters
         )
     }
 
@@ -1529,56 +1538,47 @@ public final class SwiftBuildSystem: SPMBuildCore.BuildSystem {
         return try await generatePIFAndAccompanyingMetadata(preserveStructure: preserveStructure).pif
     }
 
-    /// Writes the PIF to `buildParameters.pifManifest`, unless the PIF there was generated from the same inputs.
+    /// Writes the PIF for this build system's build parameters, and returns its path.
     ///
-    /// The PIF and its inputs signature always come from this build system's own `buildParameters`;
-    /// the argument only says where to write the PIF.
-    public func writePIF(buildParameters: BuildParameters) async throws {
-        let pifPath = buildParameters.pifManifest
+    /// Generating the PIF runs every build tool plugin, so when PIF caching is enabled, the PIF goes in the `PIFCache`
+    /// under a key of everything it's generated from, and a build with the same key loads the cached PIF instead of
+    /// generating it again. Otherwise, or when the PIF can't be cached, it's written to `buildParameters.pifManifest`.
+    ///
+    /// The PIF and its cache key always come from this build system's own build parameters; the argument only says
+    /// where to write the PIF: the cache is in the directory of its `pifManifest`.
+    @discardableResult
+    public func writePIF(buildParameters: BuildParameters) async throws -> Basics.AbsolutePath {
+        let cache = PIFCache(directory: buildParameters.pifManifest.parentDirectory, fileSystem: self.fileSystem)
 
-        // Generating the PIF runs every build tool plugin, so skip it if the PIF on disk was generated from the same
-        // inputs. Caching is only an optimization, so if the signature can't be computed, generate the PIF.
-        var signature: PIFInputsSignature?
+        // Caching is only an optimization, so if the key can't be computed, generate the PIF.
+        var cacheKey: PIFCacheKey?
         if self.cachePIF && !self.buildParameters.printPIFManifestGraphviz {
             do {
-                signature = try PIFInputsSignature(
-                    graph: try await self.getPackageGraph(),
-                    buildParameters: self.buildParameters,
-                    hostBuildParameters: self.hostBuildParameters,
-                    pluginConfiguration: self.pluginConfiguration,
-                    fileSystem: self.fileSystem
-                )
+                cacheKey = try await self.getPIFBuilder().cacheKey(buildParameters: self.pifBuildParameters)
             } catch {
-                self.observabilityScope.emit(
-                    debug: "Failed to compute the PIF inputs signature",
-                    underlyingError: error
-                )
+                self.observabilityScope.emit(debug: "Failed to compute the PIF cache key", underlyingError: error)
             }
-            if let signature,
-               self.fileSystem.exists(pifPath),
-               PIFInputsSignature.recorded(forPIFAt: pifPath, fileSystem: self.fileSystem) == signature
-            {
-                self.observabilityScope.emit(debug: "Reusing \(pifPath) because its inputs haven't changed")
-                return
+            if let cacheKey, let cachedPIFPath = cache.lookUp(cacheKey) {
+                self.observabilityScope.emit(debug: "Reusing \(cachedPIFPath) because its inputs haven't changed")
+                return cachedPIFPath
             }
         }
-
-        // Remove the recorded signature before writing the PIF, so a PIF is never reused with a signature that wasn't
-        // recorded for it.
-        try PIFInputsSignature.removeRecord(forPIFAt: pifPath, fileSystem: self.fileSystem)
 
         let result = try await self.generatePIFAndAccompanyingMetadata(preserveStructure: false)
-        try self.fileSystem.writeIfChanged(path: pifPath, string: result.pif)
 
-        // Don't reuse a PIF generated with prebuild commands, which have to run before every build, or one whose
+        // Don't cache a PIF generated with prebuild commands, which have to run before every build, or one whose
         // generation reported errors.
-        if let signature, !result.ranPrebuildCommands, !self.observabilityScope.errorsReported {
+        if let cacheKey, !result.ranPrebuildCommands, !self.observabilityScope.errorsReported {
             do {
-                try signature.record(forPIFAt: pifPath, fileSystem: self.fileSystem)
+                return try cache.store(result.pif, for: cacheKey)
             } catch {
-                self.observabilityScope.emit(debug: "Failed to record the PIF inputs signature", underlyingError: error)
+                self.observabilityScope.emit(debug: "Failed to cache the PIF", underlyingError: error)
             }
         }
+
+        let pifPath = buildParameters.pifManifest
+        try self.fileSystem.writeIfChanged(path: pifPath, string: result.pif)
+        return pifPath
     }
 
     package struct LongLivedBuildServiceSession {

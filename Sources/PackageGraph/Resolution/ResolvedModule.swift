@@ -12,6 +12,7 @@
 
 public import PackageModel
 
+import struct Basics.AbsolutePath
 import struct Basics.IdentifiableSet
 
 @available(*, deprecated, renamed: "ResolvedModule")
@@ -303,3 +304,67 @@ extension ResolvedModule: Identifiable {
 
 @available(*, unavailable, message: "Use `Identifiable` conformance or `IdentifiableSet` instead")
 extension ResolvedModule: Hashable {}
+
+extension ResolvedModule {
+    /// A description of the parts of the module that come from its files on disk or from resolving the package graph,
+    /// rather than from its package's manifest (see `ResolvedPackage.StructureSnapshot`).
+    ///
+    /// Keep it up to date when adding such properties to `ResolvedModule` or `Module`.
+    package var structureSnapshot: StructureSnapshot {
+        StructureSnapshot(self)
+    }
+
+    package struct StructureSnapshot: Encodable {
+        let name: String
+        let type: String
+        let path: AbsolutePath
+        let sourcesRoot: AbsolutePath
+        let sources: [AbsolutePath]
+        let resources: [String]
+        let ignored: [AbsolutePath]
+        let others: [AbsolutePath]
+        let clangModuleInfo: ClangModuleInfo?
+        let moduleAliases: [String: String]?
+        let dependencies: [String]
+
+        fileprivate init(_ module: ResolvedModule) {
+            let underlying = module.underlying
+            self.name = module.name
+            self.type = String(describing: underlying.type)
+            self.path = underlying.path
+            self.sourcesRoot = underlying.sources.root
+            self.sources = underlying.sources.paths.sorted()
+            self.resources = underlying.resources.map { "\($0.rule) \($0.path)" }.sorted()
+            self.ignored = underlying.ignored.sorted()
+            self.others = underlying.others.sorted()
+            self.clangModuleInfo = (underlying as? ClangModule)?.clangModuleInfo
+                ?? (underlying as? SwiftModule)?.clangModuleInfo
+            self.moduleAliases = underlying.moduleAliases
+            self.dependencies = module.dependencies.map { dependency in
+                switch dependency {
+                case .module(let module, let conditions):
+                    "module \(module.packageIdentity) \(module.name) \(Self.describe(conditions))"
+                case .product(let product, let conditions):
+                    "product \(product.packageIdentity) \(product.name) \(Self.describe(conditions))"
+                }
+            }
+        }
+
+        /// Describes `conditions` the same way every time. Their default descriptions don't: a trait condition's traits
+        /// are a `Set`, which lists its elements in a different order in each process.
+        private static func describe(_ conditions: [PackageCondition]) -> [String] {
+            conditions.map { condition in
+                switch condition {
+                case .platforms(let condition):
+                    "platforms \(condition.platforms.map(\.name))"
+                case .prebuilts(let condition):
+                    "prebuilts whenHost: \(condition.whenHost)"
+                case .configuration(let condition):
+                    "configuration \(condition.configuration.rawValue)"
+                case .traits(let condition):
+                    "traits \(condition.traits.sorted())"
+                }
+            }
+        }
+    }
+}

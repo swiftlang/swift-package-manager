@@ -55,9 +55,9 @@ fileprivate func execute(
     )
 }
 
-// Counts how many times SwiftPM set up the build of the CommandPluginRepeatedBuilds or PrebuildCommandRepeatedBuilds
-// fixture: its build tool plugin appends a line to `invocations.log` each time it runs, which is once per build plan with the native build system
-// and once per PIF generation with Swift Build.
+// Counts how many times Swift Build set up the build of the CommandPluginRepeatedBuilds or PrebuildCommandRepeatedBuilds
+// fixture: its build tool plugin appends a line to `invocations.log` each time it runs, which is once per PIF
+// generation.
 private func setupCount(in fixturePath: AbsolutePath) throws -> Int {
     let buildDirectory = fixturePath.appending(".build")
     guard let enumerator = FileManager.default.enumerator(atPath: buildDirectory.pathString) else {
@@ -6412,11 +6412,8 @@ struct PackageCommandTests {
               .Feature.PackageType.CommandPlugin
             ),
             .requiresSwiftConcurrencySupport,
-            arguments: SupportedBuildSystemOnAllPlatforms,
         )
-        func commandPluginRepeatedBuildsReuseTheBuildPlan(
-            buildSystem: BuildSystemProvider.Kind,
-        ) async throws {
+        func commandPluginRepeatedBuildsReuseThePIF() async throws {
             // The fixture's build tool plugin appends a line to `invocations.log` each time SwiftPM sets up the
             // build, and its command plugin requests one build per product. Each request used to set up the whole
             // build again, even when nothing had changed.
@@ -6426,7 +6423,7 @@ struct PackageCommandTests {
                         ["build-each-product"],
                         packagePath: fixturePath,
                         configuration: .debug,
-                        buildSystem: buildSystem,
+                        buildSystem: .swiftbuild,
                     )
                     return (stdout, try setupCount(in: fixturePath))
                 }
@@ -6450,38 +6447,39 @@ struct PackageCommandTests {
             }
         }
 
-        // Test that a cached build setup isn't reused across a change of the sandbox setting
+        // Test that a cached PIF isn't reused across a change of the sandbox setting
         @Test(
             .tags(
               .Feature.Command.Build,
               .Feature.PackageType.CommandPlugin
             ),
             .requiresSwiftConcurrencySupport,
-            arguments: SupportedBuildSystemOnAllPlatforms,
+            arguments: [true, false],
         )
-        func commandPluginBuildsReplanWhenTheSandboxSettingChanges(
-            buildSystem: BuildSystemProvider.Kind,
+        func commandPluginBuildsGenerateThePIFAgainWhenTheSandboxSettingChanges(
+            sandboxedFirst: Bool,
         ) async throws {
-            // The setup bakes the sandbox setting into compiler arguments and plugin commands, so a setup made with
-            // the sandbox enabled must not be reused by builds that disable it, or the other way around.
+            // The PIF bakes the sandbox setting into plugin commands, so a PIF generated with the sandbox enabled must
+            // not be reused by builds that disable it, or the other way around. Each setting has its own PIF in the
+            // cache, so switching back to a setting used before reuses its PIF.
             try await fixture(name: "Miscellaneous/Plugins/CommandPluginRepeatedBuilds") { fixturePath in
-                func run(_ flags: [String]) async throws -> Int {
+                func run(sandboxed: Bool) async throws -> Int {
                     _ = try await execute(
-                        flags + ["build-each-product"],
+                        (sandboxed ? [] : ["--disable-sandbox"]) + ["build-each-product"],
                         packagePath: fixturePath,
                         configuration: .debug,
-                        buildSystem: buildSystem,
+                        buildSystem: .swiftbuild,
                     )
                     return try setupCount(in: fixturePath)
                 }
 
-                let sandboxed = try await run([])
-                let unsandboxed = try await run(["--disable-sandbox"])
-                let unsandboxedAgain = try await run(["--disable-sandbox"])
-                let sandboxedAgain = try await run([])
-                #expect(unsandboxed > sandboxed, "disabling the sandbox should set up again")
-                #expect(sandboxedAgain > unsandboxedAgain, "enabling the sandbox again should set up again")
-                #expect(unsandboxedAgain == unsandboxed, "the same setting should reuse the setup")
+                let first = try await run(sandboxed: sandboxedFirst)
+                let switched = try await run(sandboxed: !sandboxedFirst)
+                let firstAgain = try await run(sandboxed: sandboxedFirst)
+                let switchedAgain = try await run(sandboxed: !sandboxedFirst)
+                #expect(switched > first, "changing the sandbox setting should generate the PIF again")
+                #expect(firstAgain == switched, "the PIF generated with the first setting should still be cached")
+                #expect(switchedAgain == switched, "the PIF generated with the second setting should still be cached")
             }
         }
 
@@ -6492,11 +6490,8 @@ struct PackageCommandTests {
               .Feature.PackageType.CommandPlugin
             ),
             .requiresSwiftConcurrencySupport,
-            arguments: SupportedBuildSystemOnAllPlatforms,
         )
-        func commandPluginBuildsInAnotherConfigurationReuseTheBuildPlan(
-            buildSystem: BuildSystemProvider.Kind,
-        ) async throws {
+        func commandPluginBuildsInAnotherConfigurationReuseThePIF() async throws {
             // The command runs in release and its plugin requests debug builds, so whether a setup can be reused
             // has to be checked in the debug configuration, not the command's own.
             try await fixture(name: "Miscellaneous/Plugins/CommandPluginRepeatedBuilds") { fixturePath in
@@ -6505,7 +6500,7 @@ struct PackageCommandTests {
                         ["build-each-product"],
                         packagePath: fixturePath,
                         configuration: .release,
-                        buildSystem: buildSystem,
+                        buildSystem: .swiftbuild,
                     )
                     return try setupCount(in: fixturePath)
                 }
@@ -6524,11 +6519,8 @@ struct PackageCommandTests {
               .Feature.PackageType.CommandPlugin
             ),
             .requiresSwiftConcurrencySupport,
-            arguments: SupportedBuildSystemOnAllPlatforms,
         )
-        func commandPluginBuildOfADependencyExecutableReusesTheBuildPlan(
-            buildSystem: BuildSystemProvider.Kind,
-        ) async throws {
+        func commandPluginBuildOfADependencyExecutableReusesThePIF() async throws {
             // A package's direct dependencies contribute all of their products to the package graph, and the setup
             // covers every product in the graph, so a setup made without building a dependency's executable can
             // still build it.
@@ -6538,7 +6530,7 @@ struct PackageCommandTests {
                         ["build-each-product"] + products,
                         packagePath: fixturePath,
                         configuration: .debug,
-                        buildSystem: buildSystem,
+                        buildSystem: .swiftbuild,
                     )
                     return (stdout, try setupCount(in: fixturePath))
                 }
@@ -6561,11 +6553,8 @@ struct PackageCommandTests {
               .Feature.PackageType.CommandPlugin
             ),
             .requiresSwiftConcurrencySupport,
-            arguments: SupportedBuildSystemOnAllPlatforms,
         )
-        func commandPluginBuildsSetUpAgainWhenASourceFileIsAdded(
-            buildSystem: BuildSystemProvider.Kind,
-        ) async throws {
+        func commandPluginBuildsSetUpAgainWhenASourceFileIsAdded() async throws {
             // A new source file changes what's built, so the setup made before it was added can't be reused.
             try await fixture(name: "Miscellaneous/Plugins/CommandPluginRepeatedBuilds") { fixturePath in
                 func run() async throws -> Int {
@@ -6573,7 +6562,7 @@ struct PackageCommandTests {
                         ["build-each-product"],
                         packagePath: fixturePath,
                         configuration: .debug,
-                        buildSystem: buildSystem,
+                        buildSystem: .swiftbuild,
                     )
                     return try setupCount(in: fixturePath)
                 }

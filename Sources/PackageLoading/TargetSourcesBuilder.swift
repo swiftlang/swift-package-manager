@@ -906,6 +906,22 @@ public struct FileRuleDescription: Sendable {
     }
 }
 
+extension FileRuleDescription: Encodable {
+    private enum CodingKeys: String, CodingKey {
+        case rule, toolsVersion, fileTypes
+    }
+
+    public func encode(to encoder: any Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encode(self.rule, forKey: .rule)
+        try container.encode(self.toolsVersion, forKey: .toolsVersion)
+        // Sorted, so that equal rules always encode the same way.
+        try container.encode(self.fileTypes.sorted(), forKey: .fileTypes)
+    }
+}
+
+extension FileRuleDescription.Rule: Encodable {}
+
 extension FileRuleDescription.Rule {
     init(_ seed: TargetDescription.Resource.Rule)  {
         switch seed {

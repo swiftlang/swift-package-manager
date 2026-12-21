@@ -48,75 +48,91 @@ fileprivate func memoize<T>(to cache: inout T?, build: () async throws -> T) asy
 
 /// The parameters required by `PIFBuilder`.
 package struct PIFBuilderParameters {
-    /// Whether the toolchain supports `-package-name` option.
-    let isPackageAccessModifierSupported: Bool
+    /// The parameters that the PIF depends on.
+    ///
+    /// Everything here is part of the PIF's cache key (see `PIFCacheKey`): its `Encodable` conformance is generated
+    /// by the compiler, so a parameter added here goes into the key without anything else to update. A parameter
+    /// that doesn't affect the PIF belongs outside it, next to `pluginScriptRunner`.
+    package struct Keyed: Encodable {
+        /// Whether the toolchain supports `-package-name` option.
+        let isPackageAccessModifierSupported: Bool
 
-    /// Whether or not build for testability is enabled.
-    let enableTestability: Bool
+        /// Whether or not build for testability is enabled.
+        let enableTestability: Bool
 
-    /// Whether to create dylibs for dynamic library products.
-    let shouldCreateDylibForDynamicProducts: Bool
+        /// Whether to create dylibs for dynamic library products.
+        let shouldCreateDylibForDynamicProducts: Bool
 
-    /// Eagerly materialize static archive products.
-    let materializeStaticArchiveProductsForRootPackages: Bool
+        /// Eagerly materialize static archive products.
+        let materializeStaticArchiveProductsForRootPackages: Bool
 
-    /// Create dynamic library variants for automatic library products.
-    let createDynamicVariantsForLibraryProducts: Bool
+        /// Create dynamic library variants for automatic library products.
+        let createDynamicVariantsForLibraryProducts: Bool
 
-    /// The path to the library directory of the active toolchain.
-    let toolchainLibDir: AbsolutePath
+        /// The path to the library directory of the active toolchain.
+        let toolchainLibDir: AbsolutePath
 
-    /// An array of paths to search for pkg-config `.pc` files.
-    let pkgConfigDirectories: [AbsolutePath]
+        /// An array of paths to search for pkg-config `.pc` files.
+        let pkgConfigDirectories: [AbsolutePath]
 
-    /// The Swift language versions supported by the SwiftBuild being used for the build.
-    let supportedSwiftVersions: [SwiftLanguageVersion]
+        /// The Swift language versions supported by the SwiftBuild being used for the build.
+        let supportedSwiftVersions: [SwiftLanguageVersion]
 
-    /// The plugin script runner that will compile and run plugins.
+        /// Disable the sandbox for the custom tasks
+        let disableSandbox: Bool
+
+        /// The working directory where the plugins should produce their results
+        let pluginWorkingDirectory: AbsolutePath
+
+        /// Additional rules for including a source or resource file in a target
+        let additionalFileRules: [FileRuleDescription]
+
+        /// Add rpaths which allow loading libraries adjacent to the current image at runtime. This is desirable
+        /// when launching build products from the build directory, but should often be disabled when deploying
+        /// the build products to a different location.
+        let addLocalRpaths: PackagePIFBuilder.AddLocalRpaths
+
+        /// The directory in which host-destination build products (e.g. plugin tools) are placed, as
+        /// reported by the build system for the host `BuildParameters`.
+        let hostBuildProductsPath: AbsolutePath
+
+        /// Whether to preserve symbolic links in source file paths instead of resolving them to their
+        /// real path.
+        let shouldPreserveSymlinks: Bool
+
+        /// The triple of the host on which the build is running, as reported by the host `BuildParameters`.
+        let hostTriple: Basics.Triple
+    }
+
+    /// The parameters that the PIF depends on, all of which are part of its cache key.
+    let keyed: Keyed
+
+    /// The plugin script runner that will compile and run plugins. This doesn't affect the PIF.
     let pluginScriptRunner: PluginScriptRunner
 
-    /// Disable the sandbox for the custom tasks
-    let disableSandbox: Bool
+    /// The number of parallel jobs to compile plugins with. This doesn't affect the PIF.
+    let pluginCompilationWorkers: UInt32
 
-    /// The working directory where the plugins should produce their results
-    let pluginWorkingDirectory: AbsolutePath
-
-    /// Additional rules for including a source or resource file in a target
-    let additionalFileRules: [FileRuleDescription]
-
-    /// Add rpaths which allow loading libraries adjacent to the current image at runtime. This is desirable
-    /// when launching build products from the build directory, but should often be disabled when deploying
-    /// the build products to a different location.
-    let addLocalRpaths: PackagePIFBuilder.AddLocalRpaths
-
-    /// The directory in which host-destination build products (e.g. plugin tools) are placed, as
-    /// reported by the build system for the host `BuildParameters`.
-    let hostBuildProductsPath: AbsolutePath
-
-    /// Whether to preserve symbolic links in source file paths instead of resolving them to their
-    /// real path.
-    let shouldPreserveSymlinks: Bool
-
-    /// The triple of the host on which the build is running, as reported by the host `BuildParameters`.
-    let hostTriple: Basics.Triple
-
-    package init(isPackageAccessModifierSupported: Bool, enableTestability: Bool, shouldCreateDylibForDynamicProducts: Bool, materializeStaticArchiveProductsForRootPackages: Bool, createDynamicVariantsForLibraryProducts: Bool, toolchainLibDir: AbsolutePath, pkgConfigDirectories: [AbsolutePath], supportedSwiftVersions: [SwiftLanguageVersion], pluginScriptRunner: PluginScriptRunner, disableSandbox: Bool, pluginWorkingDirectory: AbsolutePath, additionalFileRules: [FileRuleDescription], addLocalRpaths: PackagePIFBuilder.AddLocalRpaths, hostBuildProductsPath: AbsolutePath, shouldPreserveSymlinks: Bool, hostTriple: Basics.Triple) {
-        self.isPackageAccessModifierSupported = isPackageAccessModifierSupported
-        self.enableTestability = enableTestability
-        self.shouldCreateDylibForDynamicProducts = shouldCreateDylibForDynamicProducts
-        self.materializeStaticArchiveProductsForRootPackages = materializeStaticArchiveProductsForRootPackages
-        self.createDynamicVariantsForLibraryProducts = createDynamicVariantsForLibraryProducts
-        self.toolchainLibDir = toolchainLibDir
-        self.pkgConfigDirectories = pkgConfigDirectories
-        self.supportedSwiftVersions = supportedSwiftVersions
+    package init(isPackageAccessModifierSupported: Bool, enableTestability: Bool, shouldCreateDylibForDynamicProducts: Bool, materializeStaticArchiveProductsForRootPackages: Bool, createDynamicVariantsForLibraryProducts: Bool, toolchainLibDir: AbsolutePath, pkgConfigDirectories: [AbsolutePath], supportedSwiftVersions: [SwiftLanguageVersion], pluginScriptRunner: PluginScriptRunner, pluginCompilationWorkers: UInt32, disableSandbox: Bool, pluginWorkingDirectory: AbsolutePath, additionalFileRules: [FileRuleDescription], addLocalRpaths: PackagePIFBuilder.AddLocalRpaths, hostBuildProductsPath: AbsolutePath, shouldPreserveSymlinks: Bool, hostTriple: Basics.Triple) {
+        self.keyed = Keyed(
+            isPackageAccessModifierSupported: isPackageAccessModifierSupported,
+            enableTestability: enableTestability,
+            shouldCreateDylibForDynamicProducts: shouldCreateDylibForDynamicProducts,
+            materializeStaticArchiveProductsForRootPackages: materializeStaticArchiveProductsForRootPackages,
+            createDynamicVariantsForLibraryProducts: createDynamicVariantsForLibraryProducts,
+            toolchainLibDir: toolchainLibDir,
+            pkgConfigDirectories: pkgConfigDirectories,
+            supportedSwiftVersions: supportedSwiftVersions,
+            disableSandbox: disableSandbox,
+            pluginWorkingDirectory: pluginWorkingDirectory,
+            additionalFileRules: additionalFileRules,
+            addLocalRpaths: addLocalRpaths,
+            hostBuildProductsPath: hostBuildProductsPath,
+            shouldPreserveSymlinks: shouldPreserveSymlinks,
+            hostTriple: hostTriple
+        )
         self.pluginScriptRunner = pluginScriptRunner
-        self.disableSandbox = disableSandbox
-        self.pluginWorkingDirectory = pluginWorkingDirectory
-        self.additionalFileRules = additionalFileRules
-        self.addLocalRpaths = addLocalRpaths
-        self.hostBuildProductsPath = hostBuildProductsPath
-        self.shouldPreserveSymlinks = shouldPreserveSymlinks
-        self.hostTriple = hostTriple
+        self.pluginCompilationWorkers = pluginCompilationWorkers
     }
 }
 
@@ -162,8 +178,8 @@ public final class PIFBuilder {
 
         self.pluginConfiguration = PluginConfiguration(
             scriptRunner: parameters.pluginScriptRunner,
-            workDirectory: parameters.pluginWorkingDirectory,
-            disableSandbox: parameters.disableSandbox,
+            workDirectory: parameters.keyed.pluginWorkingDirectory,
+            disableSandbox: parameters.keyed.disableSandbox,
         )
     }
 
@@ -176,7 +192,7 @@ public final class PIFBuilder {
         prettyPrint: Bool = true,
         preservePIFModelStructure: Bool = false,
         printPIFManifestGraphviz: Bool = false,
-        buildParameters: BuildParameters
+        buildParameters: PIFRelevantBuildParameters
     ) async throws -> PIFGenerationResult {
         let encoder = prettyPrint ? JSONEncoder.makeWithDefaults() : JSONEncoder()
 
@@ -208,8 +224,8 @@ public final class PIFBuilder {
             inputs: PIFGenerationInputs(
                 graph: self.graph,
                 modulesAndProducts: modulesAndProducts,
-                pluginWorkingDirectory: self.parameters.pluginWorkingDirectory,
-                pkgConfigDirectories: self.parameters.pkgConfigDirectories
+                pluginWorkingDirectory: self.parameters.keyed.pluginWorkingDirectory,
+                pkgConfigDirectories: self.parameters.keyed.pkgConfigDirectories
             ),
             ranPrebuildCommands: self.ranPrebuildCommands
         )
@@ -223,7 +239,7 @@ public final class PIFBuilder {
     /// Compute the available build tools, and their destination build path for host for each plugin.
     private func availableBuildPluginTools(
         graph: ModulesGraph,
-        buildParameters: BuildParameters,
+        buildParameters: PIFRelevantBuildParameters,
         pluginsPerModule: [ResolvedModule.ID: [ResolvedModule]],
         hostTriple: Basics.Triple
     ) async throws -> [ResolvedModule.ID: [String: PluginTool]] {
@@ -257,7 +273,7 @@ public final class PIFBuilder {
                     // SwiftBuild produces the binary at the product name, so use targetNameToProductName
                     // to find the correct name when a target is wrapped in a differently-named product.
                     let binaryName = targetNameToProductName[name] ?? name
-                    return self.parameters.hostBuildProductsPath.appending(
+                    return self.parameters.keyed.hostBuildProductsPath.appending(
                         try RelativePath(validating: binaryName + hostTriple.executableExtension)
                     )
                 }
@@ -272,13 +288,11 @@ public final class PIFBuilder {
     /// Constructs all `PackagePIFBuilder` objects used by the `constructPIF` function.
     /// In particular, this is useful for unit testing the complex `PIFBuilder` class.
     func makePIFBuilders(
-        buildParameters: BuildParameters
+        buildParameters: PIFRelevantBuildParameters
     ) async throws -> [(ResolvedPackage, PackagePIFBuilder, any PackagePIFBuilder.BuildDelegate)] {
         let pluginScriptRunner = self.parameters.pluginScriptRunner
-        let outputDir = self.parameters.pluginWorkingDirectory.appending("outputs")
-        let warningControlFlags = WarningControlFlags.extractSwiftWarningControlFlags(
-            buildParameters.flags.swiftCompilerFlags.map(\.value)
-        )
+        let outputDir = self.parameters.keyed.pluginWorkingDirectory.appending("outputs")
+        let warningControlFlags = buildParameters.swiftWarningControlFlags
         let treatWarningsAsErrors = WarningControlFlags.containsWarningsAsErrors(warningControlFlags)
 
         let pluginsPerModule = graph.pluginsPerModule(
@@ -289,7 +303,7 @@ public final class PIFBuilder {
             graph: graph,
             buildParameters: buildParameters,
             pluginsPerModule: pluginsPerModule,
-            hostTriple: self.parameters.hostTriple
+            hostTriple: self.parameters.keyed.hostTriple
         )
 
         let sortedPackages = self.graph.packages
@@ -347,8 +361,7 @@ public final class PIFBuilder {
                         let pluginGeneratedFiles = ModulesGraph.computePluginGeneratedFiles(
                             target: module,
                             toolsVersion: package.manifest.toolsVersion,
-                            additionalFileRules: self.parameters.additionalFileRules,
-                            buildParameters: buildParameters,
+                            additionalFileRules: self.parameters.keyed.additionalFileRules,
                             buildToolPluginInvocationResults: buildToolPluginResults,
                             prebuildCommandResults: [],
                             observabilityScope: observability.topScope
@@ -372,17 +385,17 @@ public final class PIFBuilder {
                             pluginGeneratedResources: pluginDerivedResources.map(\.path)
                         ),
                         buildEnvironment: buildParameters.buildEnvironment,
-                        workers: buildParameters.workers,
+                        workers: self.parameters.pluginCompilationWorkers,
                         scriptRunner: pluginScriptRunner,
                         workingDirectory: package.path,
                         outputDirectory: pluginOutputDir,
-                        toolSearchDirectories: [buildParameters.toolchain.swiftCompilerPath.parentDirectory],
+                        toolSearchDirectories: [buildParameters.swiftCompilerPath.parentDirectory],
                         accessibleTools: accessibleTools,
                         writableDirectories: writableDirectories,
                         readOnlyDirectories: readOnlyDirectories,
                         allowNetworkConnections: [],
-                        pkgConfigDirectories: self.parameters.pkgConfigDirectories,
-                        sdkRootPath: buildParameters.toolchain.sdkRootPath,
+                        pkgConfigDirectories: self.parameters.keyed.pkgConfigDirectories,
+                        sdkRootPath: buildParameters.sdkRootPath,
                         fileSystem: fileSystem,
                         modulesGraph: self.graph,
                         observabilityScope: observabilityScope
@@ -424,7 +437,7 @@ public final class PIFBuilder {
                         // plugins do not inadvertently use the toolchain stdlib instead of the OS stdlib
                         // when built with a Swift.org toolchain.
                         #if !os(macOS)
-                        let runtimeLibPaths = buildParameters.toolchain.runtimeLibraryPaths
+                        let runtimeLibPaths = buildParameters.runtimeLibraryPaths
 
                         // Add paths to swift standard runtime libraries to the library path so that they can be found at runtime
                         for libPath in runtimeLibPaths {
@@ -449,7 +462,7 @@ public final class PIFBuilder {
                             outputPaths: buildCommand.outputFiles.map(\.pathString),
                             pluginOutputDir: pluginOutputDir,
                             sandboxProfile:
-                                self.parameters.disableSandbox ?
+                                self.parameters.keyed.disableSandbox ?
                             nil :
                                     .init(
                                         strictness: .writableTemporaryDirectory,
@@ -500,13 +513,13 @@ public final class PIFBuilder {
                 packageManifest: package.manifest,
                 delegate: packagePIFBuilderDelegate,
                 buildToolPluginResultsByTargetName: buildToolPluginResultsByTargetName,
-                createDylibForDynamicProducts: self.parameters.shouldCreateDylibForDynamicProducts,
-                materializeStaticArchiveProductsForRootPackages: self.parameters.materializeStaticArchiveProductsForRootPackages,
-                createDynamicVariantsForLibraryProducts: self.parameters.createDynamicVariantsForLibraryProducts,
-                addLocalRpaths: self.parameters.addLocalRpaths,
-                shouldPreserveSymlinks: self.parameters.shouldPreserveSymlinks,
+                createDylibForDynamicProducts: self.parameters.keyed.shouldCreateDylibForDynamicProducts,
+                materializeStaticArchiveProductsForRootPackages: self.parameters.keyed.materializeStaticArchiveProductsForRootPackages,
+                createDynamicVariantsForLibraryProducts: self.parameters.keyed.createDynamicVariantsForLibraryProducts,
+                addLocalRpaths: self.parameters.keyed.addLocalRpaths,
+                shouldPreserveSymlinks: self.parameters.keyed.shouldPreserveSymlinks,
                 packageDisplayVersion: package.manifest.displayName,
-                pkgConfigDirectories: self.parameters.pkgConfigDirectories,
+                pkgConfigDirectories: self.parameters.keyed.pkgConfigDirectories,
                 warningControlFlags: warningControlFlags,
                 fileSystem: self.fileSystem,
                 observabilityScope: self.observabilityScope,
@@ -520,7 +533,7 @@ public final class PIFBuilder {
 
     /// Constructs a `PIF.TopLevelObject` representing the package graph.
     package func constructPIF(
-        buildParameters: BuildParameters
+        buildParameters: PIFRelevantBuildParameters
     ) async throws -> (PIF.TopLevelObject, [PackagePIFBuilder.ModuleOrProduct]) {
         return try await memoize(to: &self.cachedPIF) {
             let rootPackages = self.graph.rootPackages
@@ -545,7 +558,7 @@ public final class PIFBuilder {
                     observabilityScope: observabilityScope,
                     modulesGraph: graph,
                     buildParameters: buildParameters,
-                    hostTriple: self.parameters.hostTriple
+                    hostTriple: self.parameters.keyed.hostTriple
                 )
             )
 
@@ -637,10 +650,12 @@ public final class PIFBuilder {
         hostBuildProductsPath: AbsolutePath,
         hostTriple: Basics.Triple
     ) async throws -> PIFGenerationResult {
+        let pifBuildParameters = PIFRelevantBuildParameters(buildParameters)
         let parameters = PIFBuilderParameters(
-            buildParameters,
+            pifBuildParameters,
             supportedSwiftVersions: [],
             pluginScriptRunner: pluginScriptRunner,
+            pluginCompilationWorkers: buildParameters.workers,
             disableSandbox: disableSandbox,
             pluginWorkingDirectory: pluginWorkingDirectory,
             additionalFileRules: additionalFileRules,
@@ -656,7 +671,10 @@ public final class PIFBuilder {
             fileSystem: fileSystem,
             observabilityScope: observabilityScope
         )
-        return try await builder.generatePIF(preservePIFModelStructure: preservePIFModelStructure, buildParameters: buildParameters)
+        return try await builder.generatePIF(
+            preservePIFModelStructure: preservePIFModelStructure,
+            buildParameters: pifBuildParameters
+        )
     }
 
     private func diagnoseUnhandledFiles(
@@ -898,7 +916,7 @@ fileprivate func buildAggregatePIFProject(
     packagesAndProjects: [(package: ResolvedPackage, project: ProjectModel.Project)],
     observabilityScope: ObservabilityScope,
     modulesGraph: ModulesGraph,
-    buildParameters: BuildParameters,
+    buildParameters: PIFRelevantBuildParameters,
     hostTriple: Basics.Triple
 ) throws -> ProjectModel.Project {
     precondition(!packagesAndProjects.isEmpty)
@@ -1054,9 +1072,10 @@ extension PIFGenerationError: CustomStringConvertible {
 
 extension PIFBuilderParameters {
     init(
-        _ buildParameters: BuildParameters,
+        _ buildParameters: PIFRelevantBuildParameters,
         supportedSwiftVersions: [SwiftLanguageVersion],
         pluginScriptRunner: PluginScriptRunner,
+        pluginCompilationWorkers: UInt32,
         disableSandbox: Bool,
         pluginWorkingDirectory: AbsolutePath,
         additionalFileRules: [FileRuleDescription],
@@ -1067,15 +1086,16 @@ extension PIFBuilderParameters {
         hostTriple: Basics.Triple
     ) {
         self.init(
-            isPackageAccessModifierSupported: buildParameters.driverParameters.isPackageAccessModifierSupported,
+            isPackageAccessModifierSupported: buildParameters.isPackageAccessModifierSupported,
             enableTestability: buildParameters.enableTestability,
             shouldCreateDylibForDynamicProducts: buildParameters.shouldCreateDylibForDynamicProducts,
             materializeStaticArchiveProductsForRootPackages: materializeStaticArchiveProductsForRootPackages,
             createDynamicVariantsForLibraryProducts: createDynamicVariantsForLibraryProducts,
-            toolchainLibDir: (try? buildParameters.toolchain.toolchainLibDir) ?? .root,
+            toolchainLibDir: buildParameters.toolchainLibDir,
             pkgConfigDirectories: buildParameters.pkgConfigDirectories,
             supportedSwiftVersions: supportedSwiftVersions,
             pluginScriptRunner: pluginScriptRunner,
+            pluginCompilationWorkers: pluginCompilationWorkers,
             disableSandbox: disableSandbox,
             pluginWorkingDirectory: pluginWorkingDirectory,
             additionalFileRules: additionalFileRules,
