@@ -20,6 +20,12 @@ import System
 #else
 import SystemPackage
 #endif
+#if canImport(Android)
+import Android
+#endif
+#if !os(Windows) && !canImport(Darwin)
+import func TSCclibc.SPM_posix_spawnp
+#endif
 import struct TSCBasic.ByteString
 
 @Suite(
@@ -343,7 +349,12 @@ private func spawnAndWait(_ executable: String, _ arguments: String...) throws -
     defer { argv.forEach { free($0) } }
 
     var pid: pid_t = 0
-    let spawnResult = posix_spawn(&pid, executable, nil, nil, argv, environ)
+    var env: [UnsafeMutablePointer<CChar>?] = [nil]
+    #if canImport(Darwin)
+    let spawnResult = posix_spawn(&pid, executable, nil, nil, argv, &env)
+    #else
+    let spawnResult = SPM_posix_spawnp(&pid, executable, nil, nil, argv, &env)
+    #endif
     guard spawnResult == 0 else {
         throw NSError(domain: NSPOSIXErrorDomain, code: Int(spawnResult))
     }
