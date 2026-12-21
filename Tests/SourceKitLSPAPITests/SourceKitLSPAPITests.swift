@@ -133,6 +133,61 @@ final class SourceKitLSPAPITests: XCTestCase {
         )
     }
 
+    func testPluginCompilationAndIndexingArguments() throws {
+        let fs = InMemoryFileSystem(
+            emptyFiles: "/Pkg/Plugins/plugin/plugin.swift",
+            "/Pkg/Plugins/plugin/helper.swift"
+        )
+        let observability = ObservabilitySystem.makeForTesting()
+        let graph = try loadModulesGraph(
+            fileSystem: fs,
+            manifests: [
+                Manifest.createRootManifest(
+                    displayName: "Pkg",
+                    path: "/Pkg",
+                    toolsVersion: .v5_10,
+                    targets: [TargetDescription(name: "plugin", type: .plugin, pluginCapability: .buildTool)]
+                ),
+            ],
+            observabilityScope: observability.topScope
+        )
+        let plugin = try XCTUnwrap(graph.module(for: "plugin"))
+        let configuration = try pluginConfiguration(fileSystem: fs)
+        let parameters = mockBuildParameters(destination: .host, buildSystemKind: .native)
+        let target = PluginTargetBuildDescription(
+            target: plugin,
+            toolsBuildParameters: parameters,
+            toolsVersion: .v5_10,
+            pluginConfiguration: configuration,
+            isPartOfRootPackage: true
+        )
+
+        // A normal compilation launches the compiler and writes the plugin's diagnostics file.
+        let build = configuration.scriptRunner.buildCommandLine(
+            sourceFiles: plugin.sources.paths,
+            pluginName: plugin.name,
+            toolsVersion: .v5_10,
+            workers: parameters.workers,
+            observabilityScope: nil
+        )
+        let compiler = try MockToolchain().swiftCompilerPathForManifests.pathString
+        XCTAssertEqual(build.commandLine.first, compiler)
+        XCTAssertEqual(build.diagFilePath, AbsolutePath("/tmp/cache/plugin.dia"))
+        XCTAssertTrue(build.commandLine.contains([
+            "-Xfrontend", "-serialize-diagnostics-path", "-Xfrontend", build.diagFilePath.pathString,
+        ]))
+
+        // The indexer supplies its own compiler and may batch both sources as primary files.
+        let source = AbsolutePath("/Pkg/Plugins/plugin/plugin.swift")
+        let arguments = try target.compileArguments(for: source.asURL)
+        XCTAssertTrue(try XCTUnwrap(arguments.first).hasPrefix("-"))
+        XCTAssertFalse(arguments.contains(compiler))
+        XCTAssertFalse(arguments.contains("-serialize-diagnostics-path"))
+        XCTAssertFalse(arguments.contains(build.diagFilePath.pathString))
+        XCTAssertTrue(arguments.contains(source.pathString))
+        XCTAssertTrue(arguments.contains(AbsolutePath("/Pkg/Plugins/plugin/helper.swift").pathString))
+    }
+
     func testModuleTraversal() async throws {
         let fs = InMemoryFileSystem(
             emptyFiles:

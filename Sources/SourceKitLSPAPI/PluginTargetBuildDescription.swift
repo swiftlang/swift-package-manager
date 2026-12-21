@@ -83,6 +83,18 @@ struct PluginTargetBuildDescription: BuildTarget {
     }
 
     func compileArguments(for fileURL: URL) throws -> [String] {
+        if let runner = pluginConfiguration.scriptRunner as? DefaultPluginScriptRunner {
+            // Background indexing can batch multiple primary files, which cannot share a single diagnostics path.
+            let command = runner.buildCommandLine(
+                sourceFiles: self.target.sources.paths,
+                pluginName: self.target.name,
+                toolsVersion: self.toolsVersion,
+                workers: self.toolsBuildParameters.workers,
+                observabilityScope: nil,
+                serializeDiagnostics: false
+            )
+            return Array(command.commandLine.dropFirst())
+        }
         return pluginConfiguration.scriptRunner.buildCommandLine(
             sourceFiles: target.sources.paths,
             pluginName: target.name,
