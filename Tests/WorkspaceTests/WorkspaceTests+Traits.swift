@@ -1927,6 +1927,72 @@ extension WorkspaceTests {
         )
     }
 
+    /// `Shared` is a top-level dependency that `Requester` asks for with `["default", "Logging"]`.
+    /// Loading must settle when the walk reaches `Shared` through `Root` rather than as a
+    /// top-level manifest. Issue #10955.
+    func testDependencyManifestsSettleForRootDependencyAlsoRequestedWithDefaults() async throws {
+        // Which top-level manifest the walk starts from follows Dictionary order, which differs per
+        // instance; fresh workspaces cover the orders that reach `Shared` through `Root` first.
+        for _ in 0..<20 {
+            let workspace = try await MockWorkspace(
+                sandbox: AbsolutePath("/tmp/ws/"),
+                fileSystem: InMemoryFileSystem(),
+                roots: [
+                    MockPackage(
+                        name: "Root",
+                        targets: [
+                            MockTarget(
+                                name: "RootTarget",
+                                dependencies: [
+                                    .product(name: "RequesterProduct", package: "Requester"),
+                                    .product(name: "SharedProduct", package: "Shared"),
+                                ]
+                            ),
+                        ],
+                        dependencies: [
+                            .sourceControl(path: "./Requester", requirement: .upToNextMajor(from: "1.0.0")),
+                            .sourceControl(path: "./Shared", requirement: .exact("1.0.0")),
+                        ]
+                    ),
+                ],
+                packages: [
+                    MockPackage(
+                        name: "Requester",
+                        targets: [MockTarget(name: "RequesterTarget", dependencies: [.product(name: "SharedProduct", package: "Shared")])],
+                        products: [MockProduct(name: "RequesterProduct", modules: ["RequesterTarget"])],
+                        dependencies: [
+                            .sourceControl(path: "./Shared", requirement: .exact("1.0.0"), traits: ["default", "Logging"]),
+                        ],
+                        versions: ["1.0.0"]
+                    ),
+                    MockPackage(
+                        name: "Shared",
+                        targets: [MockTarget(name: "SharedTarget")],
+                        products: [MockProduct(name: "SharedProduct", modules: ["SharedTarget"])],
+                        traits: [.init(name: "default", enabledTraits: ["JSON"]), "JSON", "Logging"],
+                        versions: ["1.0.0"]
+                    ),
+                ]
+            )
+
+            // `swift build --product` passes the root's dependencies in like this, making them top-level.
+            let deps: [MockDependency] = [
+                .sourceControl(path: "./Requester", requirement: .upToNextMajor(from: "1.0.0")),
+                .sourceControl(path: "./Shared", requirement: .exact("1.0.0")),
+            ]
+
+            try await workspace.checkPackageGraph(roots: ["Root"], deps: deps) { graph, diagnostics in
+                PackageGraphTesterXCTest(graph) { result in
+                    result.check(packages: "Root", "Requester", "Shared")
+                    result.checkPackage("Shared") { package in
+                        XCTAssertEqual(package.enabledTraits, ["JSON", "Logging"])
+                    }
+                }
+                XCTAssertNoDiagnostics(diagnostics)
+            }
+        }
+    }
+
     private func checkDependencyManifestsFollowTraitRequestedDeeperInGraph(
         sharedTraits: Set<TraitDescription>,
         rootTraits: Set<PackageDependency.Trait>,

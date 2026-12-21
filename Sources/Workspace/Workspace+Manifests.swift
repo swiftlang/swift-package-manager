@@ -647,7 +647,11 @@ extension Workspace {
                                 identity: dependency.identity,
                                 manifest: manifest,
                                 productFilter: dependency.productFilter,
-                                enabledTraits: self.enabledTraitsMap[dependency.identity]
+                                // Read traits the way the traits-stable check below does, or a top-level package reached
+                                // through another package never compares equal and the walk never ends.
+                                enabledTraits: topLevelManifests.keys.contains(dependency.identity) ?
+                                    self.enabledTraitsMap[manifest] :
+                                    self.enabledTraitsMap[dependency.identity]
                             ),
                             key: dependency.identity
                         ) :
