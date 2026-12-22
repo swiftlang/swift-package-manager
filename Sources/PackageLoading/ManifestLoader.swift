@@ -790,7 +790,9 @@ public final class ManifestLoader: ManifestLoaderProtocol {
         // Add the arguments for emitting serialized diagnostics, if requested.
         if self.serializedDiagnostics, let databaseCacheDir = self.databaseCacheDir {
             let diaDir = databaseCacheDir.appending("ManifestLoading")
-            let diagnosticFile = diaDir.appending("\(packageIdentity).dia")
+            // Packages share this directory, so the file name needs the package identity. Mangle it because an identity
+            // like `x:`, for a package at the root of a Windows drive, would turn the name into a path on another drive.
+            let diagnosticFile = diaDir.appending("\(packageIdentity.description.spm_mangledToC99ExtendedIdentifier()).dia")
             try localFileSystem.createDirectory(diaDir, recursive: true)
             cmd += ["-Xfrontend", "-serialize-diagnostics-path", "-Xfrontend", diagnosticFile.pathString]
             evaluationResult.diagnosticFile = diagnosticFile

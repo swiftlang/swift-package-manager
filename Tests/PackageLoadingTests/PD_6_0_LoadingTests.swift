@@ -11,6 +11,7 @@
 //===----------------------------------------------------------------------===//
 
 import Basics
+import PackageLoading
 import PackageModel
 import SourceControl
 import _InternalTestSupport
@@ -100,7 +101,16 @@ final class PackageDescription6_0LoadingTests: PackageDescriptionLoadingTests {
         XCTAssertEqual(identity.description, "x:")
 
         try await testWithTemporaryDirectory { tmpdir in
-            let manifestPath = tmpdir.appending(component: Manifest.filename)
+            let packageDir = tmpdir.appending("pkg")
+            let cacheDir = tmpdir.appending("cache")
+            let manifestLoader = ManifestLoader(
+                toolchain: try UserToolchain.default,
+                serializedDiagnostics: true,
+                cacheDir: cacheDir
+            )
+
+            let manifestPath = packageDir.appending(component: Manifest.filename)
+            try localFileSystem.createDirectory(packageDir)
             try localFileSystem.writeFileContents(
                 manifestPath,
                 string: """
@@ -115,8 +125,8 @@ final class PackageDescription6_0LoadingTests: PackageDescriptionLoadingTests {
                 manifestPath: manifestPath,
                 manifestToolsVersion: self.toolsVersion,
                 packageIdentity: identity,
-                packageKind: .root(tmpdir),
-                packageLocation: tmpdir.pathString,
+                packageKind: .root(packageDir),
+                packageLocation: packageDir.pathString,
                 packageVersion: nil,
                 identityResolver: identityResolver,
                 dependencyMapper: DefaultDependencyMapper(identityResolver: identityResolver),
@@ -128,7 +138,12 @@ final class PackageDescription6_0LoadingTests: PackageDescriptionLoadingTests {
             XCTAssertNoDiagnostics(observability.diagnostics)
             XCTAssertEqual(manifest.displayName, "Trivial")
             // Nothing from compiling the manifest should be written next to it.
-            XCTAssertEqual(try localFileSystem.getDirectoryContents(tmpdir), [Manifest.filename])
+            XCTAssertEqual(try localFileSystem.getDirectoryContents(packageDir), [Manifest.filename])
+            // The serialized diagnostics should end up in the cache directory.
+            XCTAssertEqual(
+                try localFileSystem.getDirectoryContents(cacheDir.appending("ManifestLoading")),
+                ["x_.dia"]
+            )
         }
     }
     #endif
