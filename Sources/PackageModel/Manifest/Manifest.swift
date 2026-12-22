@@ -193,7 +193,7 @@ public final class Manifest: Sendable {
         if let targets = self._requiredTargets[.nothing] {
             return targets
         } else {
-            let targets = self.packageKind.isRoot ? self.targets : self.targetsRequired(for: self.products)
+            let targets = self.packageIdentity.isRoot ? self.targets : self.targetsRequired(for: self.products)
             // using .nothing as cache key while ENABLE_TARGET_BASED_DEPENDENCY_RESOLUTION is false
             self._requiredTargets[.nothing] = targets
             return targets
@@ -223,7 +223,7 @@ public final class Manifest: Sendable {
         let traitGuardedDeps = self.traitGuardedTargetDependencies()
         let explicitlyEnabledTraits = try? self.enabledTraits(using: enabledTraits)
 
-        guard self.toolsVersion >= .v5_2 && !self.packageKind.isRoot else {
+        guard self.toolsVersion >= .v5_2 && !self.packageIdentity.isRoot else {
             let deps = self.dependencies.filter {
                 var result = false
                 for guardedTargetDeps in traitGuardedDeps[$0.identity.description] ?? [] {
@@ -301,7 +301,7 @@ public final class Manifest: Sendable {
         #else
         // use .nothing as productFilter for cache key while ENABLE_TARGET_BASED_DEPENDENCY_RESOLUTION is false.
         let requiredDependenciesCacheKey = RequiredDependenciesCacheKey(productFilter: .nothing, enabledTraits: enabledTraits)
-        guard self.toolsVersion >= .v5_2 && !self.packageKind.isRoot else {
+        guard self.toolsVersion >= .v5_2 && !self.packageIdentity.isRoot else {
             var dependencies = self.dependencies
                 dependencies = try dependencies.filter({
                     let isUsed = try self.isPackageDependencyUsed($0, enabledTraits: enabledTraits)

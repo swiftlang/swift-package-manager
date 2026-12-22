@@ -30,19 +30,6 @@ public protocol PackageFingerprintStorage {
         fingerprint: Fingerprint,
         observabilityScope: ObservabilityScope
     ) throws
-
-    func get(
-        package: PackageReference,
-        version: Version,
-        observabilityScope: ObservabilityScope
-    ) throws -> [Fingerprint.Kind: [Fingerprint.ContentType: Fingerprint]]
-
-    func put(
-        package: PackageReference,
-        version: Version,
-        fingerprint: Fingerprint,
-        observabilityScope: ObservabilityScope
-    ) throws
 }
 
 extension PackageFingerprintStorage {
@@ -53,24 +40,6 @@ extension PackageFingerprintStorage {
         contentType: Fingerprint.ContentType,
         observabilityScope: ObservabilityScope
     ) throws -> Fingerprint {
-        let fingerprints = try self.get(
-            package: package,
-            version: version,
-            observabilityScope: observabilityScope
-        )
-        guard let fingerprint = fingerprints[kind]?[contentType] else {
-            throw PackageFingerprintStorageError.notFound
-        }
-        return fingerprint
-    }
-
-    public func get(
-        package: PackageReference,
-        version: Version,
-        kind: Fingerprint.Kind,
-        contentType: Fingerprint.ContentType,
-        observabilityScope: ObservabilityScope
-    ) throws -> Fingerprint{
         let fingerprints = try self.get(
             package: package,
             version: version,

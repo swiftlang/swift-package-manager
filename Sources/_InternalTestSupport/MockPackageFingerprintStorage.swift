@@ -66,30 +66,4 @@ public class MockPackageFingerprintStorage: PackageFingerprintStorage {
             self.packageFingerprints[package] = versionFingerprints
         }
     }
-
-    public func get(
-        package: PackageReference,
-        version: Version,
-        observabilityScope: ObservabilityScope
-    ) throws -> [Fingerprint.Kind: [Fingerprint.ContentType: Fingerprint]] {
-        try self.get(
-            package: package.identity,
-            version: version,
-            observabilityScope: observabilityScope
-        )
-    }
-
-    public func put(
-        package: PackageReference,
-        version: Version,
-        fingerprint: Fingerprint,
-        observabilityScope: ObservabilityScope
-    ) throws {
-        try self.put(
-            package: package.identity,
-            version: version,
-            fingerprint: fingerprint,
-            observabilityScope: observabilityScope
-        )
-    }
 }

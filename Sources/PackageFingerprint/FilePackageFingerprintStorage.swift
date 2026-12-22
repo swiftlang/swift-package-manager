@@ -59,32 +59,6 @@ public struct FilePackageFingerprintStorage: PackageFingerprintStorage {
         )
     }
 
-    public func get(
-        package: PackageReference,
-        version: Version,
-        observabilityScope: ObservabilityScope
-    ) throws -> [Fingerprint.Kind: [Fingerprint.ContentType: Fingerprint]] {
-        try self.get(
-            reference: package,
-            version: version,
-            observabilityScope: observabilityScope
-        )
-    }
-
-    public func put(
-        package: PackageReference,
-        version: Version,
-        fingerprint: Fingerprint,
-        observabilityScope: ObservabilityScope
-    ) throws {
-        try self.put(
-            reference: package,
-            version: version,
-            fingerprint: fingerprint,
-            observabilityScope: observabilityScope
-        )
-    }
-
     private func get(
         reference: FingerprintReference,
         version: Version,
@@ -351,21 +325,19 @@ protocol FingerprintReference {
 
 extension PackageIdentity: FingerprintReference {
     var fingerprintsFilename: String {
-        "\(self.description).json"
-    }
-}
-
-extension PackageReference: FingerprintReference {
-    var fingerprintsFilename: String {
         get throws {
-            guard case .remoteSourceControl(let sourceControlURL) = self.kind else {
-                throw StringError("Package kind [\(self.kind)] does not support fingerprints")
+            switch self.kind {
+            case .remoteSourceControl(let sourceControlURL):
+                let canonicalLocation = CanonicalPackageLocation(sourceControlURL.absoluteString)
+                // Cannot use hashValue because it is not consistent across executions
+                let locationHash = canonicalLocation.description.sha256Checksum.prefix(8)
+                return "\(self.description)-\(locationHash).json"
+            case .registry, .none:
+                // registry (and name-only) identities have no location to hash
+                return "\(self.description).json"
+            case .some(let kind):
+                throw StringError("Package kind [\(kind)] does not support fingerprints")
             }
-            
-            let canonicalLocation = CanonicalPackageLocation(sourceControlURL.absoluteString)
-            // Cannot use hashValue because it is not consistent across executions
-            let locationHash = canonicalLocation.description.sha256Checksum.prefix(8)
-            return "\(self.identity.description)-\(locationHash).json"
         }
     }
 }

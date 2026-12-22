@@ -59,10 +59,10 @@ final class FilePackageFingerprintStorageTests: XCTestCase {
         )
 
         // A checksum file should have been created for each package
-        XCTAssertTrue(mockFileSystem.exists(storage.directoryPath.appending(component: package.fingerprintsFilename)))
+        XCTAssertTrue(mockFileSystem.exists(storage.directoryPath.appending(component: try package.fingerprintsFilename)))
         XCTAssertTrue(
             mockFileSystem
-                .exists(storage.directoryPath.appending(component: otherPackage.fingerprintsFilename))
+                .exists(storage.directoryPath.appending(component: try otherPackage.fingerprintsFilename))
         )
 
         // Fingerprints should be saved
@@ -189,13 +189,10 @@ final class FilePackageFingerprintStorageTests: XCTestCase {
         let directoryPath = AbsolutePath("/fingerprints")
         let storage = FilePackageFingerprintStorage(fileSystem: mockFileSystem, directoryPath: directoryPath)
         let sourceControlURL = SourceControlURL("https://example.com/mona/LinkedList.git")
-        let packageRef = PackageReference.remoteSourceControl(
-            identity: PackageIdentity(url: sourceControlURL),
-            url: sourceControlURL
-        )
+        let package = PackageIdentity(remoteSourceControl: sourceControlURL)
 
         try storage.put(
-            package: packageRef,
+            package: package,
             version: Version("1.0.0"),
             fingerprint: .init(
                 origin: .sourceControl(sourceControlURL),
@@ -204,7 +201,7 @@ final class FilePackageFingerprintStorageTests: XCTestCase {
             )
         )
         try storage.put(
-            package: packageRef,
+            package: package,
             version: Version("1.1.0"),
             fingerprint: .init(
                 origin: .sourceControl(sourceControlURL),
@@ -214,7 +211,7 @@ final class FilePackageFingerprintStorageTests: XCTestCase {
         )
 
         // Fingerprints should be saved
-        let fingerprints = try storage.get(package: packageRef, version: Version("1.1.0"))
+        let fingerprints = try storage.get(package: package, version: Version("1.1.0"))
         XCTAssertEqual(fingerprints.count, 1)
 
         let scmFingerprints = fingerprints[.sourceControl]
@@ -232,8 +229,8 @@ final class FilePackageFingerprintStorageTests: XCTestCase {
         let barURL = SourceControlURL("https://example.com/bar/LinkedList.git")
 
         // foo and bar have the same identity `LinkedList`
-        let fooRef = PackageReference.remoteSourceControl(identity: PackageIdentity(url: fooURL), url: fooURL)
-        let barRef = PackageReference.remoteSourceControl(identity: PackageIdentity(url: barURL), url: barURL)
+        let fooRef = PackageIdentity(remoteSourceControl: fooURL)
+        let barRef = PackageIdentity(remoteSourceControl: barURL)
 
         try storage.put(
             package: fooRef,
@@ -290,7 +287,7 @@ final class FilePackageFingerprintStorageTests: XCTestCase {
 
         let sourceControlURL = SourceControlURL("https://example.com/mona/LinkedList.git")
         let package = PackageIdentity.plain("mona.LinkedList")
-        let fingerprintsPath = directoryPath.appending(package.fingerprintsFilename)
+        let fingerprintsPath = directoryPath.appending(try package.fingerprintsFilename)
         let v1Fingerprints = """
         {
           "versionFingerprints" : {
@@ -430,45 +427,6 @@ extension PackageFingerprintStorage {
 
     fileprivate func put(
         package: PackageIdentity,
-        version: Version,
-        fingerprint: Fingerprint
-    ) throws {
-        try self.put(
-            package: package,
-            version: version,
-            fingerprint: fingerprint,
-            observabilityScope: ObservabilitySystem.NOOP
-        )
-    }
-
-    fileprivate func get(
-        package: PackageReference,
-        version: Version
-    ) throws -> [Fingerprint.Kind: [Fingerprint.ContentType: Fingerprint]] {
-        try self.get(
-            package: package,
-            version: version,
-            observabilityScope: ObservabilitySystem.NOOP
-        )
-    }
-
-    fileprivate func get(
-        package: PackageReference,
-        version: Version,
-        kind: Fingerprint.Kind,
-        contentType: Fingerprint.ContentType
-    ) throws -> Fingerprint {
-        try self.get(
-            package: package,
-            version: version,
-            kind: kind,
-            contentType: contentType,
-            observabilityScope: ObservabilitySystem.NOOP
-        )
-    }
-
-    fileprivate func put(
-        package: PackageReference,
         version: Version,
         fingerprint: Fingerprint
     ) throws {

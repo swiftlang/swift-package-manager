@@ -34,11 +34,32 @@ public struct PURL: Codable, Equatable, Hashable, CustomStringConvertible, Senda
     /// The kind of package this identity refers to and where it comes from, if known.
     public private(set) var kind: Kind?
 
-    // tbd
-    struct Metadata {
-        var vcs_url: String?
-        var repository_url: String?
-        var registry_url: String?
+    /// The display name set with `withDisplayName(_:)` (the manifest's name), if any.
+    /// Like `kind`, it is not part of equality, hashing or the encoded form.
+    private var overriddenDisplayName: String?
+
+    /// The name to show for the package: the one set with `withDisplayName(_:)` if there is one,
+    /// otherwise a name derived from the location the kind carries.
+    public var displayName: String {
+        if let name = self.overriddenDisplayName {
+            return name
+        }
+        switch self.kind {
+        case .root(let path), .fileSystem(let path), .localSourceControl(let path):
+            return Self.defaultName(fromPath: path)
+        case .remoteSourceControl(let url):
+            return Self.defaultName(fromURL: url)
+        case .registry, .none:
+            // FIXME: this is a placeholder
+            return self.description
+        }
+    }
+
+    /// A copy of this identity that shows the given name (the manifest's name) instead of the derived one.
+    public func withDisplayName(_ name: String) -> PURL {
+        var copy = self
+        copy.overriddenDisplayName = name
+        return copy
     }
 
     // MARK: Initializers
@@ -207,15 +228,11 @@ public struct PURL: Codable, Equatable, Hashable, CustomStringConvertible, Senda
         return result
     }
 
-    /// Retained for source compatibility: a `PURL` *is* the package identity now, so this is `self`.
-    /// Use `shortDescription` (same as `description`) where the old short identity string is needed.
-    public var packageIdentity: PackageIdentity {
-        self
-    }
-
     /// The short, human-readable form that the legacy `PackageIdentity.description` produced:
     /// `scope.name` for registry packages, otherwise just the (lowercased) default package name,
     /// e.g. `swift-nio` for `pkg:swift/github.com/apple/swift-nio`.
+    // TODO: case policy (final cleanup). Derived identities keep their location's case in `name`, but the legacy
+    // `description` was lowercased and is persisted. Likely: keep case in the PURL fields, lowercase only here.
     public var shortDescription: String {
         if let namespace, self.registry != nil {
             return "\(namespace).\(self.name)"
@@ -392,6 +409,25 @@ extension PURL {
         /// A package from a registry.
         case registry
 
+        // todo bp; to give richer types here, populates qualifiers field.
+        public struct Qualifier: ExpressibleByStringLiteral {
+            public enum Key: String, CaseIterable {
+                case vcsURL = "vcs_url"
+                case repositoryURL = "repository_url"
+                case downloadURL = "download_url"
+            }
+
+            public var value: String
+
+            public init(stringLiteral: String) {
+                self.value = stringLiteral
+            }
+
+            public init(_ stringLiteral: String) {
+                self.init(stringLiteral: stringLiteral)
+            }
+        }
+
         /// The location as a string, or `nil` for registry packages, which have no intrinsic location.
         public var locationString: String? {
             switch self {
@@ -438,6 +474,19 @@ extension PURL {
                 return "registry"
             }
         }
+
+        public var qualifiers: [Qualifier.Key: Qualifier] {
+            switch self {
+            case .fileSystem, .root, .registry:
+                return [:]
+            case .remoteSourceControl(let url):
+                // todo bp; check spec for vcs url
+                return [.vcsURL: Qualifier("git+\(url.absoluteString)")]
+            case .localSourceControl(let path):
+                // todo bp; check spec for vcs url
+                return [.vcsURL: Qualifier("git+file://\(path.pathString)")]
+            }
+        }
     }
 
     /// The location of the package, if known. Registry and name-only identities have none.
@@ -447,6 +496,28 @@ extension PURL {
 
     public var canonicalLocation: CanonicalPackageLocation? {
         self.kind?.canonicalLocation
+    }
+
+    /// Whether this identity and `other` name the same package from the same location.
+    ///
+    /// Identity equality ignores the location. This also compares the canonical location and, for remote source
+    /// control, the canonical URL (which, unlike the canonical location, is sensitive to the scheme). Packages
+    /// without a location (registry, name-only) compare by their identity string instead, as `PackageReference` did.
+    public func equalsIncludingLocation(_ other: PackageIdentity) -> Bool {
+        if self != other {
+            return false
+        }
+        let lhs = self.canonicalLocation ?? CanonicalPackageLocation(self.description)
+        let rhs = other.canonicalLocation ?? CanonicalPackageLocation(other.description)
+        if lhs != rhs {
+            return false
+        }
+        switch (self.kind, other.kind) {
+        case (.remoteSourceControl(let lurl)?, .remoteSourceControl(let rurl)?):
+            return lurl.canonicalURL == rurl.canonicalURL
+        default:
+            return true
+        }
     }
 
     // MARK: Complete (kind-bearing) initializers
@@ -480,6 +551,14 @@ extension PURL {
     /// Marks an existing (scope.name) identity as coming from a registry.
     public init(registry identity: PURL) {
         self.init(identity, kind: .registry)
+    }
+
+    public var isRemote: Bool {
+        return self.kind?.isRemote ?? false
+    }
+
+    public var isRoot: Bool {
+        return self.kind?.isRoot ?? false
     }
 }
 

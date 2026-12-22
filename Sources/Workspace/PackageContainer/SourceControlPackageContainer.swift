@@ -192,7 +192,7 @@ internal final class SourceControlPackageContainer: PackageContainer, CustomStri
         let fingerprint: Fingerprint
         do {
             fingerprint = try fingerprintStorage.get(
-                package: self.package,
+                package: self.package.identity,
                 version: version,
                 kind: .sourceControl,
                 contentType: .sourceCode,
@@ -207,7 +207,7 @@ internal final class SourceControlPackageContainer: PackageContainer, CustomStri
             // Write to storage if fingerprint not yet recorded
             do {
                 try fingerprintStorage.put(
-                    package: self.package,
+                    package: self.package.identity,
                     version: version,
                     fingerprint: fingerprint,
                     observabilityScope: self.observabilityScope

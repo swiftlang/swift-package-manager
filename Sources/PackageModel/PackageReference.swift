@@ -96,8 +96,13 @@ public struct PackageReference {
     public let identity: PackageIdentity
 
     /// The name of the package, if available.
+    ///
+    /// The name given with `withName(_:)` (the manifest's display name) if there is one, otherwise a name derived
+    /// from the location the identity carries.
     // soft deprecated 11/21
-    public private(set) var deprecatedName: String
+    public var deprecatedName: String {
+        self.identity.displayName
+    }
 
     /// The location of the package.
     ///
@@ -105,35 +110,45 @@ public struct PackageReference {
     // FIXME: we should not need this once we migrate off URLs
     //@available(*, deprecated)
     public var locationString: String {
-        self.kind.locationString
+        // The identity carries the kind (see `init`), and so the location. Registry packages have no location,
+        // so they fall back to the identity, as `Kind.locationString` did with its placeholder.
+        self.identity.locationString ?? self.identity.description
     }
 
     // FIXME: we should not need this once we migrate off URLs
     //@available(*, deprecated)
     public var canonicalLocation: CanonicalPackageLocation {
-        self.kind.canonicalLocation
+        self.identity.canonicalLocation ?? CanonicalPackageLocation(self.identity.description)
     }
 
     /// The kind of package: root, local, or remote.
-    public let kind: Kind
+    ///
+    /// Derived from the identity, which carries it (see `init`).
+    public var kind: Kind {
+        guard let kind = self.identity.kind else {
+            preconditionFailure("a package reference's identity always carries its kind")
+        }
+        return Kind(kind, identity: self.identity)
+    }
+    // public let kind: Kind
 
     /// Create a package reference given its identity and kind.
     public init(identity: PackageIdentity, kind: Kind, name: String? = nil) {
-        self.identity = identity
-        self.kind = kind
-        switch kind {
-        case .root(let path):
-            self.deprecatedName = name ?? PackageIdentity.defaultName(fromPath: path)
-        case .fileSystem(let path):
-            self.deprecatedName = name ?? PackageIdentity.defaultName(fromPath: path)
-        case .localSourceControl(let path):
-            self.deprecatedName = name ?? PackageIdentity.defaultName(fromPath: path)
-        case .remoteSourceControl(let url):
-            self.deprecatedName = name ?? PackageIdentity.defaultName(fromURL: url)
-        case .registry(let identity):
-            // FIXME: this is a placeholder
-            self.deprecatedName = name ?? identity.description
+        // The given kind is authoritative: the identity is made to carry it, and `kind` is read back from there.
+        let complete = PackageIdentity(identity, kind: PackageIdentity.Kind(kind))
+        // The name, if given, is carried by the identity too; otherwise any name the passed identity had is kept.
+        self.identity = name.map { complete.withDisplayName($0) } ?? complete
+    }
+
+    /// Create a package reference from a kind-bearing identity. The identity's display name, if it has one, is kept.
+    ///
+    /// Temporary: for the boundary between code that has moved to `PackageIdentity` and code that still takes a
+    /// `PackageReference`. It goes away together with `PackageReference`.
+    public init(_ identity: PackageIdentity) {
+        guard let kind = identity.kind else {
+            preconditionFailure("'\(identity)' has no kind, so it cannot be made into a package reference")
         }
+        self.init(identity: identity, kind: Kind(kind, identity: identity))
     }
 
     /// Create a new package reference object with the given name.
@@ -170,18 +185,7 @@ extension PackageReference: Equatable {
 
     // TODO: consider rolling into Equatable
     public func equalsIncludingLocation(_ other: PackageReference) -> Bool {
-        if self.identity != other.identity {
-            return false
-        }
-        if self.canonicalLocation != other.canonicalLocation {
-            return false
-        }
-        switch (self.kind, other.kind) {
-        case (.remoteSourceControl(let lurl), .remoteSourceControl(let rurl)):
-            return lurl.canonicalURL == rurl.canonicalURL
-        default:
-            return true
-        }
+        self.identity.equalsIncludingLocation(other.identity)
     }
 }
 
