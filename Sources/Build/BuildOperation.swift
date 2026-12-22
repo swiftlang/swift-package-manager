@@ -21,7 +21,6 @@ package import PackageModel
 public import SPMBuildCore
 import SPMLLBuild
 
-public import class Basics.AsyncProcess
 public import class TSCBasic.DiagnosticsEngine
 public import protocol TSCBasic.OutputByteStream
 
@@ -672,7 +671,6 @@ public final class BuildOperation: PackageStructureDelegate, SPMBuildCore.BuildS
             toolsVersion: plugin.toolsVersion,
             workers: config.toolsBuildParameters.workers,
             observabilityScope: self.observabilityScope,
-            callbackQueue: DispatchQueue.sharedConcurrent,
             delegate: delegate
         )
 
