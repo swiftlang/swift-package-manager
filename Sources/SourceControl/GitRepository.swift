@@ -1078,17 +1078,38 @@ public final class GitRepository: Repository, WorkingCheckout {
         }
 
         try self.lock.withLock {
-            try callGit(
-                "archive",
-                "--format",
-                "zip",
-                "--prefix",
-                "\(path.basenameWithoutExt)/",
-                "--output",
-                path.pathString,
-                "HEAD",
-                failureMessage: "Couldn’t create an archive"
-            )
+            // Isolate from global/system config so `tar.zip.command` cannot override the built-in
+            // zip archiver, while forwarding any user-configured `safe.directory` entries.
+            let safeDirectoryArgs = ((try? self.git.run(["config", "--get-all", "safe.directory"])) ?? "")
+                .split(whereSeparator: { $0.isNewline })
+                .flatMap { ["-c", "safe.directory=\($0)"] }
+            var environment = Environment(Git.environmentBlock)
+            environment["GIT_CONFIG_GLOBAL"] = GitShellHelper.nullDevicePath
+            #if os(Windows)
+            environment["USERPROFILE"] = nil
+            #endif
+            // Clear HOME and XDG_CONFIG_HOME as well so Git < 2.32 (before GIT_CONFIG_GLOBAL)
+            // cannot read ~/.gitconfig or $XDG_CONFIG_HOME/git/config.
+            environment["HOME"] = nil
+            environment["XDG_CONFIG_HOME"] = nil
+            environment["GIT_CONFIG_NOSYSTEM"] = "1"
+            do {
+                _ = try self.git.run(
+                    self.repositoryLocationArguments + safeDirectoryArgs + [
+                        "archive",
+                        "--format",
+                        "zip",
+                        "--prefix",
+                        "\(path.basenameWithoutExt)/",
+                        "--output",
+                        path.pathString,
+                        "HEAD",
+                    ],
+                    environment: environment
+                )
+            } catch let error as GitShellError {
+                throw GitRepositoryError(path: self.path, message: "Couldn’t create an archive", result: error.result)
+            }
         }
     }
 

@@ -1125,6 +1125,53 @@ class GitRepositoryTests: XCTestCase {
         }
     }
 
+    func testArchiveIgnoresTarZipCommand() throws {
+        try XCTSkipOnWindows(because: "https://github.com/swiftlang/swift-package-manager/issues/8564", skipSelfHostedCI: true)
+        try testWithTemporaryDirectory { path in
+            let testRepoPath = path.appending("test-repo")
+            try makeDirectories(testRepoPath)
+            initGitRepo(testRepoPath)
+            let repo = GitRepository(path: testRepoPath)
+
+            let globalConfigPath = path.appending("gitconfig")
+            try localFileSystem.writeFileContents(
+                globalConfigPath,
+                string: "[tar \"zip\"]\n\tcommand = echo CORRUPTED_NOT_A_ZIP\n"
+            )
+            var environment = Git.environmentBlock
+            environment["GIT_CONFIG_GLOBAL"] = globalConfigPath.pathString
+            environment["GIT_CONFIG_SYSTEM"] = "/dev/null"
+            Git.environmentBlock = environment
+
+            let archivePath = path.appending("source.zip")
+            try repo.archive(to: archivePath)
+            let bytes = try localFileSystem.readFileContents(archivePath).contents
+            XCTAssertEqual(Array(bytes.prefix(4)), [0x50, 0x4B, 0x03, 0x04])
+
+            // Also verify isolation when configured via HOME / XDG_CONFIG_HOME (Git < 2.32).
+            let fakeHome = path.appending("home")
+            try makeDirectories(fakeHome.appending(components: ".config", "git"))
+            try localFileSystem.writeFileContents(
+                fakeHome.appending(".gitconfig"),
+                string: "[tar \"zip\"]\n\tcommand = echo CORRUPTED_FROM_HOME\n"
+            )
+            try localFileSystem.writeFileContents(
+                fakeHome.appending(components: ".config", "git", "config"),
+                string: "[tar \"zip\"]\n\tcommand = echo CORRUPTED_FROM_XDG\n"
+            )
+            var homeEnv = Git.environmentBlock
+            homeEnv["GIT_CONFIG_GLOBAL"] = nil
+            homeEnv["HOME"] = fakeHome.pathString
+            homeEnv["XDG_CONFIG_HOME"] = fakeHome.appending(".config").pathString
+            Git.environmentBlock = homeEnv
+
+            let archivePathFromHome = path.appending("source-home.zip")
+            try repo.archive(to: archivePathFromHome)
+            let homeBytes = try localFileSystem.readFileContents(archivePathFromHome).contents
+            XCTAssertEqual(Array(homeBytes.prefix(4)), [0x50, 0x4B, 0x03, 0x04])
+        }
+    }
+
     func testMissingDefaultBranch() async throws {
         try XCTSkipOnWindows(because: "https://github.com/swiftlang/swift-package-manager/issues/8564", skipSelfHostedCI: true)
         try await testWithTemporaryDirectory { path in
