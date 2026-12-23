@@ -73,7 +73,18 @@ struct ResolverPrecomputationProvider: PackageContainerProvider {
             .contains(package.identity) ?? true
         if canUseLocalContainer {
             // Start by searching manifests from the Workspace's resolved dependencies.
-            if let manifest = self.dependencyManifests.dependencies.first(where: { _, managed, _, _ in managed.packageRef == package }) {
+            let dependencies = self.dependencyManifests.dependencies
+            var manifest = dependencies.first { $0.dependency.packageRef == package }
+            // The resolver scopes the request even when a single checkout keeps its plain identity.
+            if manifest == nil, package.identity != package.identity.withoutMajor() {
+                manifest = dependencies.first { entry in
+                    guard case .sourceControlCheckout(.version(let version, _)) = entry.dependency.state else {
+                        return false
+                    }
+                    return entry.dependency.packageRef.scoped(toMajor: version.major).equalsIncludingLocation(package)
+                }
+            }
+            if let manifest {
                 let container = LocalPackageContainer(
                     package: package,
                     manifest: manifest.manifest,
