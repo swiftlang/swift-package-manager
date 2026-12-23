@@ -1856,4 +1856,121 @@ class GitRepositoryTests: XCTestCase {
         return bytes
     }
 
+    private func writeFailingHook(named name: String, in directory: AbsolutePath, marker: AbsolutePath) throws {
+        try makeDirectories(directory)
+        let hookPath = directory.appending(name)
+        try localFileSystem.writeFileContents(
+            hookPath,
+            string: "#!/bin/sh\necho \(name) >> \"\(marker.pathString)\"\nexit 1\n"
+        )
+        try localFileSystem.chmod(.executable, path: hookPath, options: [])
+    }
+
+    func testCloneAndCheckoutIgnoreGlobalHooksPath() async throws {
+        try XCTSkipOnWindows(because: "POSIX shell hook script")
+
+        try await testWithTemporaryDirectory { path in
+            let testRepoPath = path.appending("test-repo")
+            try makeDirectories(testRepoPath)
+            initGitRepo(testRepoPath, tag: "1.0.0")
+
+            let hooksDir = path.appending("global-hooks")
+            let markerPath = path.appending("hook-fired")
+            try self.writeFailingHook(named: "reference-transaction", in: hooksDir, marker: markerPath)
+            try self.writeFailingHook(named: "post-checkout", in: hooksDir, marker: markerPath)
+
+            let globalConfigPath = path.appending("gitconfig")
+            try localFileSystem.writeFileContents(
+                globalConfigPath,
+                string: "[core]\n\thooksPath = \(hooksDir.pathString)\n"
+            )
+            var environment = Git.environmentBlock
+            environment["GIT_CONFIG_GLOBAL"] = globalConfigPath.pathString
+            environment["GIT_CONFIG_NOSYSTEM"] = "1"
+            Git.environmentBlock = environment
+
+            let provider = GitRepositoryProvider()
+            let repoSpec = RepositorySpecifier(path: testRepoPath)
+            let bareClonePath = path.appending("bare-clone")
+            try await provider.fetch(repository: repoSpec, to: bareClonePath)
+
+            let bareRepo = provider.open(repository: repoSpec, at: bareClonePath)
+            try bareRepo.fetch()
+            let revision = try bareRepo.resolveRevision(tag: "1.0.0")
+
+            let checkoutPath = path.appending("checkout")
+            let workingCopy = try await provider.createWorkingCopy(
+                repository: repoSpec,
+                sourcePath: bareClonePath,
+                at: checkoutPath,
+                editable: false
+            )
+            try workingCopy.checkout(revision: revision)
+            try workingCopy.checkout(tag: "1.0.0")
+            try workingCopy.checkout(newBranch: "edit-branch")
+
+            XCTAssertFalse(
+                localFileSystem.exists(markerPath),
+                "Expected user core.hooksPath hooks not to execute during SwiftPM git operations"
+            )
+
+            // Confirm core.hooksPath was not persisted into the working copy's local .git/config.
+            let localHooksPathResult = try await AsyncProcess.popen(
+                args: Git.tool, "-C", checkoutPath.pathString, "config", "--local", "--get", "core.hooksPath",
+                environment: .init(Git.environmentBlock)
+            )
+            XCTAssertNotEqual(localHooksPathResult.exitStatus, .terminated(code: 0))
+        }
+    }
+
+    func testCloneAndCheckoutIgnoreInitTemplateDirHooks() async throws {
+        try XCTSkipOnWindows(because: "POSIX shell hook script")
+
+        try await testWithTemporaryDirectory { path in
+            let testRepoPath = path.appending("test-repo")
+            try makeDirectories(testRepoPath)
+            initGitRepo(testRepoPath, tag: "1.0.0")
+
+            let templateDir = path.appending("template")
+            let templateHooksDir = templateDir.appending("hooks")
+            let markerPath = path.appending("template-hook-fired")
+            try self.writeFailingHook(named: "reference-transaction", in: templateHooksDir, marker: markerPath)
+            try self.writeFailingHook(named: "post-checkout", in: templateHooksDir, marker: markerPath)
+
+            let globalConfigPath = path.appending("gitconfig")
+            try localFileSystem.writeFileContents(
+                globalConfigPath,
+                string: "[init]\n\ttemplateDir = \(templateDir.pathString)\n"
+            )
+            var environment = Git.environmentBlock
+            environment["GIT_CONFIG_GLOBAL"] = globalConfigPath.pathString
+            environment["GIT_CONFIG_NOSYSTEM"] = "1"
+            Git.environmentBlock = environment
+
+            let provider = GitRepositoryProvider()
+            let repoSpec = RepositorySpecifier(path: testRepoPath)
+            let bareClonePath = path.appending("bare-clone")
+            try await provider.fetch(repository: repoSpec, to: bareClonePath)
+
+            let bareRepo = provider.open(repository: repoSpec, at: bareClonePath)
+            let revision = try bareRepo.resolveRevision(tag: "1.0.0")
+
+            let checkoutPath = path.appending("checkout")
+            let workingCopy = try await provider.createWorkingCopy(
+                repository: repoSpec,
+                sourcePath: bareClonePath,
+                at: checkoutPath,
+                editable: false
+            )
+            try workingCopy.checkout(revision: revision)
+
+            XCTAssertFalse(
+                localFileSystem.exists(markerPath),
+                "Expected init.templateDir hooks not to execute during SwiftPM git operations"
+            )
+            XCTAssertFalse(localFileSystem.exists(bareClonePath.appending(components: "hooks", "post-checkout")))
+            XCTAssertFalse(localFileSystem.exists(checkoutPath.appending(components: ".git", "hooks", "post-checkout")))
+        }
+    }
+
 }

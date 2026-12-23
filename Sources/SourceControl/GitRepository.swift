@@ -34,6 +34,14 @@ public import enum TSCUtility.Git
 
 /// Helper for shelling out to `git`
 private struct GitShellHelper {
+    static let nullDevicePath: String = {
+        #if os(Windows)
+        "NUL"
+        #else
+        "/dev/null"
+        #endif
+    }()
+
     private let cancellator: Cancellator
     private let cachedIsGitLFSInstalled = ThreadSafeBox<Bool?>()
 
@@ -54,7 +62,11 @@ private struct GitShellHelper {
         // English git diagnostics and progress lines are never localized.
         environment["LC_ALL"] = "C"
         environment["LANGUAGE"] = nil
-        let arguments = gitNetworkTimeoutOverrides(environment: environment) + args
+        // Point core.hooksPath at a non-directory path without persisting into .git/config;
+        // avoid empty string because git's path.c:replace_dir indexes newdir[strlen(newdir) - 1].
+        let arguments = gitNetworkTimeoutOverrides(environment: environment)
+            + ["-c", "core.hooksPath=\(Self.nullDevicePath)"]
+            + args
         let process = AsyncProcess(
             arguments: [Git.tool] + arguments,
             environment: environment,
@@ -295,6 +307,9 @@ public struct GitRepositoryProvider: RepositoryProvider, Cancellable {
     ) throws {
         let invocation: [String] = [
             "clone",
+            // Prevent init.templateDir / GIT_TEMPLATE_DIR hooks and exclude rules from
+            // being copied into SwiftPM-managed clones.
+            "--template=",
             // Enable symbolic links for Windows support.
             "-c", "core.symlinks=true",
             // Disable fsmonitor to avoid spawning a monitor process.
