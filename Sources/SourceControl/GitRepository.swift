@@ -810,7 +810,7 @@ public final class GitRepository: Repository, WorkingCheckout {
         // Only a working repository can have changes.
         guard self.isWorkingRepo else { return false }
         return self.lock.withLock {
-            guard let result = try? callGit("status", "-s") else {
+            guard let result = try? callGit("status", "--porcelain", "-unormal", "--ignore-submodules=none") else {
                 return false
             }
             return !result.isEmpty
