@@ -339,8 +339,23 @@ public struct GitRepositoryProvider: RepositoryProvider, Cancellable {
         // discovery when the user sets `safe.bareRepository=explicit`, so fall back to
         // addressing the directory as an explicit git directory, which that setting permits.
         do {
-            let result = try self.git.run(["-C", directory.pathString, "rev-parse", "--git-dir"])
-            return result == ".git" || result == "." || result == directory.pathString
+            // Put `--show-prefix` in the middle so `spm_chomp()` does not strip its empty line at repo root.
+            let result = try self.git.run([
+                "-C", directory.pathString,
+                "rev-parse", "--git-dir", "--show-prefix", "--is-inside-work-tree",
+            ])
+            let lines = result.split(separator: "\n", omittingEmptySubsequences: false).map {
+                $0.hasSuffix("\r") ? String($0.dropLast()) : String($0)
+            }
+            guard lines.count == 3 else {
+                return false
+            }
+            if lines[2] == "true" {
+                // Accepts linked worktrees and submodules whose `.git` is a gitdir pointer file,
+                // while rejecting subdirectories inside a working tree.
+                return lines[1].isEmpty
+            }
+            return lines[0] == "." || lines[0] == directory.pathString
         } catch let error as GitShellError {
             let isBareRepository: String
             do {
