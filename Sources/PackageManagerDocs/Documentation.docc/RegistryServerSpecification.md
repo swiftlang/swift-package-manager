@@ -1254,7 +1254,7 @@ by responding with a status code of `409` (Conflict).
 [crates.io]: https://crates.io "crates.io: The Rust community’s crate registry"
 [CocoaPods]: https://cocoapods.org "A dependency manager for Swift and Objective-C Cocoa projects"
 [thundering herd effect]: https://en.wikipedia.org/wiki/Thundering_herd_problem "Thundering herd problem"
-[offline cache]: https://yarnpkg.com/features/offline-cache "Offline Cache | Yarn - Package Manager"
+[offline cache]: https://yarnpkg.com/features/caching#offline-mirror "Caching | Yarn"
 [XCFramework]: https://developer.apple.com/videos/play/wwdc2019/416/ "WWDC 2019 Session 416: Binary Frameworks in Swift"
 [SE-0272]: https://github.com/swiftlang/swift-evolution/blob/main/proposals/0272-swiftpm-binary-dependencies.md "Package Manager Binary Dependencies"
 [Swift tools version]: https://github.com/swiftlang/swift-package-manager/blob/9b9bed7eaf0f38eeccd0d8ca06ae08f6689d1c3f/Documentation/Usage.md#swift-tools-version-specification "Swift Tools Version Specification"
