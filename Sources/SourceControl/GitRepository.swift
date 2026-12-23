@@ -49,6 +49,11 @@ private struct GitShellHelper {
         environment: Environment = .init(Git.environmentBlock),
         outputRedirection: AsyncProcess.OutputRedirection = .collect
     ) throws -> String {
+        var environment = environment
+        // Force the C locale and clear GNU gettext's LANGUAGE override so matched
+        // English git diagnostics and progress lines are never localized.
+        environment["LC_ALL"] = "C"
+        environment["LANGUAGE"] = nil
         let arguments = gitNetworkTimeoutOverrides(environment: environment) + args
         let process = AsyncProcess(
             arguments: [Git.tool] + arguments,
@@ -1602,7 +1607,8 @@ public struct GitCloneError: Error, CustomStringConvertible, DiagnosticLocationP
 /// corrupt/incomplete objects (e.g. cached object files were evicted from disk). These failures are
 /// recoverable by purging the repository and re-fetching from its origin, so they are deliberately
 /// distinct from "the revision does not exist" failures (which a re-fetch cannot fix). Matched
-/// case-insensitively. `git`'s plumbing object errors are not localized.
+/// case-insensitively. `GitShellHelper` forces the `C` locale so these English markers match
+/// regardless of the user's locale.
 private let gitObjectStoreCorruptionMarkers: [String] = [
     "unable to read tree",        // "unable to read tree (<oid>)"
     "not a tree object",
