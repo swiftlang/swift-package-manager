@@ -47,7 +47,8 @@ private struct GitShellHelper {
     func run(
         _ args: [String],
         environment: Environment = .init(Git.environmentBlock),
-        outputRedirection: AsyncProcess.OutputRedirection = .collect
+        outputRedirection: AsyncProcess.OutputRedirection = .collect,
+        stdin: [UInt8]? = nil
     ) throws -> String {
         let arguments = gitNetworkTimeoutOverrides(environment: environment) + args
         let process = AsyncProcess(
@@ -60,7 +61,13 @@ private struct GitShellHelper {
                 throw CancellationError() // terminating
             }
             defer { self.cancellator.deregister(terminationKey) }
-            try process.launch()
+            do {
+                let stdinStream = try process.launch()
+                if let stdin {
+                    stdinStream.send(stdin)
+                    stdinStream.flush()
+                }
+            }
             let result = try process.waitUntilExit()
             guard result.exitStatus == .terminated(code: 0) else {
                 throw GitShellError(result: result)
@@ -1094,12 +1101,17 @@ public final class GitRepository: Repository, WorkingCheckout {
 
     /// Returns true if the file at `path` is ignored by `git`
     public func areIgnored(_ paths: [Basics.AbsolutePath]) throws -> [Bool] {
-        try self.lock.withLock {
+        guard !paths.isEmpty else { return [] }
+        return try self.lock.withLock {
             let stringPaths = paths.map(\.pathString)
+            let stdin = Array((stringPaths.joined(separator: "\0") + "\0").utf8)
 
             let output: String
             do {
-                output = try self.git.run(self.repositoryLocationArguments + ["check-ignore"] + stringPaths)
+                output = try self.git.run(
+                    self.repositoryLocationArguments + ["check-ignore", "--stdin", "-z"],
+                    stdin: stdin
+                )
             } catch let error as GitShellError {
                 guard error.result.exitStatus == .terminated(code: 1) else {
                     throw GitRepositoryError(
@@ -1111,13 +1123,8 @@ public final class GitRepository: Repository, WorkingCheckout {
                 output = try error.result.utf8Output().spm_chomp()
             }
 
-            return stringPaths.map(output.split(whereSeparator: { $0.isNewline }).map {
-                let string = String($0).replacing("\\\\", with: "\\")
-                if string.utf8.first == UInt8(ascii: "\"") {
-                    return String(string.dropFirst(1).dropLast(1))
-                }
-                return string
-            }.contains)
+            let ignoredPaths = Set(output.split(separator: "\0").map(String.init))
+            return stringPaths.map(ignoredPaths.contains)
         }
     }
 
