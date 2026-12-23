@@ -34,6 +34,14 @@ public import enum TSCUtility.Git
 
 /// Helper for shelling out to `git`
 private struct GitShellHelper {
+    static let nullDevicePath: String = {
+        #if os(Windows)
+        "NUL"
+        #else
+        "/dev/null"
+        #endif
+    }()
+
     private let cancellator: Cancellator
     private let cachedIsGitLFSInstalled = ThreadSafeBox<Bool?>()
 
@@ -49,7 +57,16 @@ private struct GitShellHelper {
         environment: Environment = .init(Git.environmentBlock),
         outputRedirection: AsyncProcess.OutputRedirection = .collect
     ) throws -> String {
-        let arguments = gitNetworkTimeoutOverrides(environment: environment) + args
+        var environment = environment
+        // Force the C locale and clear GNU gettext's LANGUAGE override so matched
+        // English git diagnostics and progress lines are never localized.
+        environment["LC_ALL"] = "C"
+        environment["LANGUAGE"] = nil
+        // Point core.hooksPath at a non-directory path without persisting into .git/config;
+        // avoid empty string because git's path.c:replace_dir indexes newdir[strlen(newdir) - 1].
+        let arguments = gitNetworkTimeoutOverrides(environment: environment)
+            + ["-c", "core.hooksPath=\(Self.nullDevicePath)"]
+            + args
         let process = AsyncProcess(
             arguments: [Git.tool] + arguments,
             environment: environment,
@@ -290,6 +307,9 @@ public struct GitRepositoryProvider: RepositoryProvider, Cancellable {
     ) throws {
         let invocation: [String] = [
             "clone",
+            // Prevent init.templateDir / GIT_TEMPLATE_DIR hooks and exclude rules from
+            // being copied into SwiftPM-managed clones.
+            "--template=",
             // Enable symbolic links for Windows support.
             "-c", "core.symlinks=true",
             // Disable fsmonitor to avoid spawning a monitor process.
@@ -1058,17 +1078,38 @@ public final class GitRepository: Repository, WorkingCheckout {
         }
 
         try self.lock.withLock {
-            try callGit(
-                "archive",
-                "--format",
-                "zip",
-                "--prefix",
-                "\(path.basenameWithoutExt)/",
-                "--output",
-                path.pathString,
-                "HEAD",
-                failureMessage: "Couldn’t create an archive"
-            )
+            // Isolate from global/system config so `tar.zip.command` cannot override the built-in
+            // zip archiver, while forwarding any user-configured `safe.directory` entries.
+            let safeDirectoryArgs = ((try? self.git.run(["config", "--get-all", "safe.directory"])) ?? "")
+                .split(whereSeparator: { $0.isNewline })
+                .flatMap { ["-c", "safe.directory=\($0)"] }
+            var environment = Environment(Git.environmentBlock)
+            environment["GIT_CONFIG_GLOBAL"] = GitShellHelper.nullDevicePath
+            #if os(Windows)
+            environment["USERPROFILE"] = nil
+            #endif
+            // Clear HOME and XDG_CONFIG_HOME as well so Git < 2.32 (before GIT_CONFIG_GLOBAL)
+            // cannot read ~/.gitconfig or $XDG_CONFIG_HOME/git/config.
+            environment["HOME"] = nil
+            environment["XDG_CONFIG_HOME"] = nil
+            environment["GIT_CONFIG_NOSYSTEM"] = "1"
+            do {
+                _ = try self.git.run(
+                    self.repositoryLocationArguments + safeDirectoryArgs + [
+                        "archive",
+                        "--format",
+                        "zip",
+                        "--prefix",
+                        "\(path.basenameWithoutExt)/",
+                        "--output",
+                        path.pathString,
+                        "HEAD",
+                    ],
+                    environment: environment
+                )
+            } catch let error as GitShellError {
+                throw GitRepositoryError(path: self.path, message: "Couldn’t create an archive", result: error.result)
+            }
         }
     }
 
@@ -1602,7 +1643,8 @@ public struct GitCloneError: Error, CustomStringConvertible, DiagnosticLocationP
 /// corrupt/incomplete objects (e.g. cached object files were evicted from disk). These failures are
 /// recoverable by purging the repository and re-fetching from its origin, so they are deliberately
 /// distinct from "the revision does not exist" failures (which a re-fetch cannot fix). Matched
-/// case-insensitively. `git`'s plumbing object errors are not localized.
+/// case-insensitively. `GitShellHelper` forces the `C` locale so these English markers match
+/// regardless of the user's locale.
 private let gitObjectStoreCorruptionMarkers: [String] = [
     "unable to read tree",        // "unable to read tree (<oid>)"
     "not a tree object",

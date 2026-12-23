@@ -1125,6 +1125,53 @@ class GitRepositoryTests: XCTestCase {
         }
     }
 
+    func testArchiveIgnoresTarZipCommand() throws {
+        try XCTSkipOnWindows(because: "https://github.com/swiftlang/swift-package-manager/issues/8564", skipSelfHostedCI: true)
+        try testWithTemporaryDirectory { path in
+            let testRepoPath = path.appending("test-repo")
+            try makeDirectories(testRepoPath)
+            initGitRepo(testRepoPath)
+            let repo = GitRepository(path: testRepoPath)
+
+            let globalConfigPath = path.appending("gitconfig")
+            try localFileSystem.writeFileContents(
+                globalConfigPath,
+                string: "[tar \"zip\"]\n\tcommand = echo CORRUPTED_NOT_A_ZIP\n"
+            )
+            var environment = Git.environmentBlock
+            environment["GIT_CONFIG_GLOBAL"] = globalConfigPath.pathString
+            environment["GIT_CONFIG_SYSTEM"] = "/dev/null"
+            Git.environmentBlock = environment
+
+            let archivePath = path.appending("source.zip")
+            try repo.archive(to: archivePath)
+            let bytes = try localFileSystem.readFileContents(archivePath).contents
+            XCTAssertEqual(Array(bytes.prefix(4)), [0x50, 0x4B, 0x03, 0x04])
+
+            // Also verify isolation when configured via HOME / XDG_CONFIG_HOME (Git < 2.32).
+            let fakeHome = path.appending("home")
+            try makeDirectories(fakeHome.appending(components: ".config", "git"))
+            try localFileSystem.writeFileContents(
+                fakeHome.appending(".gitconfig"),
+                string: "[tar \"zip\"]\n\tcommand = echo CORRUPTED_FROM_HOME\n"
+            )
+            try localFileSystem.writeFileContents(
+                fakeHome.appending(components: ".config", "git", "config"),
+                string: "[tar \"zip\"]\n\tcommand = echo CORRUPTED_FROM_XDG\n"
+            )
+            var homeEnv = Git.environmentBlock
+            homeEnv["GIT_CONFIG_GLOBAL"] = nil
+            homeEnv["HOME"] = fakeHome.pathString
+            homeEnv["XDG_CONFIG_HOME"] = fakeHome.appending(".config").pathString
+            Git.environmentBlock = homeEnv
+
+            let archivePathFromHome = path.appending("source-home.zip")
+            try repo.archive(to: archivePathFromHome)
+            let homeBytes = try localFileSystem.readFileContents(archivePathFromHome).contents
+            XCTAssertEqual(Array(homeBytes.prefix(4)), [0x50, 0x4B, 0x03, 0x04])
+        }
+    }
+
     func testMissingDefaultBranch() async throws {
         try XCTSkipOnWindows(because: "https://github.com/swiftlang/swift-package-manager/issues/8564", skipSelfHostedCI: true)
         try await testWithTemporaryDirectory { path in
@@ -1752,6 +1799,224 @@ class GitRepositoryTests: XCTestCase {
             let binaryFilePath = checkoutPath.appending("test.bin")
             XCTAssertFileExists(binaryFilePath)
             try self.assertFileMatchesBinaryData(binaryFilePath, expected: binaryData)
+        }
+    }
+
+    func testGitForcesCLocale() async throws {
+        try XCTSkipOnWindows(because: "https://github.com/swiftlang/swift-package-manager/issues/8564", skipSelfHostedCI: true)
+
+        try await testWithTemporaryDirectory { path in
+            let testRepoPath = path.appending("test-repo")
+            try makeDirectories(testRepoPath)
+            initGitRepo(testRepoPath)
+
+            // Write a minimal GNU gettext .mo catalog translating "Needed a single revision" so
+            // platforms with gettext-enabled git (e.g. Linux) also verify end-to-end unlocalized output.
+            let moDir = path.appending(components: "locale", "de", "LC_MESSAGES")
+            try makeDirectories(moDir)
+            try localFileSystem.writeFileContents(
+                moDir.appending("git.mo"),
+                bytes: ByteString(Self.makeGettextCatalog([
+                    "": "Content-Type: text/plain; charset=UTF-8\n",
+                    "Needed a single revision": "Benötigte einen einzelnen Commit",
+                ]))
+            )
+
+            var environment = Git.environmentBlock
+            environment["LC_ALL"] = "de_DE.UTF-8"
+            environment["LANG"] = "de_DE.UTF-8"
+            environment["LC_MESSAGES"] = "de_DE.UTF-8"
+            environment["LANGUAGE"] = "de:fr"
+            environment["GIT_TEXTDOMAINDIR"] = path.appending("locale").pathString
+            Git.environmentBlock = environment
+
+            let repo = GitRepository(path: testRepoPath)
+            do {
+                _ = try repo.resolveRevision(identifier: "nonexistent-branch")
+                XCTFail("Expected resolveRevision to fail for nonexistent branch")
+            } catch let error as GitRepositoryError {
+                XCTAssertEqual(error.result.environment["LC_ALL"], "C")
+                XCTAssertNil(error.result.environment["LANGUAGE"])
+                XCTAssertTrue(
+                    error.description.contains("Needed a single revision"),
+                    "Expected unlocalized git error, got: \(error.description)"
+                )
+            }
+
+            let provider = GitRepositoryProvider()
+            let missingRepo = RepositorySpecifier(path: path.appending("does-not-exist"))
+            do {
+                try await provider.fetch(repository: missingRepo, to: path.appending("clone"))
+                XCTFail("Expected fetch to fail for nonexistent repository")
+            } catch let error as GitCloneError {
+                XCTAssertEqual(error.result.environment["LC_ALL"], "C")
+                XCTAssertNil(error.result.environment["LANGUAGE"])
+            }
+        }
+    }
+
+    private static func makeGettextCatalog(_ translations: [String: String]) -> [UInt8] {
+        let sortedKeys = translations.keys.sorted()
+        var ids: [UInt8] = []
+        var strs: [UInt8] = []
+        var offsets: [(idOffset: Int, idLength: Int, strOffset: Int, strLength: Int)] = []
+
+        for key in sortedKeys {
+            let keyBytes = Array(key.utf8)
+            let valBytes = Array((translations[key] ?? "").utf8)
+            offsets.append((ids.count, keyBytes.count, strs.count, valBytes.count))
+            ids.append(contentsOf: keyBytes)
+            ids.append(0)
+            strs.append(contentsOf: valBytes)
+            strs.append(0)
+        }
+
+        let count = UInt32(sortedKeys.count)
+        let keyTableOffset: UInt32 = 28
+        let valTableOffset: UInt32 = keyTableOffset + count * 8
+        let idDataOffset: UInt32 = valTableOffset + count * 8
+        let strDataOffset: UInt32 = idDataOffset + UInt32(ids.count)
+
+        var bytes: [UInt8] = []
+        func appendLE(_ value: UInt32) {
+            withUnsafeBytes(of: value.littleEndian) { bytes.append(contentsOf: $0) }
+        }
+
+        appendLE(0x9504_12de) // GNU .mo little-endian magic
+        appendLE(0)           // revision
+        appendLE(count)
+        appendLE(keyTableOffset)
+        appendLE(valTableOffset)
+        appendLE(0)           // hash table size
+        appendLE(0)           // hash table offset
+
+        for entry in offsets {
+            appendLE(UInt32(entry.idLength))
+            appendLE(idDataOffset + UInt32(entry.idOffset))
+        }
+        for entry in offsets {
+            appendLE(UInt32(entry.strLength))
+            appendLE(strDataOffset + UInt32(entry.strOffset))
+        }
+        bytes.append(contentsOf: ids)
+        bytes.append(contentsOf: strs)
+        return bytes
+    }
+
+    private func writeFailingHook(named name: String, in directory: AbsolutePath, marker: AbsolutePath) throws {
+        try makeDirectories(directory)
+        let hookPath = directory.appending(name)
+        try localFileSystem.writeFileContents(
+            hookPath,
+            string: "#!/bin/sh\necho \(name) >> \"\(marker.pathString)\"\nexit 1\n"
+        )
+        try localFileSystem.chmod(.executable, path: hookPath, options: [])
+    }
+
+    func testCloneAndCheckoutIgnoreGlobalHooksPath() async throws {
+        try XCTSkipOnWindows(because: "POSIX shell hook script")
+
+        try await testWithTemporaryDirectory { path in
+            let testRepoPath = path.appending("test-repo")
+            try makeDirectories(testRepoPath)
+            initGitRepo(testRepoPath, tag: "1.0.0")
+
+            let hooksDir = path.appending("global-hooks")
+            let markerPath = path.appending("hook-fired")
+            try self.writeFailingHook(named: "reference-transaction", in: hooksDir, marker: markerPath)
+            try self.writeFailingHook(named: "post-checkout", in: hooksDir, marker: markerPath)
+
+            let globalConfigPath = path.appending("gitconfig")
+            try localFileSystem.writeFileContents(
+                globalConfigPath,
+                string: "[core]\n\thooksPath = \(hooksDir.pathString)\n"
+            )
+            var environment = Git.environmentBlock
+            environment["GIT_CONFIG_GLOBAL"] = globalConfigPath.pathString
+            environment["GIT_CONFIG_NOSYSTEM"] = "1"
+            Git.environmentBlock = environment
+
+            let provider = GitRepositoryProvider()
+            let repoSpec = RepositorySpecifier(path: testRepoPath)
+            let bareClonePath = path.appending("bare-clone")
+            try await provider.fetch(repository: repoSpec, to: bareClonePath)
+
+            let bareRepo = provider.open(repository: repoSpec, at: bareClonePath)
+            try bareRepo.fetch()
+            let revision = try bareRepo.resolveRevision(tag: "1.0.0")
+
+            let checkoutPath = path.appending("checkout")
+            let workingCopy = try await provider.createWorkingCopy(
+                repository: repoSpec,
+                sourcePath: bareClonePath,
+                at: checkoutPath,
+                editable: false
+            )
+            try workingCopy.checkout(revision: revision)
+            try workingCopy.checkout(tag: "1.0.0")
+            try workingCopy.checkout(newBranch: "edit-branch")
+
+            XCTAssertFalse(
+                localFileSystem.exists(markerPath),
+                "Expected user core.hooksPath hooks not to execute during SwiftPM git operations"
+            )
+
+            // Confirm core.hooksPath was not persisted into the working copy's local .git/config.
+            let localHooksPathResult = try await AsyncProcess.popen(
+                args: Git.tool, "-C", checkoutPath.pathString, "config", "--local", "--get", "core.hooksPath",
+                environment: .init(Git.environmentBlock)
+            )
+            XCTAssertNotEqual(localHooksPathResult.exitStatus, .terminated(code: 0))
+        }
+    }
+
+    func testCloneAndCheckoutIgnoreInitTemplateDirHooks() async throws {
+        try XCTSkipOnWindows(because: "POSIX shell hook script")
+
+        try await testWithTemporaryDirectory { path in
+            let testRepoPath = path.appending("test-repo")
+            try makeDirectories(testRepoPath)
+            initGitRepo(testRepoPath, tag: "1.0.0")
+
+            let templateDir = path.appending("template")
+            let templateHooksDir = templateDir.appending("hooks")
+            let markerPath = path.appending("template-hook-fired")
+            try self.writeFailingHook(named: "reference-transaction", in: templateHooksDir, marker: markerPath)
+            try self.writeFailingHook(named: "post-checkout", in: templateHooksDir, marker: markerPath)
+
+            let globalConfigPath = path.appending("gitconfig")
+            try localFileSystem.writeFileContents(
+                globalConfigPath,
+                string: "[init]\n\ttemplateDir = \(templateDir.pathString)\n"
+            )
+            var environment = Git.environmentBlock
+            environment["GIT_CONFIG_GLOBAL"] = globalConfigPath.pathString
+            environment["GIT_CONFIG_NOSYSTEM"] = "1"
+            Git.environmentBlock = environment
+
+            let provider = GitRepositoryProvider()
+            let repoSpec = RepositorySpecifier(path: testRepoPath)
+            let bareClonePath = path.appending("bare-clone")
+            try await provider.fetch(repository: repoSpec, to: bareClonePath)
+
+            let bareRepo = provider.open(repository: repoSpec, at: bareClonePath)
+            let revision = try bareRepo.resolveRevision(tag: "1.0.0")
+
+            let checkoutPath = path.appending("checkout")
+            let workingCopy = try await provider.createWorkingCopy(
+                repository: repoSpec,
+                sourcePath: bareClonePath,
+                at: checkoutPath,
+                editable: false
+            )
+            try workingCopy.checkout(revision: revision)
+
+            XCTAssertFalse(
+                localFileSystem.exists(markerPath),
+                "Expected init.templateDir hooks not to execute during SwiftPM git operations"
+            )
+            XCTAssertFalse(localFileSystem.exists(bareClonePath.appending(components: "hooks", "post-checkout")))
+            XCTAssertFalse(localFileSystem.exists(checkoutPath.appending(components: ".git", "hooks", "post-checkout")))
         }
     }
 
