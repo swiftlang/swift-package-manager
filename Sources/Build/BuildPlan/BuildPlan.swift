@@ -19,6 +19,7 @@ public import PackageGraph
 public import PackageLoading
 import PackageModel
 public import SPMBuildCore
+import Synchronization
 public import TSCBasic
 
 #if USE_IMPL_ONLY_IMPORTS
@@ -199,8 +200,10 @@ public class BuildPlan: SPMBuildCore.BuildPlan {
     @_spi(SwiftPMInternal)
     public private(set) var derivedTestTargetsMap: [ResolvedProduct.ID: [ResolvedModule]] = [:]
 
-    /// Cache for pkgConfig flags.
-    private var pkgConfigCache = [SystemLibraryModule: (cFlags: [String], libs: [String])]()
+    /// Cache for pkgConfig flags. Guarded by a lock because it can be queried
+    /// concurrently from multiple tasks, e.g. when emitting API baselines for
+    /// several modules at once.
+    private let pkgConfigCache = Mutex<[SystemLibraryModule: (cFlags: [String], libs: [String])]>([:])
 
     /// Cache for library information.
     var externalLibrariesCache = [BinaryModule: [LibraryInfo]]()
@@ -621,38 +624,31 @@ public class BuildPlan: SPMBuildCore.BuildPlan {
 
     /// Get pkgConfig arguments for a system library target.
     func pkgConfig(for target: SystemLibraryModule) throws -> (cFlags: [String], libs: [String]) {
-        // If we already have these flags, we're done.
-        if let flags = pkgConfigCache[target] {
-            return flags
-        } else {
-            self.pkgConfigCache[target] = ([], [])
-        }
-        let results = try pkgConfigArgs(
-            for: target,
-            pkgConfigDirectories: self.destinationBuildParameters.pkgConfigDirectories,
-            sdkRootPath: self.destinationBuildParameters.toolchain.sdkRootPath,
-            fileSystem: self.fileSystem,
-            observabilityScope: self.observabilityScope
-        )
-        var ret: [(cFlags: [String], libs: [String])] = []
-        for result in results {
-            ret.append((result.cFlags, result.libs))
-        }
-
-        // Build cache
-        var cflagsCache: OrderedCollections.OrderedSet<String> = []
-        var libsCache: [String] = []
-        for tuple in ret {
-            for cFlag in tuple.cFlags {
-                cflagsCache.append(cFlag)
+        try self.pkgConfigCache.withLock { cache in
+            if let flags = cache[target] {
+                return flags
             }
 
-            libsCache.append(contentsOf: tuple.libs)
-        }
+            let results = try pkgConfigArgs(
+                for: target,
+                pkgConfigDirectories: self.destinationBuildParameters.pkgConfigDirectories,
+                sdkRootPath: self.destinationBuildParameters.toolchain.sdkRootPath,
+                fileSystem: self.fileSystem,
+                observabilityScope: self.observabilityScope
+            )
 
-        let result = ([String](cflagsCache), libsCache)
-        self.pkgConfigCache[target] = result
-        return result
+            var cFlags: OrderedCollections.OrderedSet<String> = []
+            var libs: [String] = []
+
+            for result in results {
+                cFlags.append(contentsOf: result.cFlags)
+                libs.append(contentsOf: result.libs)
+            }
+
+            let result = (cFlags: Array(cFlags), libs: libs)
+            cache[target] = result
+            return result
+        }
     }
 
     /// Extracts the library information from an XCFramework.
