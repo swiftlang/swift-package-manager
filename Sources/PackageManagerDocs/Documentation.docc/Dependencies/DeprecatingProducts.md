@@ -53,7 +53,7 @@ let package = Package(
             targets: ["paper-tool-old"],
             availability: .deprecated(
                 reason: "Migrate to the standalone paper-tools package.",
-                replacement: .renamed("paper-tool", in: .registry(id: "paper-tools"))
+                replacement: .renamed("paper-tool", in: .registry(id: "example.paper-tools"))
             )
         ),
     ],
@@ -82,7 +82,7 @@ should adopt in place of the deprecated product.
   `Package.Dependency` uses — `.url(_:)` for source control or
   `.registry(id:)` for the package registry — independent of whether the
   current package already depends on it. Example:
-  `.renamed("paper-tool", in: .registry(id: "paper-tools"))`.
+  `.renamed("paper-tool", in: .registry(id: "example.paper-tools"))`.
 
 Swift Package Manager does not verify that a replacement product actually
 exists in the referenced package — unresolved names are surfaced as-is in

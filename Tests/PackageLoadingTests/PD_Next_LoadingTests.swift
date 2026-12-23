@@ -156,7 +156,7 @@ final class PackageDescriptionNextLoadingTests: PackageDescriptionLoadingTests {
         XCTAssertEqual(manifest.targets[0].settings[0].condition, PackageConditionDescription(platformNames: ["anyappleos"]))
     }
 
-    // MARK: - Product deprecation (SE-NNNN)
+    // MARK: - Product deprecation (SE-0565)
 
     func testProductDeprecationOnLibraryWithSamePackageReplacement() async throws {
         let content = """

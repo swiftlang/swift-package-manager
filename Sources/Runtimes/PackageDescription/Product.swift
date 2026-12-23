@@ -230,7 +230,7 @@ public class Product {
     ///     see a warning at build time.
     ///
     /// - Returns: A `Product` instance.
-    @available(_PackageDescription, introduced: 999.0)
+    @available(_PackageDescription, introduced: 6.5)
     public static func library(
         name: String,
         type: Library.LibraryType? = nil,
@@ -253,7 +253,7 @@ public class Product {
     ///   - availability: The ``Product/Availability`` state of the product. Defaults to
     ///     ``Product/Availability/available``.
     /// - Returns: A `Product` instance.
-    @available(_PackageDescription, introduced: 999.0)
+    @available(_PackageDescription, introduced: 6.5)
     public static func executable(
         name: String,
         targets: [String],
@@ -275,7 +275,7 @@ public class Product {
     ///   - availability: The ``Product/Availability`` state of the product. Defaults to
     ///     ``Product/Availability/available``.
     /// - Returns: A `Product` instance.
-    @available(_PackageDescription, introduced: 999.0)
+    @available(_PackageDescription, introduced: 6.5)
     public static func plugin(
         name: String,
         targets: [String],
@@ -295,7 +295,8 @@ extension Product {
     /// Values of this type are constructed exclusively through the static factories below.
     /// The type intentionally exposes no public properties so future evolution can add
     /// new availability states (for example, an "unmaintained" state) without a source or
-     public struct Availability: Sendable, Equatable {
+    /// ABI break.
+    public struct Availability: Sendable, Equatable {
         // Storage is internal so PackageDescriptionSerializationConversion can read it.
         internal let reason: String?
         internal let replacement: Replacement?

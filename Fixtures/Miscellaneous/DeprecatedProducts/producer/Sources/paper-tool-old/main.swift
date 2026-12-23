@@ -1,6 +1,1 @@
-@main
-struct PaperToolOld {
-    static func main() {
-        print("paper-tool-old")
-    }
-}
+print("paper-tool-old")

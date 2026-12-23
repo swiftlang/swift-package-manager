@@ -767,6 +767,12 @@ private func createResolvedPackages(
             // Directly add all the system module dependencies.
             moduleBuilder.dependencies += implicitSystemLibraryDeps.map { .module($0, conditions: []) }
 
+            // Tracks which deprecated products this module has already been
+            // warned about, so a product referenced more than once (e.g.
+            // under multiple mutually exclusive platform conditions) emits
+            // at most one diagnostic per consumer target.
+            var productsWarnedAboutDeprecationInThisModule: Set<ObjectIdentifier> = []
+
             // Establish product dependencies.
             for case .product(let productRef, let conditions) in moduleBuilder.module.dependencies {
                 // Find the product in this package's dependency products.
@@ -820,12 +826,14 @@ private func createResolvedPackages(
                 moduleBuilder.dependencies.append(.product(product, conditions: conditions))
 
                 // Emit a diagnostic if the consumed product is deprecated.
-                if let deprecation = product.product.deprecation {
+                if let deprecation = product.product.deprecation,
+                   productsWarnedAboutDeprecationInThisModule.insert(ObjectIdentifier(product)).inserted {
                     let severity: Diagnostic.Severity = shouldEscalateProductDeprecationToError(
                         consumer: moduleBuilder.module,
                         globalTreatWarningsAsErrors: treatWarningsAsErrors,
                     ) ? .error : .warning
                     let text = formatProductDeprecationDiagnostic(
+                        consumingTarget: moduleBuilder.module,
                         product: product.product,
                         producingPackage: product.packageBuilder.package.identity,
                         deprecation: deprecation,
@@ -1542,18 +1550,20 @@ private final class ResolvedPackageBuilder: ResolvedBuilder<ResolvedPackage> {
     }
 }
 
-// MARK: - Product deprecation diagnostics (SE-NNNN)
+// MARK: - Product deprecation diagnostics (SE-0565)
 
 /// Formats the diagnostic text for a deprecated product consumed by a target,
 /// matching the wording specified in the proposal:
 ///
-/// `product 'X' from package 'Y' is deprecated[: <reason> [Use 'N' instead.| Use 'N' from package 'P' instead.| Use 'N' from the package at 'U' instead.]]`
+/// `target 'T' depends on product 'X' from package 'Y' which is deprecated[: <reason> [Use 'N' instead.| Use 'N' from package 'P' instead.| Use 'N' from the package at 'U' instead.]]`
 internal func formatProductDeprecationDiagnostic(
+    consumingTarget: Module,
     product: Product,
     producingPackage: PackageIdentity,
     deprecation: ProductDeprecation,
 ) -> String {
-    var text = "product '\(product.name)' from package '\(producingPackage.description)' is deprecated"
+    var text =
+        "target '\(consumingTarget.name)' depends on product '\(product.name)' from package '\(producingPackage.description)' which is deprecated"
     var trailing: [String] = []
     if let reason = deprecation.reason, !reason.isEmpty {
         trailing.append(reason)

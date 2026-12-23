@@ -53,6 +53,7 @@ public struct ProductDeprecation: Hashable, Codable, Sendable {
     /// The product a consumer should adopt in place of a deprecated product.
     ///
     /// This enum is non-frozen: additional cases may be introduced in future evolution.
+    @nonexhaustive
     public enum Replacement: Hashable, Sendable {
         /// The replacement product. When `package` is nil the replacement lives
         /// in the same package as the deprecated product; otherwise `package`
@@ -65,6 +66,7 @@ public struct ProductDeprecation: Hashable, Codable, Sendable {
     ///
     /// This enum is non-frozen: additional location kinds may be introduced in future
     /// evolution.
+    @nonexhaustive
     public enum PackageLocator: Hashable, Sendable {
         case url(String)
         case registry(id: String)
@@ -192,7 +194,7 @@ public enum ProductSetting: Equatable, Codable, Sendable, Hashable {
             case phone
             case mac
         }
-        
+
         public struct DeviceFamilyCondition: Equatable, Codable, Sendable, Hashable {
             public let deviceFamilies: [DeviceFamily]
             public init(deviceFamilies: [DeviceFamily]) {
@@ -206,7 +208,7 @@ public enum ProductSetting: Equatable, Codable, Sendable, Hashable {
             case landscapeRight(condition: DeviceFamilyCondition?)
             case landscapeLeft(condition: DeviceFamilyCondition?)
         }
-        
+
         public enum AppIcon: Equatable, Codable, Sendable, Hashable {
             public struct PlaceholderIcon: Equatable, Codable, Sendable, Hashable {
                 public var rawValue: String
@@ -241,7 +243,7 @@ public enum ProductSetting: Equatable, Codable, Sendable, Hashable {
             public var fileAccessLocation: String?
             public var fileAccessMode: String?
             public var condition: DeviceFamilyCondition?
-            
+
             public init(
                 purpose: String,
                 purposeString: String? = nil,
@@ -260,7 +262,7 @@ public enum ProductSetting: Equatable, Codable, Sendable, Hashable {
                 self.condition = condition
             }
         }
-        
+
         public struct AppTransportSecurityConfiguration: Equatable, Codable, Sendable, Hashable {
             public var allowsArbitraryLoadsInWebContent: Bool? = nil
             public var allowsArbitraryLoadsForMedia: Bool? = nil
@@ -275,7 +277,7 @@ public enum ProductSetting: Equatable, Codable, Sendable, Hashable {
                 public var exceptionMinimumTLSVersion: String? = nil
                 public var exceptionRequiresForwardSecrecy: Bool? = nil
                 public var requiresCertificateTransparency: Bool? = nil
-                
+
                 public init(
                     domainName: String,
                     includesSubdomains: Bool?,
@@ -292,13 +294,13 @@ public enum ProductSetting: Equatable, Codable, Sendable, Hashable {
                     self.requiresCertificateTransparency = requiresCertificateTransparency
                 }
             }
-            
+
             public struct PinnedDomain: Equatable, Codable, Sendable, Hashable {
                 public var domainName: String
                 public var includesSubdomains : Bool? = nil
                 public var pinnedCAIdentities : [[String: String]]? = nil
                 public var pinnedLeafIdentities : [[String: String]]? = nil
-                
+
                 public init(
                     domainName: String,
                     includesSubdomains: Bool?,
@@ -326,7 +328,7 @@ public enum ProductSetting: Equatable, Codable, Sendable, Hashable {
                 self.pinnedDomains = pinnedDomains
             }
         }
-        
+
         public struct AppCategory: Equatable, Codable, Sendable, Hashable {
             public var rawValue: String
 

@@ -1,6 +1,6 @@
 # SwiftPM 999.0 Release Notes
 
 
-## SE-#### Allow deprecating package products
+## SE-0565 Allow deprecating package products
 
 read more <doc:DeprecatingProducts>

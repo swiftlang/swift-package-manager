@@ -28,7 +28,7 @@ extension ModulesGraphTests {
         ),
     )
     struct ModulesGraphProductDeprecationTests {
-        // MARK: - Deprecation warning text (per SE-NNNN)
+        // MARK: - Deprecation warning text (per SE-0565)
 
         @Test
         func deprecation_emitsWarningWithRenamedReplacement() throws {
@@ -90,7 +90,7 @@ extension ModulesGraphTests {
 
             try expectDiagnostics(observability.diagnostics) { result in
                 result.check(
-                    diagnostic: "product 'PaperLegacy' from package 'producer' is deprecated: PaperLegacy is superseded by Paper. Use 'Paper' instead.",
+                    diagnostic: "target 'Consumer' depends on product 'PaperLegacy' from package 'producer' which is deprecated: PaperLegacy is superseded by Paper. Use 'Paper' instead.",
                     severity: .warning,
                 )
             }
@@ -149,7 +149,7 @@ extension ModulesGraphTests {
 
             try expectDiagnostics(observability.diagnostics) { result in
                 result.check(
-                    diagnostic: "product 'paper-tool-old' from package 'producer' is deprecated: Migrate to the standalone paper-tools package. Use 'paper-tool' from package 'paper-tools' instead.",
+                    diagnostic: "target 'Consumer' depends on product 'paper-tool-old' from package 'producer' which is deprecated: Migrate to the standalone paper-tools package. Use 'paper-tool' from package 'paper-tools' instead.",
                     severity: .warning,
                 )
             }
@@ -208,7 +208,7 @@ extension ModulesGraphTests {
 
             try expectDiagnostics(observability.diagnostics) { result in
                 result.check(
-                    diagnostic: "product 'PaperExperimental' from package 'producer' is deprecated: PaperExperimental is going away with no replacement.",
+                    diagnostic: "target 'Consumer' depends on product 'PaperExperimental' from package 'producer' which is deprecated: PaperExperimental is going away with no replacement.",
                     severity: .warning,
                 )
             }
@@ -267,11 +267,172 @@ extension ModulesGraphTests {
 
             try expectDiagnostics(observability.diagnostics) { result in
                 result.check(
-                    diagnostic: "product 'Bare' from package 'producer' is deprecated",
+                    diagnostic: "target 'Consumer' depends on product 'Bare' from package 'producer' which is deprecated",
                     severity: .warning,
                 )
             }
         }
+
+        // MARK: - At most one warning per consumer target
+
+        @Test
+        func deprecation_emitsWarningOnceDespiteMultipleConditionalDependencyDeclarations() throws {
+            let fs = InMemoryFileSystem(
+                emptyFiles:
+                    "/Consumer/Sources/Consumer/source.swift",
+                    "/Producer/Sources/Paper/source.swift",
+                    "/Producer/Sources/PaperLegacy/source.swift",
+            )
+            let observability = ObservabilitySystem.makeForTesting()
+            _ = try loadModulesGraph(
+                fileSystem: fs,
+                manifests: [
+                    Manifest.createRootManifest(
+                        displayName: "Consumer",
+                        path: "/Consumer",
+                        dependencies: [
+                            .localSourceControl(
+                                path: "/Producer",
+                                requirement: .upToNextMajor(from: "1.0.0"),
+                            ),
+                        ],
+                        targets: [
+                            TargetDescription(
+                                name: "Consumer",
+                                dependencies: [
+                                    .product(
+                                        name: "PaperLegacy",
+                                        package: "Producer",
+                                        condition: PackageConditionDescription(platformNames: ["macos"]),
+                                    ),
+                                    .product(
+                                        name: "PaperLegacy",
+                                        package: "Producer",
+                                        condition: PackageConditionDescription(platformNames: ["linux"]),
+                                    ),
+                                ],
+                            ),
+                        ],
+                    ),
+                    Manifest.createFileSystemManifest(
+                        displayName: "Producer",
+                        path: "/Producer",
+                        products: [
+                            try ProductDescription(
+                                name: "Paper",
+                                type: .library(.automatic),
+                                targets: ["Paper"],
+                            ),
+                            try ProductDescription(
+                                name: "PaperLegacy",
+                                type: .library(.automatic),
+                                targets: ["PaperLegacy"],
+                                deprecation: ProductDeprecation(
+                                    reason: "PaperLegacy is superseded by Paper.",
+                                    replacement: .renamed("Paper"),
+                                ),
+                            ),
+                        ],
+                        targets: [
+                            TargetDescription(name: "Paper"),
+                            TargetDescription(name: "PaperLegacy", dependencies: ["Paper"]),
+                        ],
+                    ),
+                ],
+                observabilityScope: observability.topScope,
+            )
+
+            try expectDiagnostics(observability.diagnostics) { result in
+                result.check(
+                    diagnostic: "target 'Consumer' depends on product 'PaperLegacy' from package 'producer' which is deprecated: PaperLegacy is superseded by Paper. Use 'Paper' instead.",
+                    severity: .warning,
+                )
+            }
+        }
+
+        @Test
+        func deprecation_emitsSeparateWarningForEachConsumerTarget() throws {
+            let fs = InMemoryFileSystem(
+                emptyFiles:
+                    "/Consumer/Sources/Consumer-1/source.swift",
+                    "/Consumer/Sources/Consumer-2/source.swift",
+                    "/Producer/Sources/Paper/source.swift",
+                    "/Producer/Sources/PaperLegacy/source.swift",
+            )
+            let observability = ObservabilitySystem.makeForTesting()
+            _ = try loadModulesGraph(
+                fileSystem: fs,
+                manifests: [
+                    Manifest.createRootManifest(
+                        displayName: "Consumer",
+                        path: "/Consumer",
+                        dependencies: [
+                            .localSourceControl(
+                                path: "/Producer",
+                                requirement: .upToNextMajor(from: "1.0.0"),
+                            ),
+                        ],
+                        targets: [
+                            TargetDescription(
+                                name: "Consumer-1",
+                                dependencies: [
+                                    .product(
+                                        name: "PaperLegacy",
+                                        package: "Producer",
+                                    ),
+                                ],
+                            ),
+                            TargetDescription(
+                                name: "Consumer-2",
+                                dependencies: [
+                                    .product(
+                                        name: "PaperLegacy",
+                                        package: "Producer",
+                                    ),
+                                ],
+                            ),
+                        ],
+                    ),
+                    Manifest.createFileSystemManifest(
+                        displayName: "Producer",
+                        path: "/Producer",
+                        products: [
+                            try ProductDescription(
+                                name: "Paper",
+                                type: .library(.automatic),
+                                targets: ["Paper"],
+                            ),
+                            try ProductDescription(
+                                name: "PaperLegacy",
+                                type: .library(.automatic),
+                                targets: ["PaperLegacy"],
+                                deprecation: ProductDeprecation(
+                                    reason: "PaperLegacy is superseded by Paper.",
+                                    replacement: .renamed("Paper"),
+                                ),
+                            ),
+                        ],
+                        targets: [
+                            TargetDescription(name: "Paper"),
+                            TargetDescription(name: "PaperLegacy", dependencies: ["Paper"]),
+                        ],
+                    ),
+                ],
+                observabilityScope: observability.topScope,
+            )
+
+            try expectDiagnostics(observability.diagnostics) { result in
+                result.checkUnordered(
+                    diagnostic: "target 'Consumer-1' depends on product 'PaperLegacy' from package 'producer' which is deprecated: PaperLegacy is superseded by Paper. Use 'Paper' instead.",
+                    severity: .warning,
+                )
+                result.checkUnordered(
+                    diagnostic: "target 'Consumer-2' depends on product 'PaperLegacy' from package 'producer' which is deprecated: PaperLegacy is superseded by Paper. Use 'Paper' instead.",
+                    severity: .warning,
+                )
+            }
+        }
+
 
         // MARK: - Non-consumer producer emits no diagnostic
 
@@ -369,7 +530,7 @@ extension ModulesGraphTests {
 
             try expectDiagnostics(observability.diagnostics) { result in
                 result.check(
-                    diagnostic: "product 'Old' from package 'producer' is deprecated: gone",
+                    diagnostic: "target 'Consumer' depends on product 'Old' from package 'producer' which is deprecated: gone",
                     severity: .error,
                 )
             }
@@ -431,7 +592,7 @@ extension ModulesGraphTests {
 
             try expectDiagnostics(observability.diagnostics) { result in
                 result.check(
-                    diagnostic: "product 'Old' from package 'producer' is deprecated: gone",
+                    diagnostic: "target 'Consumer' depends on product 'Old' from package 'producer' which is deprecated: gone",
                     severity: .error,
                 )
             }
@@ -496,7 +657,7 @@ extension ModulesGraphTests {
 
             try expectDiagnostics(observability.diagnostics) { result in
                 result.check(
-                    diagnostic: "product 'OldPlugin' from package 'producer' is deprecated: Use 'NewPlugin' instead.",
+                    diagnostic: "target 'Consumer' depends on product 'OldPlugin' from package 'producer' which is deprecated: Use 'NewPlugin' instead.",
                     severity: .warning,
                 )
             }
@@ -565,7 +726,7 @@ extension ModulesGraphTests {
 
             try expectDiagnostics(observability.diagnostics) { result in
                 result.check(
-                    diagnostic: "product 'Old' from package 'producer' is deprecated: gone",
+                    diagnostic: "target 'Consumer' depends on product 'Old' from package 'producer' which is deprecated: gone",
                     severity: .warning,
                 )
             }
@@ -636,7 +797,7 @@ extension ModulesGraphTests {
 
             try expectDiagnostics(observability.diagnostics) { result in
                 result.check(
-                    diagnostic: "product 'Old' from package 'producer' is deprecated: gone",
+                    diagnostic: "target 'Consumer' depends on product 'Old' from package 'producer' which is deprecated: gone",
                     severity: .warning,
                 )
             }
@@ -704,7 +865,7 @@ extension ModulesGraphTests {
 
             try expectDiagnostics(observability.diagnostics) { result in
                 result.check(
-                    diagnostic: "product 'Old' from package 'producer' is deprecated: gone",
+                    diagnostic: "target 'Consumer' depends on product 'Old' from package 'producer' which is deprecated: gone",
                     severity: .warning,
                 )
             }
@@ -779,11 +940,11 @@ extension ModulesGraphTests {
             // One error (from ConsumerStrict) and one warning (from ConsumerLoose).
             try expectDiagnostics(observability.diagnostics) { result in
                 result.checkUnordered(
-                    diagnostic: "product 'Old' from package 'producer' is deprecated: gone",
+                    diagnostic: "target 'ConsumerStrict' depends on product 'Old' from package 'producer' which is deprecated: gone",
                     severity: .error,
                 )
                 result.checkUnordered(
-                    diagnostic: "product 'Old' from package 'producer' is deprecated: gone",
+                    diagnostic: "target 'ConsumerLoose' depends on product 'Old' from package 'producer' which is deprecated: gone",
                     severity: .warning,
                 )
             }
@@ -873,11 +1034,11 @@ extension ModulesGraphTests {
             // own escalation setting.
             try expectDiagnostics(observability.diagnostics) { result in
                 result.checkUnordered(
-                    diagnostic: "product 'OldA' from package 'producer' is deprecated: OldA is gone. Use 'NewA' instead.",
+                    diagnostic: "target 'ConsumerStrict' depends on product 'OldA' from package 'producer' which is deprecated: OldA is gone. Use 'NewA' instead.",
                     severity: .error,
                 )
                 result.checkUnordered(
-                    diagnostic: "product 'OldB' from package 'producer' is deprecated: OldB is gone. Use 'NewB' instead.",
+                    diagnostic: "target 'ConsumerLoose' depends on product 'OldB' from package 'producer' which is deprecated: OldB is gone. Use 'NewB' instead.",
                     severity: .warning,
                 )
             }
@@ -946,7 +1107,7 @@ extension ModulesGraphTests {
 
             try expectDiagnostics(observability.diagnostics) { result in
                 result.check(
-                    diagnostic: "product 'Old' from package 'producer' is deprecated: gone",
+                    diagnostic: "target 'Consumer' depends on product 'Old' from package 'producer' which is deprecated: gone",
                     severity: .error,
                 )
             }
