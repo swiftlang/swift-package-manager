@@ -618,6 +618,42 @@ class GitRepositoryTests: XCTestCase {
         }
     }
 
+    func testFetchIgnoresRemotesDefaultAndSkipDefaultUpdate() async throws {
+        try XCTSkipOnWindows(because: "https://github.com/swiftlang/swift-package-manager/issues/8564", skipSelfHostedCI: true)
+        try await testWithTemporaryDirectory { path in
+            let testRepoPath = path.appending("test-repo")
+            try makeDirectories(testRepoPath)
+            initGitRepo(testRepoPath, tag: "1.0.0")
+
+            let testClonePath = path.appending("clone")
+            let provider = GitRepositoryProvider()
+            let repoSpec = RepositorySpecifier(path: testRepoPath)
+            try await provider.fetch(repository: repoSpec, to: testClonePath)
+            let clonedRepo = provider.open(repository: repoSpec, at: testClonePath)
+
+            let globalConfigPath = path.appending("gitconfig")
+            func writeGlobalConfig(_ contents: String) throws {
+                try localFileSystem.writeFileContents(globalConfigPath, string: contents)
+                var environment = Git.environmentBlock
+                environment["GIT_CONFIG_GLOBAL"] = globalConfigPath.pathString
+                environment["GIT_CONFIG_SYSTEM"] = "/dev/null"
+                environment["GIT_ALLOW_PROTOCOL"] = "file"
+                Git.environmentBlock = environment
+            }
+
+            let testRepo = GitRepository(path: testRepoPath)
+            try testRepo.tag(name: "1.1.0")
+            try writeGlobalConfig("[remotes]\n\tdefault = upstream\n")
+            try clonedRepo.fetch()
+            XCTAssertEqual(try clonedRepo.getTags().sorted(), ["1.0.0", "1.1.0"])
+
+            try testRepo.tag(name: "1.2.0")
+            try writeGlobalConfig("[remote \"origin\"]\n\tskipDefaultUpdate = true\n")
+            try clonedRepo.fetch()
+            XCTAssertEqual(try clonedRepo.getTags().sorted(), ["1.0.0", "1.1.0", "1.2.0"])
+        }
+    }
+
     func testCheckoutToleratesDanglingRemoteTrackingRef() async throws {
         try XCTSkipOnWindows(because: "https://github.com/swiftlang/swift-package-manager/issues/8564", skipSelfHostedCI: true)
         try await testWithTemporaryDirectory { path in
