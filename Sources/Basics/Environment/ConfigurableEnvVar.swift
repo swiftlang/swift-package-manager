@@ -29,6 +29,9 @@ package enum ConfigurableEnvVar: String, CaseIterable {
     /// Bearer token to be provided for all package registry requests
     case SWIFTPM_REGISTRY_TOKEN
 
+    /// OIDC identity token exchanged for a publish token by `swift package-registry publish`
+    case SWIFT_OIDC_TOKEN
+
     /// Username for Basic authentication credentials provided to all package registries
     case SWIFTPM_REGISTRY_LOGIN
 
@@ -51,6 +54,7 @@ package enum ConfigurableEnvVar: String, CaseIterable {
         case .SWIFTPM_BUILD_SBOM_FILTER: false
         case .SWIFTPM_BUILD_SBOM_WARNING_ONLY: false
         case .SWIFTPM_REGISTRY_TOKEN: false
+        case .SWIFT_OIDC_TOKEN: false
         case .SWIFTPM_REGISTRY_LOGIN: false
         case .SWIFTPM_REGISTRY_PASSWORD: false
         case .SWIFTPM_SOURCE_CONTROL_TOKEN: false

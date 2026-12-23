@@ -110,9 +110,9 @@ public actor HTTPClient {
             request.headers.add(name: "User-Agent", value: "SwiftPackageManager/\(SwiftVersion.current.displayString)")
         }
 
-        if let authorization = request.options.authorizationProvider?(request.url),
-           !authorization.isEmpty,
-           !request.headers.contains("Authorization")
+        if !request.headers.contains("Authorization"),
+           let authorization = request.options.authorizationProvider?(request.url),
+           !authorization.isEmpty
         {
             request.headers.add(name: "Authorization", value: authorization)
         }
