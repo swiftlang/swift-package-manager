@@ -714,6 +714,47 @@ class GitRepositoryTests: XCTestCase {
         }
     }
 
+    func testHasUnpushedCommitsIgnoresFormatPretty() async throws {
+        try XCTSkipOnWindows(because: "https://github.com/swiftlang/swift-package-manager/issues/8564", skipSelfHostedCI: true)
+        try await testWithTemporaryDirectory { path in
+            let testRepoPath = path.appending("test-repo")
+            try makeDirectories(testRepoPath)
+            initGitRepo(testRepoPath)
+
+            let testBareRepoPath = path.appending("test-repo-bare")
+            try await AsyncProcess.checkNonZeroExit(args: Git.tool, "clone", "--bare", testRepoPath.pathString, testBareRepoPath.pathString)
+
+            let testClonePath = path.appending("clone")
+            let provider = GitRepositoryProvider()
+            let repoSpec = RepositorySpecifier(path: testBareRepoPath)
+            try await provider.fetch(repository: repoSpec, to: testClonePath)
+
+            let checkoutPath = path.appending("checkout")
+            let checkoutRepo = try await provider.createWorkingCopy(repository: repoSpec, sourcePath: testClonePath, at: checkoutPath, editable: true)
+
+            try localFileSystem.writeFileContents(checkoutPath.appending("test.txt"), bytes: "Hi")
+            let checkoutTestRepo = GitRepository(path: checkoutPath)
+            try checkoutTestRepo.stage(file: "test.txt")
+            try checkoutTestRepo.commit()
+
+            let globalConfigPath = path.appending("gitconfig")
+            func writeGlobalConfig(_ contents: String) throws {
+                try localFileSystem.writeFileContents(globalConfigPath, string: contents)
+                var environment = Git.environmentBlock
+                environment["GIT_CONFIG_GLOBAL"] = globalConfigPath.pathString
+                environment["GIT_CONFIG_SYSTEM"] = "/dev/null"
+                environment["GIT_ALLOW_PROTOCOL"] = "file"
+                Git.environmentBlock = environment
+            }
+
+            try writeGlobalConfig("[format]\n\tpretty = format:\n")
+            XCTAssertTrue(try checkoutRepo.hasUnpushedCommits())
+
+            try writeGlobalConfig("[format]\n\tpretty = bogus_format\n")
+            XCTAssertTrue(try checkoutRepo.hasUnpushedCommits())
+        }
+    }
+
     func testResolvesRevisionWhenSafeBareRepositoryIsExplicit() async throws {
         try XCTSkipOnWindows(because: "https://github.com/swiftlang/swift-package-manager/issues/8564", skipSelfHostedCI: true)
         try await testWithTemporaryDirectory { path in
