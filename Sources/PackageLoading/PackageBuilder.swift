@@ -918,7 +918,7 @@ public final class PackageBuilder {
                 ))
             }
         } else {
-            dependencies.filter { $0.product?.moduleAliases == nil }.spm_findDuplicateElements(by: \.nameAndType)
+            dependencies.filter { $0.product?.moduleAliases == nil }.spm_findDuplicateElements(by: \.duplicateDependencyKey)
                 .map(\.[0].name).forEach {
                     self.observabilityScope
                         .emit(.duplicateTargetDependency(
@@ -1988,6 +1988,19 @@ extension Module.Dependency {
         case .product:
             "product-\(name)"
         }
+    }
+
+    /// Key used to detect duplicate dependency declarations. Two
+    /// declarations of the same target/product are only considered
+    /// duplicates if their conditions also match — a dependency declared
+    /// once per mutually exclusive platform condition is not a duplicate.
+    fileprivate struct DuplicateDependencyKey: Hashable {
+        let nameAndType: String
+        let conditions: Set<PackageCondition>
+    }
+
+    fileprivate var duplicateDependencyKey: DuplicateDependencyKey {
+        DuplicateDependencyKey(nameAndType: self.nameAndType, conditions: Set(self.conditions))
     }
 }
 
