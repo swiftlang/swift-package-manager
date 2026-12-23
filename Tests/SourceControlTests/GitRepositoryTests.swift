@@ -803,6 +803,64 @@ class GitRepositoryTests: XCTestCase {
         }
     }
 
+    /// These variables don't redirect git to another repository, but they do change what it finds there.
+    func testIgnoresInheritedBehaviorEnvironment() async throws {
+        try XCTSkipOnWindows(
+            because: "https://github.com/swiftlang/swift-package-manager/issues/8564",
+            skipSelfHostedCI: true
+        )
+        // The `GIT_REDIRECT_*` variables only have an effect on Windows.
+        let variables: KeyValuePairs = [
+            "GIT_NAMESPACE": "hook",
+            "GIT_ATTR_SOURCE": "refs/heads/missing",
+            "GIT_ICASE_PATHSPECS": "1",
+            "GIT_GLOB_PATHSPECS": "1",
+            "GIT_NOGLOB_PATHSPECS": "1",
+            "GIT_LITERAL_PATHSPECS": "1",
+        ]
+        let originalEnvironment = Git.environmentBlock
+        for (name, value) in variables {
+            try await testWithTemporaryDirectory { path in
+                Git.environmentBlock = originalEnvironment
+                let testRepoPath = path.appending("test-repo")
+                try makeDirectories(testRepoPath)
+                initGitRepo(testRepoPath, tag: "1.2.3")
+
+                var environment = originalEnvironment
+                environment[.init(name)] = value
+                Git.environmentBlock = environment
+
+                do {
+                    let provider = GitRepositoryProvider()
+                    let repoSpec = RepositorySpecifier(path: testRepoPath)
+                    let bareRepoPath = path.appending("bare")
+                    try await provider.fetch(repository: repoSpec, to: bareRepoPath)
+                    let checkoutPath = path.appending("checkout")
+                    let checkout = try await provider.createWorkingCopy(
+                        repository: repoSpec,
+                        sourcePath: bareRepoPath,
+                        at: checkoutPath,
+                        editable: false
+                    )
+                    try checkout.checkout(tag: "1.2.3")
+                    XCTAssertFileExists(checkoutPath.appending("file.swift"))
+
+                    try localFileSystem.writeFileContents(checkoutPath.appending(".gitignore"), string: "ignored")
+                    XCTAssertEqual(
+                        try GitRepository(path: checkoutPath).areIgnored([
+                            checkoutPath.appending("ignored"),
+                            checkoutPath.appending("file.swift"),
+                        ]),
+                        [true, false],
+                        name
+                    )
+                } catch {
+                    XCTFail("\(name): \(error)")
+                }
+            }
+        }
+    }
+
     func testSetRemote() async throws {
         try XCTSkipOnWindows(because: "https://github.com/swiftlang/swift-package-manager/issues/8564", skipSelfHostedCI: true)
         try await testWithTemporaryDirectory { path in
