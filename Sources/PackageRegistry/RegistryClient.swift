@@ -55,7 +55,7 @@ public final class RegistryClient: AsyncCancellable {
     let authorizationProvider: LegacyHTTPClientConfiguration.AuthorizationProvider?
     private let fingerprintStorage: PackageFingerprintStorage?
     private let fingerprintCheckingMode: FingerprintCheckingMode
-    private let skipSignatureValidation: Bool
+    package let skipSignatureValidation: Bool
     private let signingEntityStorage: PackageSigningEntityStorage?
     private let signingEntityCheckingMode: SigningEntityCheckingMode
     private let jsonDecoder: JSONDecoder
