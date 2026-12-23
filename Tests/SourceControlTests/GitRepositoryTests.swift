@@ -649,6 +649,37 @@ class GitRepositoryTests: XCTestCase {
                 editable: false
             )
             XCTAssertEqual(try checkoutRepo.getTags(), ["1.0.0"])
+
+            // Git exports GIT_PROTOCOL_FROM_USER=0 in submodule flows, disabling `user`-scoped file transport.
+            var fromUserEnv = Git.environmentBlock
+            fromUserEnv["GIT_CONFIG_GLOBAL"] = "/dev/null"
+            fromUserEnv["GIT_ALLOW_PROTOCOL"] = nil
+            fromUserEnv["GIT_PROTOCOL_FROM_USER"] = "0"
+            Git.environmentBlock = fromUserEnv
+
+            let fromUserCheckoutPath = path.appending("checkout-from-user")
+            let fromUserCheckout = try await provider.createWorkingCopy(
+                repository: repoSpec,
+                sourcePath: bareClonePath,
+                at: fromUserCheckoutPath,
+                editable: false
+            )
+            XCTAssertEqual(try fromUserCheckout.getTags(), ["1.0.0"])
+
+            // GIT_ALLOW_PROTOCOL overrides protocol.<name>.allow config; local cache clones must still succeed.
+            var allowProtocolEnv = Git.environmentBlock
+            allowProtocolEnv["GIT_PROTOCOL_FROM_USER"] = nil
+            allowProtocolEnv["GIT_ALLOW_PROTOCOL"] = "https:ssh"
+            Git.environmentBlock = allowProtocolEnv
+
+            let allowProtocolCheckoutPath = path.appending("checkout-allow-protocol")
+            let allowProtocolCheckout = try await provider.createWorkingCopy(
+                repository: repoSpec,
+                sourcePath: bareClonePath,
+                at: allowProtocolCheckoutPath,
+                editable: false
+            )
+            XCTAssertEqual(try allowProtocolCheckout.getTags(), ["1.0.0"])
         }
     }
 

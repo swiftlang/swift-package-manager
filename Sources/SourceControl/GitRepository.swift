@@ -289,8 +289,7 @@ public struct GitRepositoryProvider: RepositoryProvider, Cancellable {
         allowFileProtocol: Bool = false,
         progress: FetchProgress.Handler? = nil
     ) throws {
-        let leadingConfig = allowFileProtocol ? ["-c", "protocol.file.allow=always"] : []
-        let invocation: [String] = leadingConfig + [
+        let invocation: [String] = [
             "clone",
             // Enable symbolic links for Windows support.
             "-c", "core.symlinks=true",
@@ -301,8 +300,14 @@ public struct GitRepositoryProvider: RepositoryProvider, Cancellable {
             "-c", "core.longpaths=true",
         ] + options + [origin, destination]
 
+        var environment = Environment(Git.environmentBlock)
+        if allowFileProtocol {
+            environment["GIT_ALLOW_PROTOCOL"] = "file"
+        }
+
         try self.callGit(
             invocation,
+            environment: environment,
             repository: repository,
             failureMessage: "Failed to clone repository \(repository.location)",
             progress: progress
