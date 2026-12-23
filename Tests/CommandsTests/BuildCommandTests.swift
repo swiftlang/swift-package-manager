@@ -1045,7 +1045,31 @@ struct BuildCommandTestCases {
                     ],
                     buildSystem: .swiftbuild
                 )
+                // The PIF is cached under a name that includes its cache key.
+                let pifFiles = try localFileSystem.getDirectoryContents(tmpDir).filter {
+                    $0.hasPrefix("manifest-") && $0.hasSuffix(".pif")
+                }
+                #expect(pifFiles.count == 1, "expected one cached PIF, found \(pifFiles)")
+            }
+        }
+    }
+
+    @Test
+    func pifManifestFileIsWrittenToManifestPIFWhenCachingIsDisabled() async throws {
+        try await fixture(name: "Miscellaneous/ParseableInterfaces") { fixturePath in
+            try await withTemporaryDirectory { tmpDir in
+                try await executeSwiftBuild(
+                    fixturePath,
+                    extraArgs: [
+                        "--scratch-path",
+                        tmpDir.pathString,
+                        "--disable-build-manifest-caching",
+                    ],
+                    buildSystem: .swiftbuild
+                )
                 expectFileExists(at: tmpDir.appending("manifest.pif"))
+                let cachedPIFs = try localFileSystem.getDirectoryContents(tmpDir).filter { $0.hasPrefix("manifest-") }
+                #expect(cachedPIFs.isEmpty, "expected no cached PIF, found \(cachedPIFs)")
             }
         }
     }

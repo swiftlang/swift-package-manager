@@ -112,3 +112,34 @@ extension ResolvedPackage: Comparable {
 
 @available(*, unavailable, message: "Use `Identifiable` conformance or `IdentifiableSet` instead")
 extension ResolvedPackage: Hashable {}
+
+extension ResolvedPackage {
+    /// A description of the package for build systems that keep what they generate from the package graph between
+    /// builds, so they can tell when they have to generate it again.
+    ///
+    /// It covers the package's manifest, enabled traits and resolved dependencies, and the structure of its modules and
+    /// products. Keep it up to date when adding properties to `ResolvedPackage` that don't come from the manifest.
+    package var structureSnapshot: StructureSnapshot {
+        StructureSnapshot(self)
+    }
+
+    package struct StructureSnapshot: Encodable {
+        let identity: String
+        let path: AbsolutePath
+        let manifest: Manifest
+        let enabledTraits: [String]?
+        let dependencies: [String]
+        let modules: [ResolvedModule.StructureSnapshot]
+        let products: [ResolvedProduct.StructureSnapshot]
+
+        fileprivate init(_ package: ResolvedPackage) {
+            self.identity = package.identity.description
+            self.path = package.path
+            self.manifest = package.manifest
+            self.enabledTraits = package.enabledTraits?.sorted()
+            self.dependencies = package.dependencies.map(\.description).sorted()
+            self.modules = package.modules.sorted { $0.name < $1.name }.map(\.structureSnapshot)
+            self.products = package.products.sorted { $0.name < $1.name }.map(\.structureSnapshot)
+        }
+    }
+}

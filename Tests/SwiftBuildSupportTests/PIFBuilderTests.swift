@@ -50,6 +50,7 @@ extension PIFBuilderParameters {
                 cacheDir: temporaryDirectory.appending(component: "plugin-cache-dir"),
                 toolchain: try UserToolchain.default
             ),
+            pluginCompilationWorkers: 1,
             disableSandbox: false,
             pluginWorkingDirectory: temporaryDirectory.appending(component: "plugin-working-dir"),
             additionalFileRules: [],
@@ -58,6 +59,14 @@ extension PIFBuilderParameters {
             shouldPreserveSymlinks: false,
             hostTriple: try hostTriple ?? UserToolchain.default.targetTriple
         )
+    }
+}
+
+extension PIFBuilder {
+    func constructPIF(
+        buildParameters: BuildParameters
+    ) async throws -> (SwiftBuildSupport.PIF.TopLevelObject, [PackagePIFBuilder.ModuleOrProduct]) {
+        try await self.constructPIF(buildParameters: PIFRelevantBuildParameters(buildParameters))
     }
 }
 

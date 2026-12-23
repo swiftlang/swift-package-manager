@@ -21,7 +21,9 @@ add_library(SwiftBuildSupport
   PackagePIFProjectBuilder+Products.swift
   PIF.swift
   PIFBuilder.swift
+  PIFCache.swift
   PIFGenerationInputs.swift
+  PIFRelevantBuildParameters.swift
   PluginConfiguration.swift
   SwiftBuildSystem.swift
   SwiftBuildSystemMessageHandler.swift

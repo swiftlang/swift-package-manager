@@ -205,3 +205,27 @@ extension ResolvedProduct: Identifiable {
 
 @available(*, unavailable, message: "Use `Identifiable` conformance or `IdentifiableSet` instead")
 extension ResolvedProduct: Hashable {}
+
+extension ResolvedProduct {
+    /// A description of the parts of the product that come from resolving the package graph, rather than from its
+    /// package's manifest (see `ResolvedPackage.StructureSnapshot`).
+    ///
+    /// Keep it up to date when adding such properties to `ResolvedProduct` or `Product`.
+    package var structureSnapshot: StructureSnapshot {
+        StructureSnapshot(self)
+    }
+
+    package struct StructureSnapshot: Encodable {
+        let name: String
+        let type: String
+        let modules: [String]
+        let testEntryPointModule: String?
+
+        fileprivate init(_ product: ResolvedProduct) {
+            self.name = product.name
+            self.type = String(describing: product.type)
+            self.modules = product.modules.map(\.name).sorted()
+            self.testEntryPointModule = product.testEntryPointModule?.name
+        }
+    }
+}
