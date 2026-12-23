@@ -112,6 +112,24 @@ public struct DefaultPluginScriptRunner: PluginScriptRunner, Cancellable {
         workers: UInt32,
         observabilityScope: ObservabilityScope?
     ) -> (commandLine: [String], execName: String, execFilePath: AbsolutePath, diagFilePath: AbsolutePath) {
+        self.buildCommandLine(
+            sourceFiles: sourceFiles,
+            pluginName: pluginName,
+            toolsVersion: toolsVersion,
+            workers: workers,
+            observabilityScope: observabilityScope,
+            serializeDiagnostics: true
+        )
+    }
+
+    package func buildCommandLine(
+        sourceFiles: [Basics.AbsolutePath],
+        pluginName: String,
+        toolsVersion: ToolsVersion,
+        workers: UInt32,
+        observabilityScope: ObservabilityScope?,
+        serializeDiagnostics: Bool
+    ) -> (commandLine: [String], execName: String, execFilePath: AbsolutePath, diagFilePath: AbsolutePath) {
         // Determine the path of the executable and other produced files.
         let execName = pluginName.spm_mangledToC99ExtendedIdentifier()
         #if os(Windows)
@@ -220,8 +238,9 @@ public struct DefaultPluginScriptRunner: PluginScriptRunner, Cancellable {
         // Enable concurrent compilation.
         commandLine += ["-j\(workers)"]
 
-        // Ask the compiler to create a diagnostics file (we'll put it next to the executable).
-        commandLine += ["-Xfrontend", "-serialize-diagnostics-path", "-Xfrontend", diagFilePath.pathString]
+        if serializeDiagnostics {
+            commandLine += ["-Xfrontend", "-serialize-diagnostics-path", "-Xfrontend", diagFilePath.pathString]
+        }
 
         // Add all the source files that comprise the plugin scripts.
         commandLine += sourceFiles.map { $0.pathString }
