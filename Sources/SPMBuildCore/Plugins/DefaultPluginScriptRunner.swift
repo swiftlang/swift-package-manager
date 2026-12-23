@@ -18,6 +18,7 @@ import PackageGraph
 public import PackageModel
 
 public import struct TSCBasic.ByteString
+import class TSCBasic.FileLock
 public import struct Basics.AsyncProcessResult
 public import class Basics.AsyncProcess
 
@@ -247,7 +248,7 @@ public struct DefaultPluginScriptRunner: PluginScriptRunner, Cancellable {
         observabilityScope: ObservabilityScope,
         callbackQueue: DispatchQueue,
         delegate: PluginScriptCompilerDelegate,
-        completion: @escaping (Result<PluginCompilationResult, Error>) -> Void
+        completion userCompletion: @escaping (Result<PluginCompilationResult, Error>) -> Void
     ) {
         let (commandLine, execName, execFilePath, diagFilePath) = self.buildCommandLine(
             sourceFiles: sourceFiles,
@@ -268,8 +269,26 @@ public struct DefaultPluginScriptRunner: PluginScriptRunner, Cancellable {
         catch {
             // Bail out right away if we didn't even get this far.
             return callbackQueue.async {
-                completion(.failure(DefaultPluginScriptRunnerError.compilationPreparationFailed(error: error)))
+                userCompletion(.failure(DefaultPluginScriptRunnerError.compilationPreparationFailed(error: error)))
             }
+        }
+
+        // Serialize compilation of the same plugin across processes sharing the cache directory, so that
+        // concurrent builds don't unlink or overwrite each other's executable. The lock is held until the
+        // completion handler is invoked.
+        let compilationLock: FileLock
+        do {
+            let lockFile = execFilePath.parentDirectory.appending(component: execFilePath.basename + ".lock")
+            compilationLock = FileLock(at: try TSCAbsolutePath(validating: lockFile.pathString))
+            try compilationLock.lock(type: .exclusive, blocking: true)
+        } catch {
+            return callbackQueue.async {
+                userCompletion(.failure(DefaultPluginScriptRunnerError.compilationPreparationFailed(error: error)))
+            }
+        }
+        let completion: (Result<PluginCompilationResult, Error>) -> Void = { result in
+            compilationLock.unlock()
+            userCompletion(result)
         }
 
         // Hash the compiler inputs to decide whether we really need to recompile.
@@ -376,8 +395,17 @@ public struct DefaultPluginScriptRunner: PluginScriptRunner, Cancellable {
             observabilityScope.emit(debug: "Couldn't clean up before invoking compiler", underlyingError: error)
         }
 
+        // Compile to a temporary sibling path and move it into place on success, so that readers never
+        // observe a partially written executable.
+        let tempExecFilePath = execFilePath.parentDirectory.appending(component: execFilePath.basename + ".tmp")
+        try? fileSystem.removeFileTree(tempExecFilePath)
+        var compileCommandLine = commandLine
+        if let outputIndex = compileCommandLine.lastIndex(of: "-o"), outputIndex + 1 < compileCommandLine.count {
+            compileCommandLine[outputIndex + 1] = tempExecFilePath.pathString
+        }
+
         // Now invoke the compiler asynchronously.
-        AsyncProcess.popen(arguments: commandLine, environment: environment, queue: callbackQueue) {
+        AsyncProcess.popen(arguments: compileCommandLine, environment: environment, queue: callbackQueue) {
             // We are now on our caller's requested callback queue, so we just call the completion handler directly.
             dispatchPrecondition(condition: .onQueue(callbackQueue))
             completion($0.tryMap { process in
@@ -392,6 +420,15 @@ public struct DefaultPluginScriptRunner: PluginScriptRunner, Cancellable {
                             : .always
                     )
                 }
+
+                if process.exitStatus == .terminated(code: 0) {
+                    do {
+                        try self.fileSystem.move(from: tempExecFilePath, to: execFilePath)
+                    } catch {
+                        observabilityScope.emit(debug: "Couldn't move compiled plugin into place", underlyingError: error)
+                    }
+                }
+                try? self.fileSystem.removeFileTree(tempExecFilePath)
 
                 // Save the persisted compilation state for possible reuse next time.
                 let compilationState = PersistedCompilationState(

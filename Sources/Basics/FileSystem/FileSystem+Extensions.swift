@@ -203,6 +203,10 @@ extension FileSystem {
 
     /// Execute the given block while holding the lock.
     public func withLock<T>(on path: AbsolutePath, type: FileLock.LockType, blocking: Bool = true, _ body: () async throws -> T) async throws -> T {
+        // In-memory file systems have no lock files on disk, so there is nothing to lock across processes.
+        if self is InMemoryFileSystem {
+            return try await body()
+        }
         return try await FileLock.withLock(fileToLock: path.underlying, type: type, blocking: blocking, body: body)
     }
 

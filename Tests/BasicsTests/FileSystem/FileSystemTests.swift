@@ -221,4 +221,28 @@ struct FileSystemTests {
             }
         }
     }
+
+    @Test
+    func asyncExclusiveLockSerializesConcurrentWriters() async throws {
+        try await withTemporaryDirectory { tmpDir in
+            let lockPath = tmpDir.appending("entry")
+            let counter = tmpDir.appending("counter")
+            try localFileSystem.writeFileContents(counter, string: "0")
+
+            try await withThrowingTaskGroup(of: Void.self) { group in
+                for _ in 0..<8 {
+                    group.addTask {
+                        try await localFileSystem.withLock(on: lockPath, type: .exclusive) {
+                            let value = try Int(localFileSystem.readFileContents(counter).description) ?? -1
+                            try await Task.sleep(nanoseconds: 5_000_000)
+                            try localFileSystem.writeFileContents(counter, string: "\(value + 1)")
+                        }
+                    }
+                }
+                try await group.waitForAll()
+            }
+
+            #expect(try localFileSystem.readFileContents(counter).description == "8")
+        }.value
+    }
 }

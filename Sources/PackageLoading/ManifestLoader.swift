@@ -1036,7 +1036,14 @@ public final class ManifestLoader: ManifestLoaderProtocol {
         observabilityScope.emit(info: "Purging manifest cache at '\(manifestCacheDBPath)'")
 
         do {
-            try localFileSystem.removeFileTree(manifestCacheDBPath)
+            try localFileSystem.withLock(on: manifestCacheDBPath, type: .exclusive) {
+                for suffix in ["", "-wal", "-shm"] {
+                    let path = manifestCacheDBPath.parentDirectory.appending(
+                        component: manifestCacheDBPath.basename + suffix
+                    )
+                    try localFileSystem.removeFileTree(path)
+                }
+            }
         } catch {
             observabilityScope.emit(
                 error: "Error purging manifests cache at '\(manifestCacheDBPath)'",

@@ -229,7 +229,59 @@ extension Workspace {
 
         }
 
+        /// Runs `body` holding exclusive locks on the shared cache entry (if any) and the scratch entry, so
+        /// concurrent processes don't observe partially written or removed files.
+        private func withEntryLocks<T>(
+            scratchEntry: AbsolutePath,
+            cacheEntry: AbsolutePath?,
+            _ body: () async throws -> T
+        ) async throws -> T {
+            // Only the scratch root is created here: the existence of the per-package scratch directory is used
+            // to remember a previous failed attempt, so the lock files live directly in the scratch root.
+            try fileSystem.createDirectory(scratchPath, recursive: true)
+            if let cacheEntry {
+                try fileSystem.createDirectory(cacheEntry.parentDirectory, recursive: true)
+                return try await fileSystem.withLock(on: cacheEntry, type: .exclusive) {
+                    try await fileSystem.withLock(on: scratchEntry, type: .exclusive, body)
+                }
+            }
+            return try await fileSystem.withLock(on: scratchEntry, type: .exclusive, body)
+        }
+
+        /// Copies `source` to `destination` via a temporary sibling file and an atomic move.
+        private func atomicCopy(from source: AbsolutePath, to destination: AbsolutePath) throws {
+            try fileSystem.createDirectory(destination.parentDirectory, recursive: true)
+            let temp = destination.parentDirectory.appending(component: "\(destination.basename).\(UUID().uuidString).tmp")
+            defer { try? fileSystem.removeFileTree(temp) }
+            try fileSystem.copy(from: source, to: temp)
+            if fileSystem.exists(destination) {
+                try fileSystem.removeFileTree(destination)
+            }
+            try fileSystem.move(from: temp, to: destination)
+        }
+
         func downloadManifest(
+            workspace: Workspace,
+            package: PrebuiltPackage,
+            version: Version,
+            observabilityScope: ObservabilityScope
+        ) async throws -> PrebuiltsManifest? {
+            let prebuiltName = try prebuiltName(workspace: workspace)
+            let manifestPath = try RelativePath(validating: "\(package.identity)/\(version)/\(prebuiltName).json")
+            return try await withEntryLocks(
+                scratchEntry: scratchPath.appending(component: "\(package.identity)-\(version)-\(prebuiltName).json"),
+                cacheEntry: cachePath?.appending(manifestPath)
+            ) {
+                try await self.downloadManifestLocked(
+                    workspace: workspace,
+                    package: package,
+                    version: version,
+                    observabilityScope: observabilityScope
+                )
+            }
+        }
+
+        private func downloadManifestLocked(
             workspace: Workspace,
             package: PrebuiltPackage,
             version: Version,
@@ -350,11 +402,7 @@ extension Workspace {
             if let manifest = try await loadManifest() {
                 // Cache the manifest
                 if let cacheDest {
-                    if fileSystem.exists(cacheDest) {
-                        try fileSystem.removeFileTree(cacheDest)
-                    }
-                    try fileSystem.createDirectory(cacheDest.parentDirectory, recursive: true)
-                    try fileSystem.copy(from: destination, to: cacheDest)
+                    try atomicCopy(from: destination, to: cacheDest)
                 }
 
                 return manifest
@@ -370,6 +418,34 @@ extension Workspace {
         }
 
         func downloadPrebuilt(
+            workspace: Workspace,
+            package: PrebuiltPackage,
+            version: Version,
+            library: PrebuiltsManifest.Library,
+            observabilityScope: ObservabilityScope
+        ) async throws -> AbsolutePath? {
+            let prebuiltName = try prebuiltName(workspace: workspace)
+            let artifactName = "\(prebuiltName)-\(library.name)"
+            let artifactFile = artifactName + (hostPlatform.os == .linux ? ".tar.gz" : ".zip")
+            return try await withEntryLocks(
+                scratchEntry: scratchPath.appending(
+                    component: "\(package.identity)-\(version)-\(artifactFile)"
+                ),
+                cacheEntry: cachePath?.appending(
+                    components: package.identity.description, version.description, artifactFile
+                )
+            ) {
+                try await self.downloadPrebuiltLocked(
+                    workspace: workspace,
+                    package: package,
+                    version: version,
+                    library: library,
+                    observabilityScope: observabilityScope
+                )
+            }
+        }
+
+        private func downloadPrebuiltLocked(
             workspace: Workspace,
             package: PrebuiltPackage,
             version: Version,
@@ -495,12 +571,7 @@ extension Workspace {
 
                     if let cacheFile {
                         // Cache the zip file
-                        if fileSystem.exists(cacheFile) {
-                            try fileSystem.removeFileTree(cacheFile)
-                        } else {
-                            try fileSystem.createDirectory(cacheFile.parentDirectory, recursive: true)
-                        }
-                        try fileSystem.copy(from: destination, to: cacheFile)
+                        try atomicCopy(from: destination, to: cacheFile)
                     }
                 }
             }
