@@ -52,7 +52,7 @@ private struct GitShellHelper {
         let arguments = gitNetworkTimeoutOverrides(environment: environment) + args
         let process = AsyncProcess(
             arguments: [Git.tool] + arguments,
-            environment: environment,
+            environment: gitSubprocessEnvironment(environment),
             outputRedirection: outputRedirection
         )
         do {
@@ -164,6 +164,43 @@ private struct GitShellHelper {
             throw GitLFSError.pullFailed(underlyingError: error)
         }
     }
+}
+
+/// Removes the variables that point `git` at a particular repository, index, or object store.
+/// Git exports them to hooks and they override `-C`, so SwiftPM running inside a hook would
+/// otherwise write into the repository being committed to.
+///
+/// Also removes variables that change which refs, attributes, or paths `git` matches, or that
+/// redirect its standard streams on Windows, since SwiftPM relies on the defaults.
+///
+/// Variables that pass configuration are kept, such as `GIT_CONFIG_PARAMETERS` and
+/// `GIT_CONFIG_COUNT`, which can carry credentials.
+private func gitSubprocessEnvironment(_ environment: Environment) -> Environment {
+    var environment = environment
+    for key: EnvironmentKey in [
+        "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+        "GIT_ATTR_SOURCE",
+        "GIT_COMMON_DIR",
+        "GIT_CONFIG",
+        "GIT_DIR",
+        "GIT_GLOB_PATHSPECS",
+        "GIT_GRAFT_FILE",
+        "GIT_ICASE_PATHSPECS",
+        "GIT_IMPLICIT_WORK_TREE",
+        "GIT_INDEX_FILE",
+        "GIT_LITERAL_PATHSPECS",
+        "GIT_NAMESPACE",
+        "GIT_NOGLOB_PATHSPECS",
+        "GIT_OBJECT_DIRECTORY",
+        "GIT_REDIRECT_STDERR",
+        "GIT_REDIRECT_STDIN",
+        "GIT_REDIRECT_STDOUT",
+        "GIT_SHALLOW_FILE",
+        "GIT_WORK_TREE",
+    ] {
+        environment[key] = nil
+    }
+    return environment
 }
 
 /// HTTP transport timeouts that SwiftPM injects into every `git` invocation to
