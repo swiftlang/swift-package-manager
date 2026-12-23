@@ -286,6 +286,7 @@ public struct GitRepositoryProvider: RepositoryProvider, Cancellable {
         _ origin: String,
         _ destination: String,
         _ options: [String],
+        allowFileProtocol: Bool = false,
         progress: FetchProgress.Handler? = nil
     ) throws {
         let invocation: [String] = [
@@ -299,8 +300,14 @@ public struct GitRepositoryProvider: RepositoryProvider, Cancellable {
             "-c", "core.longpaths=true",
         ] + options + [origin, destination]
 
+        var environment = Environment(Git.environmentBlock)
+        if allowFileProtocol {
+            environment["GIT_ALLOW_PROTOCOL"] = "file"
+        }
+
         try self.callGit(
             invocation,
+            environment: environment,
             repository: repository,
             failureMessage: "Failed to clone repository \(repository.location)",
             progress: progress
@@ -402,7 +409,8 @@ public struct GitRepositoryProvider: RepositoryProvider, Cancellable {
                 repository,
                 sourcePath.pathString,
                 destinationPath.pathString,
-                ["--no-checkout"]
+                ["--no-checkout"],
+                allowFileProtocol: true
             )
 
             // The default name of the remote.
@@ -427,7 +435,8 @@ public struct GitRepositoryProvider: RepositoryProvider, Cancellable {
                 repository,
                 sourcePath.pathString,
                 destinationPath.pathString,
-                ["--shared", "--no-checkout"]
+                ["--shared", "--no-checkout"],
+                allowFileProtocol: true
             )
         }
         return try self.openWorkingCopy(at: destinationPath)
