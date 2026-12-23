@@ -93,6 +93,67 @@ final class PackageDescription6_0LoadingTests: PackageDescriptionLoadingTests {
         }
     }
 
+    private static let llbuildManifest = """
+            import PackageDescription
+            let package = Package(
+                name: "Example",
+                dependencies: [
+                    .package(url: "https://github.com/swiftlang/swift-llbuild.git", from: "1.0.0"),
+                ],
+                targets: [
+                    .target(name: "Example", dependencies: [
+                        .product(name: "llbuildSwift", package: "swift-llbuild"),
+                    ]),
+                ]
+            )
+            """
+
+    func testProductPackageFollowsMirrorOfDeclaredDependency() async throws {
+        let identityResolver = DefaultIdentityResolver(
+            locationMapper: { $0 == "https://github.com/swiftlang/swift-llbuild.git" ? "https://mirror.com/llbuild.git" : $0 }
+        )
+
+        let dependencies = try await loadLlbuildManifestTargetDependencies(identityResolver: identityResolver)
+        XCTAssertEqual(dependencies, [.product(name: "llbuildSwift", package: "llbuild")])
+    }
+
+    func testProductPackageIgnoresMirrorOfUndeclaredDependency() async throws {
+        // `apple/swift-llbuild` shares the `swift-llbuild` identity but isn't declared.
+        let identityResolver = DefaultIdentityResolver(
+            locationMapper: { $0 == "https://github.com/apple/swift-llbuild.git" ? "https://mirror.com/llbuild.git" : $0 }
+        )
+
+        let dependencies = try await loadLlbuildManifestTargetDependencies(identityResolver: identityResolver)
+        XCTAssertEqual(dependencies, [.product(name: "llbuildSwift", package: "swift-llbuild")])
+    }
+
+    func testProductPackageFollowsRegistryMirrorOfDeclaredDependency() async throws {
+        let identityResolver = DefaultIdentityResolver(
+            locationMapper: { $0 == "https://github.com/swiftlang/swift-llbuild.git" ? "swiftlang.llbuild" : $0 }
+        )
+
+        let dependencies = try await loadLlbuildManifestTargetDependencies(identityResolver: identityResolver)
+        XCTAssertEqual(dependencies, [.product(name: "llbuildSwift", package: "swiftlang.llbuild")])
+    }
+
+    private func loadLlbuildManifestTargetDependencies(
+        identityResolver: IdentityResolver,
+        file: StaticString = #file,
+        line: UInt = #line
+    ) async throws -> [TargetDescription.Dependency]? {
+        let observability = ObservabilitySystem.makeForTesting()
+        let (manifest, validationDiagnostics) = try await loadAndValidateManifest(
+            Self.llbuildManifest,
+            identityResolver: identityResolver,
+            observabilityScope: observability.topScope,
+            file: file,
+            line: line
+        )
+        XCTAssertNoDiagnostics(validationDiagnostics, file: file, line: line)
+        XCTAssertNoDiagnostics(observability.diagnostics, file: file, line: line)
+        return manifest.targets.first?.dependencies
+    }
+
     private func loadRootManifestWithBasicGitRepository(
         manifestContent: String,
         validator: (Manifest, TestingObservability) async throws -> ()

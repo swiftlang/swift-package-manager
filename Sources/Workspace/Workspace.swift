@@ -493,8 +493,7 @@ public class Workspace {
         ).mirrors
 
         let identityResolver = customIdentityResolver ?? DefaultIdentityResolver(
-            locationMapper: mirrors.effective(for:),
-            identityMapper: mirrors.effectiveIdentity(for:)
+            locationMapper: mirrors.effective(for:)
         )
         let dependencyMapper = customDependencyMapper ?? DefaultDependencyMapper(identityResolver: identityResolver)
         let checksumAlgorithm = customChecksumAlgorithm ?? SHA256()

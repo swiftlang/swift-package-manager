@@ -354,6 +354,38 @@ private enum DependencyMappingError: Swift.Error, CustomStringConvertible {
     }
 }
 
+extension PackageDependency {
+    /// Maps the lowercased name a target uses for each declared dependency to its mirror's identity, for the
+    /// dependencies a mirror renamed. Pairs `declared[i]` with `mapped[i]`.
+    package static func mirroredPackageNames(
+        declared: [PackageDependency],
+        mapped: [PackageDependency]
+    ) -> [String: String] {
+        assert(declared.count == mapped.count, "each declared dependency needs its mapped counterpart")
+        // Keep the first, like `Manifest.packageDependency(referencedBy:)` does when two dependencies share a name.
+        return Dictionary(
+            zip(declared, mapped).compactMap { declared, mapped in
+                let name = declared.nameForModuleDependencyResolutionOnly.lowercased()
+                return name == mapped.nameForModuleDependencyResolutionOnly.lowercased()
+                    ? nil
+                    : (name, mapped.identity.description)
+            },
+            uniquingKeysWith: { first, _ in first }
+        )
+    }
+}
+
+extension TargetDescription.Dependency {
+    package func renamingPackage(using mirroredPackageNames: [String: String]) -> Self {
+        guard case .product(let name, let package?, let moduleAliases, let condition) = self,
+              let renamed = mirroredPackageNames[package.lowercased()]
+        else {
+            return self
+        }
+        return .product(name: name, package: renamed, moduleAliases: moduleAliases, condition: condition)
+    }
+}
+
 /// Parses the URL type of a git repository
 /// e.g. https://github.com/apple/swift returns "https"
 /// e.g. git@github.com:apple/swift returns "git"

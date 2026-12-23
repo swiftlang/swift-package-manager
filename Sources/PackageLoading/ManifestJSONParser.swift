@@ -59,7 +59,6 @@ enum ManifestJSONParser {
         toolsVersion: ToolsVersion,
         packageKind: PackageReference.Kind,
         packagePath: AbsolutePath,
-        identityResolver: IdentityResolver,
         dependencyMapper: DependencyMapper,
         fileSystem: FileSystem
     ) throws -> ManifestJSONParser.Result {
@@ -107,6 +106,21 @@ enum ManifestJSONParser {
                 fileSystem: fileSystem
             )
         }
+        // Only this manifest's own mirrored dependencies may rename a product's package, so mirrors of
+        // packages it doesn't declare can't affect it.
+        let declaredDependencies = try input.package.dependencies.map {
+            try Self.parseDependency(
+                dependency: $0,
+                toolsVersion: toolsVersion,
+                parentPackagePath: packagePath,
+                dependencyMapper: DefaultDependencyMapper(identityResolver: DefaultIdentityResolver()),
+                fileSystem: fileSystem
+            )
+        }
+        let mirroredPackageNames = PackageDependency.mirroredPackageNames(
+            declared: declaredDependencies,
+            mapped: dependencies
+        )
 
         return Result(
             name: input.package.name,
@@ -116,7 +130,7 @@ enum ManifestJSONParser {
             defaultCXXSettings: try input.package.defaultCXXSettings?.map { try .init($0) },
             defaultLinkerSettings: try input.package.defaultLinkerSettings?.map { try .init($0) },
             platforms: try input.package.platforms.map { try Self.parsePlatforms($0) } ?? [],
-            targets: try input.package.targets.map { try Self.parseTarget(target: $0, identityResolver: identityResolver) },
+            targets: try input.package.targets.map { try Self.parseTarget(target: $0, mirroredPackageNames: mirroredPackageNames) },
             pkgConfig: input.package.pkgConfig,
             swiftLanguageVersions: try input.package.swiftLanguageVersions.map { try Self.parseSwiftLanguageVersions($0) },
             dependencies: dependencies,
@@ -210,11 +224,11 @@ enum ManifestJSONParser {
 
     private static func parseTarget(
         target: Serialization.Target,
-        identityResolver: IdentityResolver
+        mirroredPackageNames: [String: String]
     ) throws -> TargetDescription {
         let providers = target.providers?.map { SystemPackageProviderDescription($0) }
         let pluginCapability = target.pluginCapability.map { TargetDescription.PluginCapability($0) }
-        let dependencies = try target.dependencies.map { try TargetDescription.Dependency($0, identityResolver: identityResolver) }
+        let dependencies = target.dependencies.map { TargetDescription.Dependency($0).renamingPackage(using: mirroredPackageNames) }
 
         try target.sources?.forEach{ _ = try RelativePath(validating: $0) }
         try target.exclude.forEach{ _ = try RelativePath(validating: $0) }
@@ -556,15 +570,11 @@ extension ProductType.LibraryType {
 }
 
 extension TargetDescription.Dependency {
-    init(_ dependency: Serialization.TargetDependency, identityResolver: IdentityResolver) throws {
+    init(_ dependency: Serialization.TargetDependency) {
         switch dependency {
         case .target(let name, let condition):
             self = .target(name: name, condition: condition.map { .init($0) })
         case .product(let name, let package, let moduleAliases, let condition):
-            var package: String? = package
-            if let packageName = package {
-                package = try identityResolver.mappedIdentity(for: .plain(packageName)).description
-            }
             self = .product(name: name, package: package, moduleAliases: moduleAliases, condition: condition.map { .init($0) })
         case .byName(let name, let condition):
             self = .byName(name: name, condition: condition.map { .init($0) })

@@ -19,16 +19,30 @@ public protocol IdentityResolver {
     func resolveIdentity(for url: SourceControlURL) throws -> PackageIdentity
     func resolveIdentity(for path: AbsolutePath) throws -> PackageIdentity
     func mappedLocation(for location: String) -> String
+    @available(*, deprecated, message: "Unused: product package names follow only the mirrors of a manifest's declared dependencies.")
     func mappedIdentity(for identity: PackageIdentity) throws -> PackageIdentity
+}
+
+extension IdentityResolver {
+    @available(*, deprecated, message: "Unused: product package names follow only the mirrors of a manifest's declared dependencies.")
+    public func mappedIdentity(for identity: PackageIdentity) throws -> PackageIdentity {
+        identity
+    }
 }
 
 public struct DefaultIdentityResolver: IdentityResolver {
     let locationMapper: (String) -> String
     let identityMapper: (PackageIdentity) throws -> PackageIdentity
 
+    public init(locationMapper: @escaping (String) -> String = { $0 }) {
+        self.locationMapper = locationMapper
+        self.identityMapper = { $0 }
+    }
+
+    @available(*, deprecated, message: "Unused: product package names follow only the mirrors of a manifest's declared dependencies. Use init(locationMapper:).")
     public init(
         locationMapper: @escaping (String) -> String = { $0 },
-        identityMapper: @escaping (PackageIdentity) throws -> PackageIdentity = { $0 }
+        identityMapper: @escaping (PackageIdentity) throws -> PackageIdentity
     ) {
         self.locationMapper = locationMapper
         self.identityMapper = identityMapper
@@ -71,6 +85,7 @@ public struct DefaultIdentityResolver: IdentityResolver {
         self.locationMapper(location)
     }
 
+    @available(*, deprecated, message: "Unused: product package names follow only the mirrors of a manifest's declared dependencies.")
     public func mappedIdentity(for identity: PackageIdentity) throws -> PackageIdentity {
         try self.identityMapper(identity)
     }
