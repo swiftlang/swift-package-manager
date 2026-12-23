@@ -95,7 +95,7 @@ When a consumer package's target depends on a deprecated product, Swift
 Package Manager emits a warning through its diagnostic system during graph
 resolution. `swift build`, `swift test`, `swift package resolve`, and
 `swift package report` all surface the diagnostic. The warning text is
-derived from the `message:` (if any) and the `replacement:` locator:
+derived from the `reason:` (if any) and the `replacement:` locator:
 
 - Same-package replacement — appended sentence: `Use 'X' instead.`
 - Cross-package replacement, registry locator — appended sentence:

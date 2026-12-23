@@ -25,7 +25,7 @@ fileprivate enum ReturnCode: Int32 {
 struct Report: AsyncSwiftCommand {
     static let configuration = CommandConfiguration(
         commandName: "report",
-        abstract: "Report deprecated products in the current package graph.  Return code is \(ExitCode.success.rawValue) (no violations), \(ExitCode.failure.rawValue) (diagnostic errors), or \(ReturnCode.VIOLATIONS_DETECTED.rawValue) (violations founds).",
+        abstract: "Report deprecated products in the current package graph.  Return code is \(ExitCode.success.rawValue) (no violations), \(ExitCode.failure.rawValue) (diagnostic errors), or \(ReturnCode.VIOLATIONS_DETECTED.rawValue) (violations found).",
         helpNames: [.short, .long, .customLong("help", withSingleDash: true)]
     )
 
@@ -113,7 +113,8 @@ struct Report: AsyncSwiftCommand {
 /// * `.reachable` (bare `--include-transitive` or `=reachable`) — direct
 ///   plus transitively reachable violations.
 /// * `.all` (`=all`) — direct + reachable + unreachable.
-/// * `.nonReachable` (`=non-reachable`) — unreachable only.
+/// * `.nonReachable` (`=non-reachable`) — direct plus transitively
+///   unreachable violations (skips reachable).
 enum IncludeTransitive: String, CaseIterable, ExpressibleByArgument {
     case off
     case reachable
@@ -157,7 +158,7 @@ struct DeprecatedProduct: Codable, Equatable {
         case transitiveUnreachable
     }
 
-    var message: String?
+    var reason: String?
     var package: String
     var product: String
     var replacement: ProductDeprecation.Replacement?
@@ -274,17 +275,17 @@ func buildPackageReport(
             continue
         case (.reachable, _):
             break
-        case (.nonReachable, .transitiveUnreachable):
-            break
-        case (.nonReachable, _):
+        case (.nonReachable, .transitiveReachable):
             continue
+        case (.nonReachable, _):
+            break
         case (.all, _):
             break
         }
 
         entries.append(
             DeprecatedProduct(
-                message: deprecation?.reason,
+                reason: deprecation?.reason,
                 package: key.package,
                 product: key.product,
                 replacement: deprecation?.replacement,
@@ -435,8 +436,8 @@ private func renderSection(header: String, entries: [DeprecatedProduct]) -> Stri
             currentPackage = entry.package
         }
         lines.append("    \(entry.type) '\(entry.product)' is deprecated")
-        if let message = entry.message, !message.isEmpty {
-            lines.append("      \(message)")
+        if let reason = entry.reason, !reason.isEmpty {
+            lines.append("      \(reason)")
         }
         if let replacement = entry.replacement {
             lines.append("      \(replacement.formattedInstruction)")

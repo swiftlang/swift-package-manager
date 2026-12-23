@@ -666,12 +666,12 @@ struct PackageReportTests {
         // MARK: --include-transitive nonReachable
 
         @Test
-        func report_nonReachableMode_omitsDirectAndReachable() throws {
+        func report_nonReachableMode_omitsReachable() throws {
             // Same graph as `report_allMode_...` above — root reaches a direct
             // deprecated `middle.Direct` and a transitive-reachable
             // `producer.Reachable`. `producer.Unreachable` is deprecated but
-            // not on any chain. In `.nonReachable` mode only Unreachable
-            // survives the filter.
+            // not on any chain. In `.nonReachable` mode, Direct and
+            // Unreachable survive the filter; Reachable is skipped.
             let graph = try loadThreePackageChain(
                 rootTarget: TargetDescription(
                     name: "App",
@@ -722,11 +722,21 @@ struct PackageReportTests {
                 ],
             )
             let report = buildPackageReport(graph: graph, includeTransitive: .nonReachable)
-            #expect(report.deprecated.products.map(\.product) == ["Unreachable"])
-            let entry = try #require(report.deprecated.products.first)
-            #expect(entry.transitive == .transitiveUnreachable)
-            #expect(entry.usedBy == [])
-            #expect(entry.breadcrumb == nil)
+            let byName = Dictionary(uniqueKeysWithValues: report.deprecated.products.map { ($0.product, $0) })
+            #expect(byName.count == 2)
+
+            let direct = try #require(byName["Direct"])
+            #expect(direct.transitive == .direct)
+            let directCrumb = try #require(direct.breadcrumb?.first)
+            #expect(directCrumb == [
+                BreadcrumbHop(package: "consumer", target: "App"),
+                BreadcrumbHop(package: "middle", product: "Direct"),
+            ])
+
+            let unreachable = try #require(byName["Unreachable"])
+            #expect(unreachable.transitive == .transitiveUnreachable)
+            #expect(unreachable.usedBy == [])
+            #expect(unreachable.breadcrumb == nil)
         }
 
         // MARK: - Helpers
@@ -910,7 +920,7 @@ struct PackageReportTests {
             let report = PackageReport(
                 deprecated: .init(products: [
                     DeprecatedProduct(
-                        message: "Use Paper.",
+                        reason: "Use Paper.",
                         package: "producer",
                         product: "PaperLegacy",
                         replacement: .renamed("Paper"),
@@ -940,7 +950,7 @@ struct PackageReportTests {
             let report = PackageReport(
                 deprecated: .init(products: [
                     DeprecatedProduct(
-                        message: nil,
+                        reason: nil,
                         package: "producer",
                         product: "PaperExperimental",
                         replacement: nil,
@@ -968,7 +978,7 @@ struct PackageReportTests {
             let report = PackageReport(
                 deprecated: .init(products: [
                     DeprecatedProduct(
-                        message: "Migrate to the standalone paper-tools package.",
+                        reason: "Migrate to the standalone paper-tools package.",
                         package: "producer",
                         product: "paper-tool-old",
                         replacement: .renamed("paper-tool", package: .registry(id: "paper-tools")),
@@ -995,7 +1005,7 @@ struct PackageReportTests {
             let report = PackageReport(
                 deprecated: .init(products: [
                     DeprecatedProduct(
-                        message: nil,
+                        reason: nil,
                         package: "producer",
                         product: "Direct",
                         replacement: nil,
@@ -1008,7 +1018,7 @@ struct PackageReportTests {
                         ]],
                     ),
                     DeprecatedProduct(
-                        message: nil,
+                        reason: nil,
                         package: "producer",
                         product: "Reachable",
                         replacement: nil,
@@ -1022,7 +1032,7 @@ struct PackageReportTests {
                         ]],
                     ),
                     DeprecatedProduct(
-                        message: nil,
+                        reason: nil,
                         package: "producer",
                         product: "Unreachable",
                         replacement: nil,
@@ -1037,9 +1047,6 @@ struct PackageReportTests {
             let directIdx = try #require(rendered.range(of: "Directly consumed deprecated products:"))
             let reachableIdx = try #require(rendered.range(of: "Transitively reachable deprecated products:"))
             let unreachableIdx = try #require(rendered.range(of: "Transitively unreachable deprecated products:"))
-            #expect(directIdx != nil)
-            #expect(reachableIdx != nil)
-            #expect(unreachableIdx != nil)
 
             #expect(directIdx.lowerBound < reachableIdx.lowerBound)
             #expect(reachableIdx.lowerBound < unreachableIdx.lowerBound)
@@ -1052,7 +1059,7 @@ struct PackageReportTests {
             let report = PackageReport(
                 deprecated: .init(products: [
                     DeprecatedProduct(
-                        message: "",
+                        reason: "",
                         package: "producer",
                         product: "Old",
                         replacement: nil,
@@ -1081,7 +1088,7 @@ struct PackageReportTests {
             let report = PackageReport(
                 deprecated: .init(products: [
                     DeprecatedProduct(
-                        message: nil,
+                        reason: nil,
                         package: "producer",
                         product: "old-tool",
                         replacement: nil,
@@ -1094,7 +1101,7 @@ struct PackageReportTests {
                         ]],
                     ),
                     DeprecatedProduct(
-                        message: nil,
+                        reason: nil,
                         package: "producer",
                         product: "OldPlugin",
                         replacement: nil,
@@ -1118,7 +1125,7 @@ struct PackageReportTests {
             let report = PackageReport(
                 deprecated: .init(products: [
                     DeprecatedProduct(
-                        message: nil,
+                        reason: nil,
                         package: "producer",
                         product: "Alpha",
                         replacement: nil,
@@ -1131,7 +1138,7 @@ struct PackageReportTests {
                         ]],
                     ),
                     DeprecatedProduct(
-                        message: nil,
+                        reason: nil,
                         package: "producer",
                         product: "Beta",
                         replacement: nil,
@@ -1144,7 +1151,7 @@ struct PackageReportTests {
                         ]],
                     ),
                     DeprecatedProduct(
-                        message: nil,
+                        reason: nil,
                         package: "third-party",
                         product: "Gamma",
                         replacement: nil,
@@ -1180,7 +1187,7 @@ struct PackageReportTests {
             let original = PackageReport(
                 deprecated: .init(products: [
                     DeprecatedProduct(
-                        message: "Use New.",
+                        reason: "Use New.",
                         package: "producer",
                         product: "Old",
                         replacement: .renamed("New"),
@@ -1193,7 +1200,7 @@ struct PackageReportTests {
                         ]],
                     ),
                     DeprecatedProduct(
-                        message: "The message",
+                        reason: "The message",
                         package: "thepackage",
                         product: "deprecatedProductName",
                         replacement: .renamed("New"),
@@ -1207,7 +1214,7 @@ struct PackageReportTests {
                         ]],
                     ),
                     DeprecatedProduct(
-                        message: nil,
+                        reason: nil,
                         package: "otherPackage",
                         product: "otherProduct",
                         replacement: nil,
@@ -1240,7 +1247,7 @@ struct PackageReportTests {
             let report = PackageReport(
                 deprecated: .init(products: [
                     DeprecatedProduct(
-                        message: nil,
+                        reason: nil,
                         package: "p",
                         product: "q",
                         replacement: nil,
@@ -1263,7 +1270,7 @@ struct PackageReportTests {
             let report = PackageReport(
                 deprecated: .init(products: [
                     DeprecatedProduct(
-                        message: "m",
+                        reason: "m",
                         package: "producer",
                         product: "Old",
                         replacement: .renamed("New"),
@@ -1284,7 +1291,7 @@ struct PackageReportTests {
             let products = try #require((root["deprecated"] as? [String: Any])?["products"] as? [[String: Any]])
             let entry = try #require(products.first)
 
-            #expect(entry["message"] as? String == "m")
+            #expect(entry["reason"] as? String == "m")
             #expect(entry["package"] as? String == "producer")
             #expect(entry["product"] as? String == "Old")
             #expect(entry["type"] as? String == "library")
@@ -1312,7 +1319,7 @@ struct PackageReportTests {
             let report = PackageReport(
                 deprecated: .init(products: [
                     DeprecatedProduct(
-                        message: nil,
+                        reason: nil,
                         package: "producer",
                         product: "PaperExperimental",
                         replacement: nil,
@@ -1342,7 +1349,7 @@ struct PackageReportTests {
             let report = PackageReport(
                 deprecated: .init(products: [
                     DeprecatedProduct(
-                        message: nil,
+                        reason: nil,
                         package: "producer",
                         product: "paper-tool-old",
                         replacement: nil,
@@ -1367,7 +1374,7 @@ struct PackageReportTests {
             let report = PackageReport(
                 deprecated: .init(products: [
                     DeprecatedProduct(
-                        message: nil,
+                        reason: nil,
                         package: "producer",
                         product: "old-tool",
                         replacement: .renamed("new-tool", package: .registry(id: "tools")),
@@ -1398,7 +1405,7 @@ struct PackageReportTests {
             let report = PackageReport(
                 deprecated: .init(products: [
                     DeprecatedProduct(
-                        message: "gone",
+                        reason: "gone",
                         package: "producer",
                         product: "Old",
                         replacement: nil,
@@ -1422,11 +1429,11 @@ struct PackageReportTests {
         }
 
         @Test
-        func json_nilMessageOmitsMessageKey() throws {
+        func json_nilReasonOmitsReasonKey() throws {
             let report = PackageReport(
                 deprecated: .init(products: [
                     DeprecatedProduct(
-                        message: nil,
+                        reason: nil,
                         package: "producer",
                         product: "Old",
                         replacement: .renamed("New"),
@@ -1444,7 +1451,7 @@ struct PackageReportTests {
             let root = try #require(try JSONSerialization.jsonObject(with: data) as? [String: Any])
             let products = try #require((root["deprecated"] as? [String: Any])?["products"] as? [[String: Any]])
             let entry = try #require(products.first)
-            #expect(entry["message"] == nil)
+            #expect(entry["reason"] == nil)
         }
 
         @Test
@@ -1452,7 +1459,7 @@ struct PackageReportTests {
             let report = PackageReport(
                 deprecated: .init(products: [
                     DeprecatedProduct(
-                        message: "m",
+                        reason: "m",
                         package: "producer",
                         product: "Old",
                         replacement: .renamed("New"),
@@ -1490,7 +1497,7 @@ struct PackageReportTests {
             let report = PackageReport(
                 deprecated: .init(products: [
                     DeprecatedProduct(
-                        message: nil,
+                        reason: nil,
                         package: "aaa",
                         product: "Alpha",
                         replacement: nil,
@@ -1503,7 +1510,7 @@ struct PackageReportTests {
                         ]],
                     ),
                     DeprecatedProduct(
-                        message: nil,
+                        reason: nil,
                         package: "bbb",
                         product: "Beta",
                         replacement: nil,

@@ -130,7 +130,7 @@ struct TestCommandTests {
             )
         }
     }
-    
+
     @Test(
         arguments: SupportedBuildSystemOnAllPlatforms,
     )
@@ -2862,7 +2862,7 @@ struct TestCommandTests {
         }
     }
 
-    // MARK: - Product deprecation (SE-NNNN)
+    // MARK: - Product deprecation (SE-0565)
 
     /// Confirms that graph-load-time product-deprecation diagnostics fire
     /// during `swift test` just as they do during `swift build` / `swift
@@ -2892,7 +2892,7 @@ struct TestCommandTests {
                 )
                 #expect(
                     stderr.contains(
-                        "warning: 'consumer': product 'PaperLegacy' from package 'producer' is unsupported: PaperLegacy is superseded by Paper. Use 'Paper' instead.",
+                        "warning: 'consumer': target 'MyApp' depends on product 'PaperLegacy' from package 'producer' which is deprecated: PaperLegacy is superseded by Paper. Use 'Paper' instead.",
                     ),
                     "stderr:\n\(stderr)",
                 )

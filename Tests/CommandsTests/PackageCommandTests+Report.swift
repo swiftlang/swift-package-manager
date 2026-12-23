@@ -72,7 +72,7 @@ extension PackageCommandTests.PackageReportCommandTests {
                         #expect(paperLegacy["package"] as? String == "producer")
                         #expect(paperLegacy["type"] as? String == "library")
                         #expect(paperLegacy["transitive"] as? String == "direct")
-                        #expect(paperLegacy["message"] as? String == "PaperLegacy is superseded by Paper.")
+                        #expect(paperLegacy["reason"] as? String == "PaperLegacy is superseded by Paper.")
                         let paperLegacyReplacement = try #require(paperLegacy["replacement"] as? [String: Any])
                         #expect(paperLegacyReplacement["kind"] as? String == "renamed")
                         #expect(paperLegacyReplacement["product"] as? String == "Paper")
@@ -90,7 +90,7 @@ extension PackageCommandTests.PackageReportCommandTests {
                         let experimental = try #require(byProduct["PaperExperimental"])
                         #expect(experimental["type"] as? String == "library")
                         #expect(experimental["transitive"] as? String == "direct")
-                        #expect(experimental["message"] as? String == "PaperExperimental is going away with no replacement.")
+                        #expect(experimental["reason"] as? String == "PaperExperimental is going away with no replacement.")
                         #expect(experimental["replacement"] == nil)
                         #expect(experimental["usedBy"] as? [String] == ["MyLib"])
                         let experimentalBreadcrumb = try #require(experimental["breadcrumb"] as? [[[String: Any]]])
@@ -233,7 +233,7 @@ extension PackageCommandTests.PackageReportCommandTests {
                     try localFileSystem.writeFileContents(
                         packageRoot.appending("Package.swift"),
                         string: """
-                            // swift-tools-version:999.0
+                            // swift-tools-version:6.5
                             this is not a valid manifest
                             """,
                     )
@@ -550,7 +550,7 @@ extension PackageCommandTests.PackageReportCommandTests {
                         #expect(tool["transitive"] as? String == "transitiveUnreachable")
                         #expect(tool["package"] as? String == "producer")
                         #expect(tool["type"] as? String == "executable")
-                        #expect(tool["message"] as? String == "Migrate to the standalone paper-tools package.")
+                        #expect(tool["reason"] as? String == "Migrate to the standalone paper-tools package.")
                         let toolReplacement = try #require(tool["replacement"] as? [String: Any])
                         #expect(toolReplacement["kind"] as? String == "renamed")
                         let toolPackageLocator = try #require(toolReplacement["package"] as? [String: Any])

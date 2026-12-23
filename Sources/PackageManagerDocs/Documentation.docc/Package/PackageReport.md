@@ -48,17 +48,17 @@ package report [--package-path=<package-path>]
   [--build-system=<build-system>] [--=<debug-info-format>]
   [--enable-dead-strip] [--disable-dead-strip]
   [--disable-local-rpath] [--format=<format>]
-  [--include-transitive[=<mode>]] [--allow-deprecations]
+  [--include-transitive[=<mode>]]
   [--version] [--help]
 ```
 
 ## Overview
 
 `swift package report` inspects the resolved package graph for products that
-their producing packages have marked as unsupported using the
-`deprecated:` parameter on `.library(...)`, `.executable(...)`, or
+their producing packages have marked as deprecated using the
+`availability:` parameter on `.library(...)`, `.executable(...)`, or
 `.plugin(...)`. For each such product it reports the producing package, the
-product type, an optional author-supplied message, an optional replacement,
+product type, an optional author-supplied reason, an optional replacement,
 and the list of root-package targets whose dependency chain reaches the
 product.
 
@@ -84,11 +84,12 @@ the deprecated product. Each hop identifies either a root-package target
 `transitiveUnreachable` entries carry no `breadcrumb` because no reaching
 path exists.
 
-By default the command exits with a non-zero status when any deprecated
-product is reported. Pass `--allow-deprecations` to always exit `0` on a
-successful report (load failures still exit non-zero). This is intended for
-interactive human use; CI pipelines can rely on the default behavior to
-turn a finding into a failing job.
+The command's exit status distinguishes three outcomes: `0` when it
+completed successfully and found no deprecated products, `200` when it
+completed successfully and found one or more, and `1` when it failed to
+load the package graph (for example, a manifest error). The stable `200`
+code lets CI and shell scripts treat findings as failures without parsing
+the report's output.
 
 To silence the graph-load-time deprecation warnings while running a report,
 `swift package report` suppresses them internally so its structured report
@@ -107,7 +108,7 @@ section, entries are grouped by producing package.
 `swift package report --format json` emits a structured document with
 alphabetically-sorted keys at every level. Every entry has the fields
 `package`, `product`, `transitive`, `type`, and `usedBy`; optional fields
-`message`, `replacement`, and `breadcrumb` appear when present. The
+`reason`, `replacement`, and `breadcrumb` appear when present. The
 `replacement` object always has `kind: "renamed"` and a `product` string;
 a `package` field is included only for cross-package replacements.
 
@@ -130,15 +131,11 @@ selects the `reachable` mode. Accepted explicit values:*
 *`all` — include direct + transitively-reachable + transitively-unreachable
 violations.*
 
-*`non-reachable` — include only transitively-unreachable violations,
-skipping reachable ones (useful for surveying deprecated products that
-are still in the graph but not yet consumed).*
+*`non-reachable` — include direct + transitively-unreachable violations,
+skipping transitively-reachable ones (useful for surveying deprecated
+products that are still in the graph but not yet consumed through a
+reachable chain).*
 
-
-- term **--allow-deprecations**:
-
-*Exit with status 0 even when deprecated products are found. Load failures
-still exit non-zero.*
 
 
 - term **--package-path=\<package-path\>**:
