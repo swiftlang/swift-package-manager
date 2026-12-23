@@ -28,7 +28,7 @@ import struct TSCBasic.ByteString
 ///   structure, the enabled traits or the resolved dependencies show up here.
 /// - the state of the source files of plugins in the graph, since build tool plugins run while generating the PIF.
 /// - the parameters given to PIF generation (see `PIFRelevantBuildParameters` and `PIFBuilderParameters.Keyed`).
-/// - the environment and the SwiftPM version.
+/// - the environment variables that PIF generation reads (see `environmentVariables`) and the SwiftPM version.
 ///
 /// Like the native build system's cached build manifest, it doesn't cover files that build tool plugins read on their
 /// own, outside of the package model they're given. PIFs generated while running prebuild commands are never cached,
@@ -44,10 +44,22 @@ struct PIFCacheKey: Equatable {
         self.digest = digest
     }
 
+    /// The environment variables that PIF generation reads, which are the only ones in the key.
+    ///
+    /// - `PATH` goes into the environment of the commands that build tool plugins create.
+    /// - `PKG_CONFIG_PATH` and `PKG_CONFIG_SYSROOT_DIR` decide the flags that pkg-config gives system library targets.
+    ///
+    /// The rest of the environment doesn't affect the PIF. CI systems set variables that differ in every job or step,
+    /// such as a job ID, so keying on the whole environment would stop builds in different jobs or steps from sharing a
+    /// cached PIF. Build tool plugins inherit the whole environment, so like files that a plugin reads on its own, other
+    /// variables that a plugin reads aren't covered.
+    static let environmentVariables: [EnvironmentKey] = [.path, "PKG_CONFIG_PATH", "PKG_CONFIG_SYSROOT_DIR"]
+
     fileprivate init(
         graph: ModulesGraph,
         builderParameters: PIFBuilderParameters,
         buildParameters: PIFRelevantBuildParameters,
+        environment: Environment,
         fileSystem: any FileSystem
     ) async throws {
         let components = Components(
@@ -55,7 +67,9 @@ struct PIFCacheKey: Equatable {
             swiftPMVersion: SwiftVersion.current.completeDisplayString,
             buildParameters: buildParameters,
             builderParameters: builderParameters.keyed,
-            environment: Environment.current,
+            environment: Self.environmentVariables.reduce(into: [:]) { variables, key in
+                variables[key.rawValue] = environment[key]
+            },
             packages: graph.packages
                 .sorted { $0.identity.description < $1.identity.description }
                 .map(\.structureSnapshot),
@@ -100,19 +114,23 @@ struct PIFCacheKey: Equatable {
         let swiftPMVersion: String
         let buildParameters: PIFRelevantBuildParameters
         let builderParameters: PIFBuilderParameters.Keyed
-        let environment: Environment
+        let environment: [String: String]
         let packages: [ResolvedPackage.StructureSnapshot]
         let pluginSourceStates: [String: String]
     }
 }
 
 extension PIFBuilder {
-    /// The cache key of the PIF that `generatePIF` generates for `buildParameters`.
-    func cacheKey(buildParameters: PIFRelevantBuildParameters) async throws -> PIFCacheKey {
+    /// The cache key of the PIF that `generatePIF` generates for `buildParameters` in `environment`.
+    func cacheKey(
+        buildParameters: PIFRelevantBuildParameters,
+        environment: Environment = .current
+    ) async throws -> PIFCacheKey {
         try await PIFCacheKey(
             graph: self.graph,
             builderParameters: self.parameters,
             buildParameters: buildParameters,
+            environment: environment,
             fileSystem: self.fileSystem
         )
     }

@@ -25,11 +25,13 @@ import _InternalTestSupport
 @Suite
 struct PIFCacheKeyTests {
     private static let sourceFile = "/MyPkg/Sources/MyLib/lib.swift"
+    private static let environment: Environment = ["PATH": "/usr/bin:/bin", "HOME": "/home/user"]
 
     private func cacheKey(
         sourceFiles: [String] = [Self.sourceFile],
         buildParameters: BuildParameters = mockBuildParameters(destination: .host, buildSystemKind: .swiftbuild),
-        builderParameters: (PIFBuilderParameters) -> PIFBuilderParameters = { $0 }
+        builderParameters: (PIFBuilderParameters) -> PIFBuilderParameters = { $0 },
+        environment: Environment = Self.environment
     ) async throws -> PIFCacheKey {
         let fileSystem = InMemoryFileSystem(emptyFiles: sourceFiles)
         let observability = ObservabilitySystem.makeForTesting()
@@ -58,7 +60,10 @@ struct PIFCacheKeyTests {
             fileSystem: fileSystem,
             observabilityScope: observability.topScope
         )
-        return try await pifBuilder.cacheKey(buildParameters: PIFRelevantBuildParameters(buildParameters))
+        return try await pifBuilder.cacheKey(
+            buildParameters: PIFRelevantBuildParameters(buildParameters),
+            environment: environment
+        )
     }
 
     @Test
@@ -118,6 +123,32 @@ struct PIFCacheKeyTests {
         let first = try await self.cacheKey(builderParameters: { $0.with(pluginCompilationWorkers: 1) })
         let second = try await self.cacheKey(builderParameters: { $0.with(pluginCompilationWorkers: 7) })
         #expect(first == second)
+    }
+
+    /// CI systems set variables like these that differ in every job or step, which mustn't stop a later job from using
+    /// the PIF that an earlier one cached.
+    @Test
+    func keyIgnoresEnvironmentVariablesThePIFDoesNotDependOn() async throws {
+        var buildJobEnvironment = Self.environment
+        buildJobEnvironment["CI_JOB_ID"] = "1"
+        var testJobEnvironment = Self.environment
+        testJobEnvironment["CI_JOB_ID"] = "2"
+        testJobEnvironment["GITHUB_OUTPUT"] = "/home/runner/work/_temp/_runner_file_commands/set_output_1234"
+        testJobEnvironment["HOME"] = "/home/runner"
+
+        let buildJob = try await self.cacheKey(environment: buildJobEnvironment)
+        let testJob = try await self.cacheKey(environment: testJobEnvironment)
+        #expect(buildJob == testJob)
+    }
+
+    @Test(arguments: ["PATH", "PKG_CONFIG_PATH", "PKG_CONFIG_SYSROOT_DIR"])
+    func keyChangesWithEnvironmentVariablesThePIFDependsOn(variable: String) async throws {
+        var changedEnvironment = Self.environment
+        changedEnvironment[EnvironmentKey(variable)] = "/changed"
+
+        let original = try await self.cacheKey()
+        let changed = try await self.cacheKey(environment: changedEnvironment)
+        #expect(original != changed)
     }
 
     @Test
