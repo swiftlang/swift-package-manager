@@ -1,0 +1,9 @@
+# A brand new NIO major (4.0.0) appears, and grpc 2.1.0 widens its range to 3.0.0..<5.0.0. By the "highest major wins"
+# heuristic grpc should now move to NIO 4 while Vapor stays on NIO 2.
+publish: mini-nio 4.0.0
+publish: mini-grpc 2.1.0 --dep mini-nio=3.0.0..<5.0.0
+dep: mini-vapor 4.0.0..<5.0.0
+dep: mini-grpc 2.0.0..<3.0.0
+build: ok
+contains: Vapor v4.0.0 (NIOCore v2.
+contains: GRPC v2.1.0 (NIOCore v4.

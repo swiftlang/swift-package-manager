@@ -188,7 +188,7 @@ struct APIDiff: AsyncSwiftCommand {
         }
 
         for result in results {
-            try self.printComparisonResult(result, observabilityScope: swiftCommandState.observabilityScope)
+            self.printComparisonResult(result, observabilityScope: swiftCommandState.observabilityScope)
         }
 
         guard failedModules.isEmpty && results.allSatisfy(\.hasNoAPIBreakingChanges) else {
@@ -246,7 +246,7 @@ struct APIDiff: AsyncSwiftCommand {
             if result.hasNoAPIBreakingChanges && !modulesToDiff.contains(result.moduleName) {
                 continue
             }
-            try printComparisonResult(result, observabilityScope: swiftCommandState.observabilityScope)
+            printComparisonResult(result, observabilityScope: swiftCommandState.observabilityScope)
             detectedBreakingChange = detectedBreakingChange || !result.hasNoAPIBreakingChanges
         }
 
@@ -282,22 +282,11 @@ struct APIDiff: AsyncSwiftCommand {
         try workingCopy.checkout(revision: baselineRevision)
 
         // Create the workspace for this package.
-        let workspace = try Workspace(
-            forRootPackage: baselinePackageRoot,
-            cancellator: swiftCommandState.cancellator
-        )
+        let workspace = try swiftCommandState.makeWorkspace(forRootPackage: baselinePackageRoot)
 
         let graph = try await workspace.loadPackageGraph(
             rootPath: baselinePackageRoot,
             observabilityScope: swiftCommandState.observabilityScope
-        )
-
-        let baselineModules = try Self.determineModulesToDiff(
-            packageGraph: graph,
-            productNames: products,
-            targetNames: targets,
-            observabilityScope: swiftCommandState.observabilityScope,
-            diagnoseMissingNames: false
         )
 
         // Don't emit a baseline for a module that didn't exist yet in this revision.
@@ -329,7 +318,7 @@ struct APIDiff: AsyncSwiftCommand {
             packageGraphLoader: { graph }
         )
         try await buildSystem.build()
-        return baselineModules
+        return modulesNeedingBaselines
     }
 
     private static func determineModulesToDiff(packageGraph: ModulesGraph, productNames: [String], targetNames: [String], observabilityScope: ObservabilityScope, diagnoseMissingNames: Bool) throws -> Set<String> {
@@ -389,15 +378,10 @@ struct APIDiff: AsyncSwiftCommand {
     private func printComparisonResult(
         _ comparisonResult: SwiftAPIDigester.ComparisonResult,
         observabilityScope: ObservabilityScope
-    ) throws {
+    ) {
         for diagnostic in comparisonResult.otherDiagnostics {
-            let metadata = try diagnostic.location.map { location -> ObservabilityMetadata in
-                var metadata = ObservabilityMetadata()
-                metadata.fileLocation = .init(
-                    try .init(validating: location.filename),
-                    line: location.line < Int.max ? Int(location.line) : .none
-                )
-                return metadata
+            let metadata = diagnostic.location.flatMap {
+                ObservabilityMetadata.serializedDiagnosticLocation(filename: $0.filename, line: $0.line)
             }
 
             switch diagnostic.level {

@@ -10,7 +10,8 @@
 //
 //===----------------------------------------------------------------------===//
 
-import Basics
+import Foundation
+public import Basics
 import TSCBasic
 
 extension String {

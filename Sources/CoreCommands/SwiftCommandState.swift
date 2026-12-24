@@ -11,22 +11,22 @@
 //===----------------------------------------------------------------------===//
 
 import _Concurrency
-import ArgumentParser
-import Basics
-import Dispatch
-import class Foundation.ProcessInfo
-import struct Foundation.URL
-import struct Foundation.URLResourceValues
+public import ArgumentParser
+public import Basics
+package import Dispatch
+public import class Foundation.ProcessInfo
+public import struct Foundation.URL
+public import struct Foundation.URLResourceValues
 import PackageFingerprint
-import PackageGraph
+public import PackageGraph
 import PackageLoading
 @_spi(SwiftPMInternal)
-import PackageModel
+public import PackageModel
 import PackageRegistry
 import PackageSigning
 import SourceControl
-import SPMBuildCore
-import Workspace
+public import SPMBuildCore
+public import Workspace
 
 #if USE_IMPL_ONLY_IMPORTS
 @_implementationOnly
@@ -49,18 +49,18 @@ import Musl
 import Bionic
 #endif
 
-import class Basics.AsyncProcess
-import func TSCBasic.exec
-import class TSCBasic.FileLock
-import enum TSCBasic.JSON
-import protocol TSCBasic.OutputByteStream
-import enum TSCBasic.ProcessEnv
-import struct TSCBasic.SHA256
-import enum TSCBasic.ProcessLockError
-import var TSCBasic.stderrStream
-import class TSCBasic.TerminalController
-import class TSCBasic.ThreadSafeOutputByteStream
-import enum TSCBasic.SystemError
+public import class Basics.AsyncProcess
+public import func TSCBasic.exec
+public import class TSCBasic.FileLock
+public import enum TSCBasic.JSON
+public import protocol TSCBasic.OutputByteStream
+public import enum TSCBasic.ProcessEnv
+public import struct TSCBasic.SHA256
+public import enum TSCBasic.ProcessLockError
+public import var TSCBasic.stderrStream
+public import class TSCBasic.TerminalController
+public import class TSCBasic.ThreadSafeOutputByteStream
+public import enum TSCBasic.SystemError
 
 import var TSCUtility.verbosity
 
@@ -456,6 +456,9 @@ public final class SwiftCommandState {
             try Self.postprocessArgParserResult(options: options, observabilityScope: self.observabilityScope)
             self.options = options
 
+            // Turn the multiple-major-versions prototype on (or leave it off) before anything resolves or loads.
+            MultiMajorVersions.isEnabled = options.resolver.enableMultipleMajorVersions
+
             // Honor package-path option is provided.
             try Self.chdirIfNeeded(
                 packageDirectory: self.options.locations.packageDirectory,
@@ -617,9 +620,7 @@ public final class SwiftCommandState {
             self.observabilityHandler.prompt
         )
 
-        let targetTriple = try self.getTargetToolchain().targetTriple
-        let workspace = try Workspace(
-            fileSystem: self.fileSystem,
+        let workspace = try self.makeWorkspace(
             location: .init(
                 scratchDirectory: self.scratchDirectory,
                 editsDirectory: self.getEditsDirectory(),
@@ -630,6 +631,35 @@ public final class SwiftCommandState {
                 sharedCacheDirectory: self.sharedCacheDirectory,
                 emitDeprecatedConfigurationWarning: emitDeprecatedConfigurationWarning
             ),
+            delegate: delegate
+        )
+        self._workspace = workspace
+        self._workspaceDelegate = delegate
+        return workspace
+    }
+
+    /// Creates a workspace for another root package, such as a checkout of a different revision.
+    package func makeWorkspace(forRootPackage rootPath: AbsolutePath) throws -> Workspace {
+        try self.makeWorkspace(
+            location: .init(
+                scratchDirectory: Workspace.DefaultLocations.scratchDirectory(forRootPackage: rootPath),
+                editsDirectory: Workspace.DefaultLocations.editsDirectory(forRootPackage: rootPath),
+                resolvedVersionsFile: Workspace.DefaultLocations.resolvedVersionsFile(forRootPackage: rootPath),
+                localConfigurationDirectory: Workspace.DefaultLocations.configurationDirectory(forRootPackage: rootPath),
+                sharedConfigurationDirectory: self.sharedConfigurationDirectory,
+                sharedSecurityDirectory: self.sharedSecurityDirectory,
+                sharedCacheDirectory: self.sharedCacheDirectory,
+                emitDeprecatedConfigurationWarning: false
+            ),
+            delegate: nil
+        )
+    }
+
+    private func makeWorkspace(location: Workspace.Location, delegate: WorkspaceDelegate?) throws -> Workspace {
+        let targetTriple = try self.getTargetToolchain().targetTriple
+        return try Workspace(
+            fileSystem: self.fileSystem,
+            location: location,
             authorizationProvider: self.getAuthorizationProvider(),
             registryAuthorizationProvider: self.getRegistryAuthorizationProvider(),
             configuration: .init(
@@ -661,9 +691,6 @@ public final class SwiftCommandState {
             customManifestLoader: self.getManifestLoader(),
             delegate: delegate
         )
-        self._workspace = workspace
-        self._workspaceDelegate = delegate
-        return workspace
     }
 
     /// Purges all global caches without requiring workspace initialization.
@@ -1198,6 +1225,7 @@ public final class SwiftCommandState {
                 }
             ),
             testingParameters: .init(
+                enableTestability: destination == .target ? self.options.build.enableTestability : nil,
                 forceTestDiscovery: self.options.build.enableTestDiscovery,
                 // backwards compatibility, remove with --enable-test-discovery
                 testEntryPointPath: self.options.build.testEntryPointPath

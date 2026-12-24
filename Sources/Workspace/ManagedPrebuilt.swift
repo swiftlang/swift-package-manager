@@ -10,11 +10,11 @@
 //
 //===----------------------------------------------------------------------===//
 
-import struct TSCUtility.Version
+public import struct TSCUtility.Version
 import struct TSCBasic.StringError
 
-import Basics
-import PackageModel
+public import Basics
+public import PackageModel
 
 extension Workspace {
     /// A downloaded prebuilt managed by the workspace.
@@ -32,16 +32,13 @@ extension Workspace {
         public let path: AbsolutePath
 
         /// The path to the checked out source
-        public let checkoutPath: AbsolutePath?
+        public let checkoutPath: AbsolutePath
 
         /// The products in the library
         public let products: [String]
 
         /// The include path for the C modules
-        public let includePath: [RelativePath]?
-
-        /// The C modules that need their includes directory added to the include path
-        public let cModules: [String]
+        public let includePath: [RelativePath]
     }
 }
 

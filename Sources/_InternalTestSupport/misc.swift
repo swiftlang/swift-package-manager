@@ -10,32 +10,36 @@
 //
 //===----------------------------------------------------------------------===//
 
-import Foundation
-import Basics
-import struct Foundation.URL
+public import Foundation
+public import Basics
+public import struct Foundation.URL
 #if os(macOS)
-import class Foundation.Bundle
+public import class Foundation.Bundle
 #endif
 import OrderedCollections
+#if canImport(System)
+public import System
+#else
+public import SystemPackage
+#endif
 
 @_spi(DontAdoptOutsideOfSwiftPMExposedForBenchmarksAndTestsOnly)
 import PackageGraph
 
 import PackageLoading
-import PackageModel
+public import PackageModel
 import SourceControl
-import SPMBuildCore
-import struct SPMBuildCore.BuildParameters
+public import SPMBuildCore
+public import struct SPMBuildCore.BuildParameters
 import TSCTestSupport
-import Workspace
-import enum Commands.CoverageFormat
-import Testing
+public import Workspace
+package import enum Commands.CoverageFormat
+public import Testing
 import func XCTest.XCTFail
 import struct XCTest.XCTSkip
 
-import class TSCBasic.Process
-import struct TSCBasic.ByteString
-import struct Basics.AsyncProcessResult
+public import class TSCBasic.Process
+public import struct TSCBasic.ByteString
 
 import enum TSCUtility.Git
 
@@ -202,6 +206,75 @@ public enum TestError: Error {
     case platformNotSupported
 }
 
+/// Copies `source` to `destination` such that `destination` never becomes visible in a
+/// partially-written or under-permissioned state: the file is written to a temporary path in
+/// `destination`'s parent directory, given `source`'s executable permission, then atomically
+/// moved into place.
+public func copyFileAtomically(
+    from source: AbsolutePath,
+    to destination: AbsolutePath,
+    fileSystem: FileSystem = localFileSystem,
+) throws {
+    let bytes = try fileSystem.readFileContents(source)
+    let temporaryDestination = destination.parentDirectory.appending(
+        component: ".\(destination.basename).copying-\(UUID().uuidString)"
+    )
+    let isExecutable = fileSystem.isExecutableFile(source)
+    do {
+        if type(of: fileSystem) == type(of: localFileSystem) {
+            try writeNewFileCloseOnExec(bytes, to: temporaryDestination, executable: isExecutable)
+        } else {
+            try fileSystem.writeFileContents(temporaryDestination, bytes: bytes)
+            if isExecutable {
+                try fileSystem.chmod(.executable, path: temporaryDestination, options: [])
+            }
+        }
+        try fileSystem.move(from: temporaryDestination, to: destination)
+    } catch {
+        try? fileSystem.removeFileTree(temporaryDestination)
+        throw error
+    }
+}
+
+/// Writes `contents` to a new file at `path` and marks it executable, for scripts that a test runs right after writing them. The file is written through `writeNewFileCloseOnExec`, so a process spawned concurrently does not inherit a write handle to it, which would make running it fail with `ETXTBSY`.
+public func writeExecutableFile(_ contents: String, to path: AbsolutePath) throws {
+    try writeNewFileCloseOnExec(ByteString(encodingAsUTF8: contents), to: path, executable: true)
+}
+
+/// Creates `path` (failing if it already exists), writes all of `bytes` to it, and closes it.
+///
+/// The descriptor is close-on-exec, so a process spawned from another thread while the file is open does not inherit a write handle to it. An inherited write handle makes a later `exec` of the file fail with `ETXTBSY`.
+///
+/// With `executable`, the file is created with execute permission, subject to the umask. On Windows the mode is translated into an ACL, and running a file requires the execute right.
+///
+/// `afterWriting` runs with the descriptor while it is still open.
+public func writeNewFileCloseOnExec(
+    _ bytes: ByteString,
+    to path: AbsolutePath,
+    executable: Bool = false,
+    afterWriting: ((FileDescriptor) throws -> Void)? = nil
+) throws {
+    let permissions: FilePermissions =
+        executable
+        ? [.ownerReadWriteExecute, .groupReadWriteExecute, .otherReadWriteExecute]
+        : [.ownerReadWrite, .groupReadWrite, .otherReadWrite]
+    let file = try FileDescriptor.open(
+        FilePath(path.pathString),
+        .writeOnly,
+        options: [.create, .exclusiveCreate, .closeOnExec],
+        permissions: permissions
+    )
+    do {
+        try file.writeAll(bytes.contents)
+        try afterWriting?(file)
+        try file.close()
+    } catch {
+        try? file.close()
+        try? localFileSystem.removeFileTree(path)
+        throw error
+    }
+}
+
 @available(*, deprecated, message: "Migrate test to Swift Testing and use 'fixture' instead")
 @discardableResult public func fixtureXCTest<T>(
     name: String,
@@ -286,14 +359,20 @@ public enum TestError: Error {
     }
 }
 
+package let fixturesDirectory: AbsolutePath = {
+    guard let resourceURL = Bundle.module.resourceURL else {
+        fatalError("Unable to locate the _InternalTestSupport resource bundle")
+    }
+    return try! AbsolutePath(validating: resourceURL.appendingPathComponent("Fixtures").path)
+}()
+
 fileprivate func verifyFixtureExists(
     at fixtureSubpath: RelativePath,
     file: StaticString = #file,
     line: UInt = #line,
     sourceLocation: SourceLocation = #_sourceLocation,
 ) throws -> AbsolutePath {
-    let fixtureDir = AbsolutePath("../../../Fixtures", relativeTo: #file)
-        .appending(fixtureSubpath)
+    let fixtureDir = fixturesDirectory.appending(fixtureSubpath)
 
     // Check that the fixture is really there.
     guard localFileSystem.isDirectory(fixtureDir) else {
@@ -343,14 +422,7 @@ fileprivate func setup(
                     try copyItem(from: sourcePath, to: destPath)
                 }
             } else if localFileSystem.isFile(resolvedSource) {
-                try localFileSystem.copy(from: resolvedSource, to: destination)
-
-                // Preserve executable permission if the source file is executable
-                #if !os(Windows)
-                if localFileSystem.isExecutableFile(resolvedSource) {
-                    try localFileSystem.chmod(.executable, path: destination, options: [])
-                }
-                #endif
+                try copyFileAtomically(from: resolvedSource, to: destination)
             }
         }
 

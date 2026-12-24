@@ -10,7 +10,7 @@
 //
 //===----------------------------------------------------------------------===//
 
-import Basics
+public import Basics
 import Foundation
 
 /// Extensions on Manifest for generating source code expressing its contents
@@ -508,11 +508,9 @@ fileprivate extension SourceCodeFragment {
             case "driverkit": return SourceCodeFragment(enum: "driverKit")
 
             // Among known cases, those not requiring capitalization changes
-            case "linux", "windows", "android", "wasi", "openbsd":
+            case "linux", "windows", "android", "wasi", "openbsd", "freebsd":
                 return SourceCodeFragment(enum: platformName)
 
-            // Known cases but not yet available
-            case "freebsd": fallthrough
             default:
                 // For unknown cases, output using custom notation
                 return SourceCodeFragment(
@@ -734,6 +732,8 @@ fileprivate extension SourceCodeFragment {
                 params.append(SourceCodeFragment(from: condition))
             }
             self.init(enum: setting.kind.name, subnodes: params)
+        case .defaults:
+            self.init(enum: setting.kind.name, subnodes: [])
         }
     }
 
@@ -1224,6 +1224,8 @@ extension TargetBuildSettingDescription.Kind {
             return "defaultIsolation"
         case .bridgingHeader:
             return "bridgingHeader"
+        case .defaults:
+            return "defaults"
         }
     }
 }

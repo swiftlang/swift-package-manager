@@ -12,10 +12,12 @@
 
 import class Foundation.FileManager
 import class Foundation.ProcessInfo
+import class PackageLoading.ManifestLoader
 import class PackageModel.UserToolchain
+import struct PackageModel.ToolsVersion
 import DriverSupport
-import Basics
-import Testing
+public import Basics
+public import Testing
 import TSCclibc  // for SPM_posix_spawn_file_actions_addchdir_np_supported
 
 extension Trait where Self == Testing.ConditionTrait {
@@ -27,7 +29,7 @@ extension Trait where Self == Testing.ConditionTrait {
     }
 
     /// Skip test if the host operating system matches the running OS.
-    public static func skipHostOS(_ os: OperatingSystem, _ comment: Comment? = nil) -> Self {
+    public static func skipHostOS(_ os: OperatingSystem, because comment: Comment? = nil) -> Self {
         disabled(comment ?? "This test cannot run on a \(os) host OS.") {
             ProcessInfo.hostOperatingSystem == os
         }
@@ -73,6 +75,58 @@ extension Trait where Self == Testing.ConditionTrait {
     public static var requiresSymbolgraphExtract: Self {
         disabled("skipping test because the `swift-symbolgraph-extract` tools isn't available") {
             try (try? UserToolchain.default)?.getSymbolGraphExtract() == nil
+        }
+    }
+
+    public static var requiresFuzzerSanitizerSupport: Self {
+        enabled("skipping because the toolchain does not ship the libFuzzer runtime") {
+            (try? UserToolchain.default)?.supportsFuzzerSanitizer() ?? false
+        }
+    }
+
+    public static var requiresGeneratedHeaderUnderlyingModuleIncludeBase: Self {
+        return Self.requiresFrontEndFlags(flags: ["-generated-header-underlying-module-include-base"])
+    }
+
+    /// Enabled only if the toolchain's `PackageDescription` library (used to compile manifests)
+    /// supports `SwiftSetting.bridgingHeader`. This is probed by actually compiling a minimal
+    /// manifest that uses the API, rather than checking a tools-version or OS, because toolchain
+    /// snapshots don't reliably indicate whether a specific API has landed yet.
+    public static var requiresBridgingHeaderManifestSupport: Self {
+        enabled("skipping because the toolchain's PackageDescription library doesn't support `SwiftSetting.bridgingHeader`") {
+            try await testWithTemporaryDirectory { tmpDir in
+                let manifestPath = tmpDir.appending("Package.swift")
+                try localFileSystem.writeFileContents(
+                    manifestPath,
+                    string: """
+                    // swift-tools-version: 6.5
+                    import PackageDescription
+                    let package = Package(
+                        name: "BridgingHeaderProbe",
+                        targets: [
+                            .target(
+                                name: "Probe",
+                                swiftSettings: [.bridgingHeader("Probe.h", visibility: .internal)]
+                            ),
+                        ]
+                    )
+                    """
+                )
+
+                let manifestLoader = ManifestLoader(toolchain: try UserToolchain.default)
+                do {
+                    _ = try await manifestLoader.load(
+                        manifestPath: manifestPath,
+                        packageKind: .root(tmpDir),
+                        toolsVersion: .v6_5,
+                        fileSystem: localFileSystem,
+                        observabilityScope: ObservabilitySystem.makeForTesting().topScope
+                    )
+                    return true
+                } catch {
+                    return false
+                }
+            }
         }
     }
 
@@ -215,6 +269,26 @@ extension Trait where Self == Testing.ConditionTrait {
     public static var requireAndroidNDK:  Self {
         enabled("Environment does not have an Android NDK configured") {
             ProcessInfo.processInfo.environment["ANDROID_NDK_HOME"] != nil
+        }
+    }
+
+    /// Skip the test unless the host is macOS and all of the given Apple platform SDKs (by `xcrun` SDK name,
+    /// e.g. `xros` or `driverkit`) are installed in the selected Xcode.
+    public static func requiresAppleSDKs(_ sdkNames: String...) -> Self {
+        enabled("Requires the \(sdkNames.joined(separator: ", ")) SDK(s), which are not installed") {
+            #if os(macOS)
+            for sdkName in sdkNames {
+                let result = try await AsyncProcess.popen(
+                    arguments: ["/usr/bin/xcrun", "--sdk", sdkName, "--show-sdk-path"]
+                )
+                guard case .terminated(code: 0) = result.exitStatus else {
+                    return false
+                }
+            }
+            return true
+            #else
+            return false
+            #endif
         }
     }
 

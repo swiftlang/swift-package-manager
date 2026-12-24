@@ -10,10 +10,10 @@
 //
 //===----------------------------------------------------------------------===//
 
-import Basics
+public import Basics
 import Foundation
 import PackageGraph
-import PackageModel
+public import PackageModel
 import SourceControl
 import TSCBasic
 
@@ -96,6 +96,21 @@ public actor WorkspaceState {
 
     public func remove(identity: PackageIdentity) {
         dependencies = dependencies.remove(identity)
+    }
+
+    public func addMultiMajor(identity: PackageIdentity) {
+        dependencies = dependencies.addMultipleMajorDependency(identity)
+    }
+
+    public func isMultiMajor(identity: PackageIdentity) -> Bool {
+        dependencies.isMultiMajor(identity)
+    }
+
+    /// Base identities of the packages the stored dependencies hold per major. After resolution only multi-major
+    /// packages carry `pkg@N` in state, so this is exactly the flagged set, and it survives a restart. With the
+    /// multiple-major-versions prototype off `withoutMajor()` is a no-op, so the set is empty.
+    public var multiMajorBases: Set<PackageIdentity> {
+        Set(self.dependencies.map(\.packageRef.identity).filter { $0 != $0.withoutMajor() }.map { $0.withoutMajor() })
     }
 }
 
@@ -472,10 +487,9 @@ extension WorkspaceStateStorage {
             let version: TSCUtility.Version
             let libraryName: String
             let path: Basics.AbsolutePath
-            let checkoutPath: Basics.AbsolutePath?
+            let checkoutPath: Basics.AbsolutePath
             let products: [String]
-            let includePath: [Basics.RelativePath]?
-            let cModules: [String]
+            let includePath: [Basics.RelativePath]
 
             init(_ managedPrebuilt: Workspace.ManagedPrebuilt) {
                 self.identity = managedPrebuilt.identity
@@ -485,7 +499,6 @@ extension WorkspaceStateStorage {
                 self.checkoutPath = managedPrebuilt.checkoutPath
                 self.products = managedPrebuilt.products
                 self.includePath = managedPrebuilt.includePath
-                self.cModules = managedPrebuilt.cModules
             }
         }
 
@@ -560,8 +573,7 @@ extension Workspace.ManagedPrebuilt {
             path: prebuilt.path,
             checkoutPath: prebuilt.checkoutPath,
             products: prebuilt.products,
-            includePath: prebuilt.includePath,
-            cModules: prebuilt.cModules
+            includePath: prebuilt.includePath
         )
     }
 }

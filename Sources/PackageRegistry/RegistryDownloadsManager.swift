@@ -10,16 +10,16 @@
 //
 //===----------------------------------------------------------------------===//
 
-import Basics
+public import Basics
 import _Concurrency
-import Dispatch
+public import Dispatch
 import Foundation
 import PackageLoading
-import PackageModel
+public import PackageModel
 import Synchronization
-import TSCBasic
+public import TSCBasic
 
-import struct TSCUtility.Version
+public import struct TSCUtility.Version
 
 public class RegistryDownloadsManager: AsyncCancellable {
     public typealias Delegate = RegistryDownloadsManagerDelegate
@@ -105,6 +105,7 @@ public class RegistryDownloadsManager: AsyncCancellable {
             pendingLookups[lookupId] = lookupTask
             return lookupTask
         }
+        defer { self.pendingLookups.withLock { if $0[lookupId] == task { $0[lookupId] = nil } } }
         return try await task.value
     }
 
@@ -360,7 +361,7 @@ extension Registry {
     package var storageKey: String {
         // canonicalize across similar URLs, keeping the scheme significant
         let canonical = CanonicalPackageURL(self.url.absoluteString)
-        let hash = "\(canonical.description)_\(canonical.scheme ?? "")".sha256Checksum.prefix(8)
+        let hash = "\(canonical.description)_\(canonical.scheme ?? "")".sha256Checksum.prefix(32)
         // Host is a readability label only; drop it when long to stay under path length limits.
         guard let host = self.url.host?.lowercased(), host.utf8.count <= 32 else {
             return String(hash)

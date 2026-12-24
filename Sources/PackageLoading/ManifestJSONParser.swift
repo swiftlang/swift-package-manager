@@ -38,6 +38,10 @@ enum ManifestJSONParser {
     struct Result {
         var name: String
         var defaultLocalization: String?
+        var defaultSwiftSettings: [TargetBuildSettingDescription.Setting]? = []
+        var defaultCSettings: [TargetBuildSettingDescription.Setting]? = []
+        var defaultCXXSettings: [TargetBuildSettingDescription.Setting]? = []
+        var defaultLinkerSettings: [TargetBuildSettingDescription.Setting]? = []
         var platforms: [PlatformDescription] = []
         var targets: [TargetDescription] = []
         var pkgConfig: String?
@@ -107,6 +111,10 @@ enum ManifestJSONParser {
         return Result(
             name: input.package.name,
             defaultLocalization: input.package.defaultLocalization?.tag,
+            defaultSwiftSettings: try input.package.defaultSwiftSettings?.map { try .init($0) },
+            defaultCSettings: try input.package.defaultCSettings?.map { try .init($0) },
+            defaultCXXSettings: try input.package.defaultCXXSettings?.map { try .init($0) },
+            defaultLinkerSettings: try input.package.defaultLinkerSettings?.map { try .init($0) },
             platforms: try input.package.platforms.map { try Self.parsePlatforms($0) } ?? [],
             targets: try input.package.targets.map { try Self.parseTarget(target: $0, identityResolver: identityResolver) },
             pkgConfig: input.package.pkgConfig,
@@ -126,18 +134,34 @@ enum ManifestJSONParser {
             throw ManifestParseError.runtimeManifestErrors(["supported platforms can't be empty"])
         }
 
+        let platformRegistry = PlatformRegistry.default
         var platforms: [PlatformDescription] = []
+        var groups: [(group: PlatformGroup, description: PlatformDescription)] = []
 
         for platform in declaredPlatforms {
             let description = PlatformDescription(platform)
 
-            // Check for duplicates.
-            if platforms.map({ $0.platformName }).contains(description.platformName) {
-                // FIXME: We need to emit the API name and not the internal platform name.
-                throw ManifestParseError.runtimeManifestErrors(["found multiple declaration for the platform: \(description.platformName)"])
-            }
+            if let group = platformRegistry.platformGroupByName[description.platformName] {
+                if groups.contains(where: { $0.group == group }) {
+                    throw ManifestParseError.runtimeManifestErrors(["found multiple declarations for the platform: \(group.displayName)"])
+                }
+                groups.append((group, description))
+            } else {
+                // Check for duplicates.
+                if platforms.map({ $0.platformName }).contains(description.platformName) {
+                    // FIXME: We need to emit the API name and not the internal platform name.
+                    throw ManifestParseError.runtimeManifestErrors(["found multiple declarations for the platform: \(description.platformName)"])
+                }
 
-            platforms.append(description)
+                platforms.append(description)
+            }
+        }
+
+        // Expand platform groups
+        for (group, description) in groups {
+            for platform in group.platforms where !platforms.contains(where: { $0.platformName == platform.name }) {
+                platforms.append(PlatformDescription(name: platform.name, version: description.version, options: description.options))
+            }
         }
 
         return platforms
@@ -197,6 +221,13 @@ enum ManifestJSONParser {
 
         let pluginUsages = target.pluginUsages?.map { TargetDescription.PluginUsage.init($0) }
 
+        let explicitSettings = TargetDescription.ExplicitSettings(
+            swift: target.swiftSettings != nil,
+            c: target.cSettings != nil,
+            cxx: target.cxxSettings != nil,
+            linker: target.linkerSettings != nil
+        )
+
         return try TargetDescription(
             name: target.name,
             dependencies: dependencies,
@@ -212,6 +243,7 @@ enum ManifestJSONParser {
             providers: providers,
             pluginCapability: pluginCapability,
             settings: try Self.parseBuildSettings(target),
+            explicitSettings: explicitSettings,
             checksum: target.checksum,
             pluginUsages: pluginUsages
         )
@@ -805,6 +837,8 @@ extension TargetBuildSettingDescription.Kind {
             }
 
             return .defaultIsolation(isolation)
+        case "defaults":
+            return .defaults
         default:
             throw InternalError("invalid build setting \(name)")
         }

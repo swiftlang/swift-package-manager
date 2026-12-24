@@ -10,10 +10,10 @@
 //
 //===----------------------------------------------------------------------===//
 
-import Basics
-import OrderedCollections
-import PackageLoading
-import PackageModel
+package import Basics
+package import OrderedCollections
+package import PackageLoading
+package import PackageModel
 import Foundation
 
 import func TSCBasic.bestMatch
@@ -30,7 +30,7 @@ extension ModulesGraph {
         requiredDependencies: [PackageReference] = [],
         unsafeAllowedPackages: Set<PackageReference> = [],
         binaryArtifacts: [PackageIdentity: [String: BinaryArtifact]],
-        prebuilts: [PackageIdentity: [String: PrebuiltLibrary]], // Product name to library mapping
+        prebuilts: [PackageIdentity: [PrebuiltLibrary]],
         shouldCreateMultipleTestProducts: Bool = false,
         createREPLProduct: Bool = false,
         customPlatformsRegistry: PlatformRegistry? = .none,
@@ -40,7 +40,9 @@ extension ModulesGraph {
         observabilityScope: ObservabilityScope,
         productsFilter: ((Product) -> Bool)? = nil,
         modulesFilter: ((Module) -> Bool)? = nil,
-        enabledTraitsMap: EnabledTraitsMap
+        enabledTraitsMap: EnabledTraitsMap,
+        // Base identities of the packages known to be multi-major; only these are keyed by `pkg@N` in this graph.
+        multiMajorBases: Set<PackageIdentity> = []
     ) throws -> ModulesGraph {
         let observabilityScope = observabilityScope.makeChildScope(description: "Loading Package Graph")
 
@@ -91,19 +93,20 @@ extension ModulesGraph {
                     GraphLoadingNode,
                     PackageIdentity
                 >? in
-                    return try manifestMap[dependency.identity].map { manifest, _ in
+                    let key = dependency.keyIdentity(multiMajorBases: multiMajorBases)
+                    return try manifestMap[key].map { manifest, _ in
                         // We are going to check the conditionally enabled traits here and enable them if
                         // required. This checks the current node and then enables the conditional
                         // dependencies of the dependency node.
 
                         return try KeyedPair(
                             GraphLoadingNode(
-                                identity: dependency.identity,
+                                identity: key,
                                 manifest: manifest,
                                 productFilter: dependency.productFilter,
                                 enabledTraits: enabledTraitsMap[manifest]
                             ),
-                            key: dependency.identity
+                            key: key
                         )
                     }
                 }
@@ -212,7 +215,8 @@ extension ModulesGraph {
             packageFileSystems: manifestMap.reduce(into: [:]) { $0[$1.key] = $1.value.fs },
             observabilityScope: observabilityScope,
             productsFilter: productsFilter,
-            modulesFilter: modulesFilter
+            modulesFilter: modulesFilter,
+            multiMajorBases: multiMajorBases
         )
 
         let rootPackages = resolvedPackages.filter { root.manifests.values.contains($0.manifest) }
@@ -236,7 +240,7 @@ extension ModulesGraph {
 private func checkAllDependenciesAreUsed(
     packages: IdentifiableSet<ResolvedPackage>,
     _ rootPackages: [ResolvedPackage],
-    prebuilts: [PackageIdentity: [String: PrebuiltLibrary]],
+    prebuilts: [PackageIdentity: [PrebuiltLibrary]],
     observabilityScope: ObservabilityScope
 ) {
     for package in rootPackages {
@@ -315,7 +319,9 @@ private func checkAllDependenciesAreUsed(
                 // We check if any of the products of this dependency is guarded by a trait.
                 let traitGuarded = traitGuardedProductDependencies.contains(product.name)
                 // Consider prebuilts as used
-                let prebuilt = prebuilts[dependency.identity]?.keys.contains(product.name) ?? false
+                let prebuilt = prebuilts[dependency.identity]?.contains(where: {
+                    $0.products.contains(product.name)
+                }) ?? false
 
                 return usedByPackage || traitGuarded || prebuilt
             }
@@ -341,7 +347,7 @@ fileprivate extension ResolvedProduct {
 /// - root: A root package to start search from
 /// - dependency: A dependency which to find transitive dependencies for.
 /// - graph: List of resolved package builders representing a dependency graph.
-/// The function returns all possible dependency chains, each chain is a list of nodes representing transitive
+/// The function returns the shortest dependency chain, each chain is a list of nodes representing transitive
 /// dependencies between `root` and `dependency`. A dependency chain
 /// "A root depends on B, which depends on C" is returned as [Root, B, C].
 /// If `root` doesn't actually depend on `dependency` then the function returns empty list.
@@ -360,6 +366,7 @@ private func findAllTransitiveDependencies(
     // Use BFS to find paths between start and finish.
     var queue: [(CanonicalPackageLocation, [CanonicalPackageLocation])] = []
     var foundPaths: [[CanonicalPackageLocation]] = []
+    var visited: Set<CanonicalPackageLocation> = [root]
     queue.append((root, []))
     while !queue.isEmpty {
         let currentItem = queue.removeFirst()
@@ -369,7 +376,7 @@ private func findAllTransitiveDependencies(
             let pathToFinish = pathToCurrent + [current]
             foundPaths.append(pathToFinish)
         }
-        for dependency in edges[current] ?? [] {
+        for dependency in edges[current] ?? [] where visited.insert(dependency).inserted {
             queue.append((dependency, pathToCurrent + [current]))
         }
     }
@@ -384,7 +391,7 @@ private func createResolvedPackages(
     // FIXME: This shouldn't be needed once <rdar://problem/33693433> is fixed.
     root: PackageGraphRoot,
     unsafeAllowedPackages: Set<PackageReference>,
-    prebuilts: [PackageIdentity: [String: PrebuiltLibrary]],
+    prebuilts: [PackageIdentity: [PrebuiltLibrary]],
     platformRegistry: PlatformRegistry,
     platformVersionProvider: PlatformVersionProvider,
     fileSystem: FileSystem,
@@ -392,14 +399,16 @@ private func createResolvedPackages(
     packageFileSystems: [PackageIdentity: FileSystem],
     observabilityScope: ObservabilityScope,
     productsFilter: ((Product) -> Bool)?,
-    modulesFilter: ((Module) -> Bool)?
+    modulesFilter: ((Module) -> Bool)?,
+    multiMajorBases: Set<PackageIdentity>
 ) throws -> IdentifiableSet<ResolvedPackage> {
     // Create package builder objects from the input manifests.
-    var packageBuilders: [ResolvedPackageBuilder] = nodes.compactMap { node in
+    let packageBuilders: [ResolvedPackageBuilder] = nodes.compactMap { node in
         guard let package = manifestToPackage[node.manifest] else {
             return nil
         }
         let isAllowedToVendUnsafeProducts = unsafeAllowedPackages.contains { $0.identity == package.identity }
+        let isMultipleMajorVersionPackage = node.identity != node.identity.withoutMajor() // hacky check
 
         let allowedToOverride = root.manifests.values.contains(node.manifest)
         return ResolvedPackageBuilder(
@@ -409,7 +418,8 @@ private func createResolvedPackages(
             isAllowedToVendUnsafeProducts: isAllowedToVendUnsafeProducts,
             allowedToOverride: allowedToOverride,
             platformVersionProvider: platformVersionProvider,
-            prebuilts: prebuilts[package.identity]
+            prebuilts: prebuilts[package.identity],
+            isMultipleMajorVersionPackage: isMultipleMajorVersionPackage
         )
     }
 
@@ -421,10 +431,12 @@ private func createResolvedPackages(
 
     // Resolve module aliases, if specified, for modules and their dependencies
     // across packages. Aliasing will result in module renaming.
-    let moduleAliasingUsed = try resolveModuleAliases(
-        packageBuilders: packageBuilders,
-        observabilityScope: observabilityScope
+    var moduleAliasTracker = try ModuleAliasTracker(
+        packages: packageBuilders.map(\.package),
+        observabilityScope
     )
+
+    let moduleAliasingUsed = moduleAliasTracker.moduleAliasingUsed
 
     // Scan and validate the dependencies
     for packageBuilder in packageBuilders {
@@ -443,17 +455,25 @@ private func createResolvedPackages(
             for: packageBuilder.productFilter,
             packageBuilder.enabledTraits
         ).forEach { dependency in
-            let dependencyPackageRef = dependency.packageRef
+            let dependencyPackageRef = dependency.majorVersionPackageRef
+            // Scoped (`pkg@N`) only for packages known to be multi-major; every other package keeps its plain identity.
+            let packageKey = dependency.keyIdentity(multiMajorBases: multiMajorBases)
 
             // Otherwise, look it up by its identity.
-            if let resolvedPackage = packagesByIdentity[dependency.identity] {
+            if let resolvedPackage = packagesByIdentity[packageKey] {
+                let otherBuckets = packagesByIdentity.keys.filter {
+                    $0 != packageKey && $0.withoutMajor() == packageKey.withoutMajor()
+                }
+                if !otherBuckets.isEmpty {
+                    MultiMajorVersions.log("[MultiMajor][3-Graph] '\(package.identity)' -> '\(packageKey)' (other buckets: \(otherBuckets.map(\.description).sorted().joined(separator: ", ")))")
+                }
                 // check if this resolved package already listed in the dependencies
                 // this means that the dependencies share the same identity
                 // FIXME: this works but the way we find out about this is based on a side effect, need to improve it
                 guard dependencies[resolvedPackage.package.identity] == nil else {
                     let error = PackageGraphError.dependencyAlreadySatisfiedByIdentifier(
                         package: package.identity.description,
-                        identity: dependency.identity,
+                        identity: packageKey,
                         dependencyLocation: dependencyPackageRef.canonicalLocation.description,
                         otherDependencyLocation: resolvedPackage.package.manifest.canonicalPackageLocation.description
                     )
@@ -480,7 +500,7 @@ private func createResolvedPackages(
                     packageObservabilityScope
                         .emit(
                             debug: (
-                                "Conflicting identity for \(dependency.identity): " +
+                                "Conflicting identity for \(packageKey): " +
                                 "chains of dependencies for \(dependencyPackageRef.locationString): " +
                                 "\(String(describing: dependenciesPaths))"
                             )
@@ -488,14 +508,14 @@ private func createResolvedPackages(
                     packageObservabilityScope
                         .emit(
                             debug: (
-                                "Conflicting identity for \(dependency.identity): " +
+                                "Conflicting identity for \(packageKey): " +
                                 "chains of dependencies for \(resolvedPackage.package.manifest.packageLocation): " +
                                 "\(String(describing: otherDependenciesPaths))"
                             )
                         )
                     let error = PackageGraphError.dependencyAlreadySatisfiedByIdentifier(
                         package: package.identity.description,
-                        identity: dependency.identity,
+                        identity: packageKey,
                         dependencyLocation: dependencyPackageRef.canonicalLocation.description,
                         otherDependencyLocation: resolvedPackage.package.manifest.canonicalPackageLocation.description,
                         dependencyPath: (dependenciesPaths.first ?? []).map(\.description),
@@ -530,6 +550,7 @@ private func createResolvedPackages(
                 // checks if two dependencies have the same explicit name which can cause module based dependency
                 // package lookup issue
                 if let explicitDependencyName = dependency.explicitNameForModuleDependencyResolutionOnly {
+                    // todo bp need to update these accessors as well?
                     if let previouslyResolvedPackage =
                         dependenciesByNameForModuleDependencyResolution[explicitDependencyName]
                     {
@@ -546,13 +567,13 @@ private func createResolvedPackages(
                 // checks if two dependencies have the same implicit (identity based) name which can cause module based
                 // dependency package lookup issue
                 if let previouslyResolvedPackage =
-                    dependenciesByNameForModuleDependencyResolution[dependency.identity.description]
+                    dependenciesByNameForModuleDependencyResolution[packageKey.description]
                 {
                     let error = PackageGraphError.dependencyAlreadySatisfiedByName(
                         package: package.identity.description,
                         dependencyLocation: dependencyPackageRef.locationString,
                         otherDependencyURL: previouslyResolvedPackage.package.manifest.packageLocation,
-                        name: dependency.identity.description
+                        name: packageKey.description
                     )
                     return packageObservabilityScope.emit(error)
                 }
@@ -899,184 +920,90 @@ private func createResolvedPackages(
         }
     }
 
-    // Adjust the package graph for any prebuilts, removing any that are no longer needed.
-    handlePrebuilts(packageBuilders: packageBuilders, root: root)
+    // Adjust the package graph for any prebuilts
+    let prebuiltPackages = packageBuilders.filter { $0.prebuilts != nil }
+    if !prebuiltPackages.isEmpty {
+        // Manufacture the prebuilt products
+        var prebuiltProducts: [PackageIdentity: [String: ResolvedProductBuilder]] = [:]
+        for prebuiltPackage in prebuiltPackages {
+            guard let prebuilts = prebuiltPackage.prebuilts else {
+                continue
+            }
+
+            for prebuilt in prebuilts {
+                let prebuiltModule = PrebuiltTarget(prebuilt: prebuilt)
+                let moduleBuilder = ResolvedModuleBuilder(
+                    packageIdentity: prebuiltPackage.package.identity,
+                    module: prebuiltModule,
+                    observabilityScope: observabilityScope,
+                    platformVersionProvider: platformVersionProvider
+                )
+                prebuiltPackage.modules.append(moduleBuilder)
+
+                let product = try Product(
+                    package: prebuiltPackage.package.identity,
+                    name: prebuilt.libraryName,
+                    type: .library(.automatic),
+                    modules: [prebuiltModule]
+                )
+                let productBuilder = ResolvedProductBuilder(
+                    product: product,
+                    packageBuilder: prebuiltPackage,
+                    moduleBuilders: [moduleBuilder]
+                )
+                prebuiltPackage.products.append(productBuilder)
+
+                prebuiltProducts[prebuiltPackage.package.identity, default: [:]][prebuilt.libraryName] = productBuilder
+            }
+
+            // Find uses of prebuilts and adjust the modules to use them
+            for packageBuilder in packageBuilders {
+                guard packageBuilder.prebuilts == nil else {
+                    // Skip the prebuilts packages
+                    continue
+                }
+
+                for moduleBuilder in packageBuilder.modules {
+                    let prebuiltLibraries = moduleBuilder.dependencies.reduce(into: [String: PrebuiltLibrary]()) {
+                        guard case .product(let productBuilder, conditions: _) = $1,
+                              let prebuilt = productBuilder.packageBuilder.prebuilts?.first(where: {
+                                  $0.products.contains(productBuilder.product.name)
+                              })
+                        else {
+                            return
+                        }
+                        $0[prebuilt.libraryName] = prebuilt
+                    }
+
+                    guard !prebuiltLibraries.isEmpty else {
+                        continue
+                    }
+
+                    // Make dependencies on source products conditional for non host target builds
+                    moduleBuilder.dependencies = moduleBuilder.dependencies.compactMap {
+                        if case .product(let productBuilder, conditions: var conditions) = $0,
+                           prebuiltLibraries.contains(where: { $0.value.products.contains(productBuilder.product.name) })
+                        {
+                            conditions.append(.prebuilts(.init(whenHost: false)))
+                            return .product(productBuilder, conditions: conditions)
+                        } else {
+                            return $0
+                        }
+                    }
+
+                    // Add dependencies to prebuilts product for host target builds
+                    moduleBuilder.dependencies.append(contentsOf: prebuiltLibraries.compactMap({
+                        guard let productBuilder = prebuiltProducts[$0.value.identity]?[$0.key] else {
+                            return nil
+                        }
+                        return .product(productBuilder, conditions: [.prebuilts(.init(whenHost: true))])
+                    }))
+                }
+            }
+        }
+    }
 
     return try IdentifiableSet(packageBuilders.map { try $0.construct() })
-}
-
-// Adjust the graph to integrate prebuilts
-private func handlePrebuilts(packageBuilders: [ResolvedPackageBuilder], root: PackageGraphRoot) {
-    // Skip this if there are no prebuilts. Modules are unconstrained by default.
-    guard packageBuilders.contains(where: { $0.prebuilts != nil }) else {
-        return
-    }
-
-    // First decorate the platform constraints from products in the root packages
-    for packageBuilder in packageBuilders where root.isExporting(packageBuilder.package.identity) {
-        for productBuilder in packageBuilder.products {
-            for moduleBuilder in productBuilder.moduleBuilders {
-                func markExternal(_ depModule: ResolvedModuleBuilder) {
-                    guard depModule.platformConstraint != .all else {
-                        return
-                    }
-                    guard !depModule.isHostOnly else {
-                        // Macros, macro tests, and plugins are host only
-                        return
-                    }
-                    depModule.platformConstraint = .all
-                    for dep in depModule.allModuleDependencies {
-                        markExternal(dep)
-                    }
-                }
-                markExternal(moduleBuilder)
-            }
-        }
-    }
-
-    // Find those not marked that are references from macro and plugins.
-    // For now we can't have host modules depending on .all modules so only
-    // mark as .host if all the deps are .host
-    for packageBuilder in packageBuilders {
-        for moduleBuilder in packageBuilder.modules where moduleBuilder.isHostOnly {
-            func markHost(_ depModule: ResolvedModuleBuilder) -> Bool {
-                switch depModule.platformConstraint {
-                case .all:
-                    return false
-                case .host:
-                    return true
-                case .none:
-                    break
-                }
-
-                for dep in depModule.allModuleDependencies {
-                    if !markHost(dep) {
-                        // Depending on .all, revisit all deps and mark .all so we don't mix
-                        func markExternal(_ depModule: ResolvedModuleBuilder) {
-                            guard depModule.platformConstraint == .host else {
-                                return
-                            }
-                            depModule.platformConstraint = .all
-                            for dep in depModule.allModuleDependencies {
-                                markExternal(dep)
-                            }
-                        }
-                        markExternal(depModule)
-                        return false
-                    }
-                }
-                depModule.platformConstraint = .host
-                return true
-            }
-            _ = markHost(moduleBuilder)
-        }
-    }
-
-    // Also for now, to ensure we're not mixing prebuilts and not prebuilts in the build graph,
-    // Only use prebuilts if we can use them for all host only modules
-    guard packageBuilders.allSatisfy({
-        $0.modules.allSatisfy { moduleBuilder in
-            guard moduleBuilder.isHostOnly else {
-                return true
-            }
-            return moduleBuilder.platformConstraint == .host
-        }
-    }) else {
-        // Remove the platform constraints
-        for packageBuilder in packageBuilders {
-            for moduleBuilder in packageBuilder.modules {
-                moduleBuilder.platformConstraint = nil
-            }
-        }
-        return
-    }
-
-    // find uses of prebuilts and adjust the modules to use them
-    for packageBuilder in packageBuilders {
-        for moduleBuilder in packageBuilder.modules {
-            guard moduleBuilder.platformConstraint == .host else {
-                // Prebuilts are host only for now
-                continue
-            }
-
-            let prebuiltDeps: [ResolvedProductBuilder] = moduleBuilder.dependencies.compactMap {
-                guard case .product(let productBuilder, conditions: _) = $0,
-                      productBuilder.packageBuilder.prebuilts?[productBuilder.product.name] != nil
-                else {
-                    return nil
-                }
-                return productBuilder
-            }
-
-            guard !prebuiltDeps.isEmpty else {
-                continue
-            }
-
-            // Filter out the deps from the prebuilts' products
-            moduleBuilder.dependencies = moduleBuilder.dependencies.filter {
-                guard case .product(let productBuilder, conditions: _) = $0,
-                      productBuilder.packageBuilder.prebuilts?[productBuilder.product.name] != nil
-                else {
-                    return true
-                }
-                return false
-            }
-
-            // Add build settings to hook up the prebuilts
-            // TODO: prebuilts should really be modules e.g system libraries
-            // TODO: so we don't have to alter the underyling modules build settings
-            let prebuiltLibraries = prebuiltDeps.reduce(into: [String: PrebuiltLibrary]()) {
-                guard let prebuilt = $1.packageBuilder.prebuilts?[$1.product.name] else {
-                    return
-                }
-                $0[prebuilt.libraryName] = prebuilt
-            }
-
-            for prebuilt in prebuiltLibraries.values {
-                var libPathAssignment = BuildSettings.Assignment()
-                libPathAssignment.values.append(prebuilt.path.appending(component: "lib").pathString)
-                moduleBuilder.module.buildSettings.add(libPathAssignment, for: .PREBUILT_LIBRARY_PATHS)
-
-                var libsAssignment = BuildSettings.Assignment()
-                libsAssignment.values.append(prebuilt.libraryName)
-                moduleBuilder.module.buildSettings.add(libsAssignment, for: .PREBUILT_LIBRARIES)
-
-                var includeAssignment = BuildSettings.Assignment()
-                includeAssignment.values.append(prebuilt.path.appending(component: "Modules").pathString)
-                if let checkoutPath = prebuilt.checkoutPath, let includePath = prebuilt.includePath {
-                    for includeDir in includePath {
-                        includeAssignment.values.append(checkoutPath.appending(includeDir).pathString)
-                    }
-                } else {
-                    for cModule in prebuilt.cModules {
-                        includeAssignment.values.append(prebuilt.path.appending(components: "include", cModule).pathString)
-                    }
-                }
-                moduleBuilder.module.buildSettings.add(includeAssignment, for: .PREBUILT_INCLUDE_PATHS)
-            }
-        }
-    }
-
-    // Remove the package dependencies to the prebuilts if they are no longer used
-    let nonPrebuilts = packageBuilders.filter { $0.prebuilts == nil }
-    for packageBuilder in packageBuilders where packageBuilder.prebuilts != nil {
-        for nonPrebuilt in nonPrebuilts {
-            if nonPrebuilt.modules.allSatisfy({
-                $0.dependencies.allSatisfy {
-                    switch $0 {
-                    case .module:
-                        return true
-                    case .product(let product, conditions: _):
-                        return product.packageBuilder.package.identity != packageBuilder.package.identity
-                    }
-                }
-            }) {
-                nonPrebuilt.dependencies = nonPrebuilt.dependencies.filter {
-                    $0.package.identity != packageBuilder.package.identity
-                }
-            }
-        }
-    }
 }
 
 private func prepareProductDependencyNotFoundError(
@@ -1332,63 +1259,6 @@ private func computePlatforms(
     return declaredPlatforms.sorted(by: { $0.platform.name < $1.platform.name })
 }
 
-// Track and override module aliases specified for modules in a package graph
-private func resolveModuleAliases(
-    packageBuilders: [ResolvedPackageBuilder],
-    observabilityScope: ObservabilityScope
-) throws -> Bool {
-    // If there are no module aliases specified, return early
-    let hasAliases = packageBuilders.contains { $0.package.modules.contains {
-        $0.dependencies.contains { dep in
-            if case .product(let prodRef, _) = dep {
-                return prodRef.moduleAliases != nil
-            }
-            return false
-        }
-    }
-    }
-
-    guard hasAliases else { return false }
-    var aliasTracker = ModuleAliasTracker()
-    for packageBuilder in packageBuilders {
-        try aliasTracker.addModuleAliases(
-            modules: packageBuilder.package.modules,
-            package: packageBuilder.package.identity
-        )
-    }
-
-    // Track modules that need module aliases for each package
-    for packageBuilder in packageBuilders {
-        for product in packageBuilder.package.products {
-            aliasTracker.trackModulesPerProduct(
-                product: product,
-                package: packageBuilder.package.identity
-            )
-        }
-    }
-
-    // Override module aliases upstream if needed
-    aliasTracker.propagateAliases(observabilityScope: observabilityScope)
-
-    // Validate sources (Swift files only) for modules being aliased.
-    // Needs to be done after `propagateAliases` since aliases defined
-    // upstream can be overridden.
-    for packageBuilder in packageBuilders {
-        for product in packageBuilder.package.products {
-            try aliasTracker.validateAndApplyAliases(
-                product: product,
-                package: packageBuilder.package.identity,
-                observabilityScope: observabilityScope
-            )
-        }
-    }
-
-    // Emit diagnostics for any module aliases that did not end up being applied.
-    aliasTracker.diagnoseUnappliedAliases(observabilityScope: observabilityScope)
-
-    return true
-}
-
 /// A generic builder for `Resolved` models.
 private class ResolvedBuilder<T> {
     /// The constructed object, available after the first call to `construct()`.
@@ -1477,9 +1347,6 @@ private final class ResolvedModuleBuilder: ResolvedBuilder<ResolvedModule> {
     /// The platforms supported by this package.
     var supportedPlatforms: [SupportedPlatform] = []
 
-    /// A constraint on which platforms this module needs to build for.
-    var platformConstraint: PlatformConstraint? = nil
-
     /// Whether this is a test module that is directly depended upon by other test modules.
     var isTestSupportModule: Bool = false
 
@@ -1540,8 +1407,6 @@ private final class ResolvedModuleBuilder: ResolvedBuilder<ResolvedModule> {
             dependencies: dependencies,
             defaultLocalization: self.defaultLocalization,
             supportedPlatforms: self.supportedPlatforms,
-            // maintain existing functionality and default to .all
-            platformConstraint: self.platformConstraint ?? .all,
             platformVersionProvider: self.platformVersionProvider,
             isTestSupportModule: self.isTestSupportModule
         )
@@ -1599,7 +1464,7 @@ private final class ResolvedPackageBuilder: ResolvedBuilder<ResolvedPackage> {
     var dependencies: [ResolvedPackageBuilder] = []
 
     /// The prebuilt libraries for this package
-    var prebuilts: [String: PrebuiltLibrary]?
+    var prebuilts: [PrebuiltLibrary]?
 
     /// Map from package identity to the local name for module dependency resolution that has been given to that package
     /// through the dependency declaration.
@@ -1617,6 +1482,8 @@ private final class ResolvedPackageBuilder: ResolvedBuilder<ResolvedPackage> {
 
     let platformVersionProvider: PlatformVersionProvider
 
+    let isMultipleMajorVersionPackage: Bool
+
     init(
         _ package: Package,
         productFilter: ProductFilter,
@@ -1624,7 +1491,8 @@ private final class ResolvedPackageBuilder: ResolvedBuilder<ResolvedPackage> {
         isAllowedToVendUnsafeProducts: Bool,
         allowedToOverride: Bool,
         platformVersionProvider: PlatformVersionProvider,
-        prebuilts: [String: PrebuiltLibrary]?
+        prebuilts: [PrebuiltLibrary]?,
+        isMultipleMajorVersionPackage: Bool
     ) {
         self.package = package
         self.productFilter = productFilter
@@ -1633,6 +1501,7 @@ private final class ResolvedPackageBuilder: ResolvedBuilder<ResolvedPackage> {
         self.allowedToOverride = allowedToOverride
         self.platformVersionProvider = platformVersionProvider
         self.prebuilts = prebuilts
+        self.isMultipleMajorVersionPackage = isMultipleMajorVersionPackage
     }
 
     override func constructImpl() throws -> ResolvedPackage {

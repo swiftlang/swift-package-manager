@@ -1,0 +1,14 @@
+# grpc-swift 2 "merged back" into grpc-swift as 2.0.0, using the REAL repos. Needs two checkouts, via env vars:
+#   GRPC1_DIR  grpc-swift checked out at a 1.x tag        (published as 1.27.0 of github.com/grpc/grpc-swift)
+#   GRPC2_DIR  grpc-swift-2 checked out at its 2.0 tag     (published as 2.0.0 of the SAME url)
+# Everything else (swift-nio, swift-protobuf, ...) is fetched from the network as usual. The two adapters stand in for
+# libCAS: one client per grpc major, both under one root. Prediction: one copy of grpc-swift per major, aliased apart.
+root: real-grpc/root
+requires-env: GRPC1_DIR GRPC2_DIR
+publish: grpc-swift 1.27.0 --from $GRPC1_DIR --url https://github.com/grpc/grpc-swift.git
+publish: grpc-swift 2.0.0 --from $GRPC2_DIR --url https://github.com/grpc/grpc-swift.git
+publish: cas-grpc1 1.0.0 --from $CORPUS/scenarios/real-grpc/cas-grpc1 --url https://example.test/mini/cas-grpc1.git
+publish: cas-grpc2 1.0.0 --from $CORPUS/scenarios/real-grpc/cas-grpc2 --url https://example.test/mini/cas-grpc2.git
+build: ok
+contains: cas-grpc1 ->
+contains: cas-grpc2 ->

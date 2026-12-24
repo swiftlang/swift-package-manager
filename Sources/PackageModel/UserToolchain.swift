@@ -10,12 +10,12 @@
 //
 //===----------------------------------------------------------------------===//
 
-import Basics
+public import Basics
 import Foundation
 import TSCUtility
-import enum TSCBasic.JSON
+public import enum TSCBasic.JSON
 
-import class Basics.AsyncProcess
+public import class Basics.AsyncProcess
 
 #if os(Windows)
 private let hostExecutableSuffix = ".exe"
@@ -53,6 +53,13 @@ public final class UserToolchain: Toolchain {
             }
             return (try? Self.computeRuntimeLibraryPaths(targetInfo: targetInfo)) ?? []
         }
+    }
+
+    package var runtimeResourcePath: AbsolutePath? {
+        guard let path: String = try? self.targetInfo?.get("paths").get("runtimeResourcePath") else {
+            return nil
+        }
+        return try? AbsolutePath(validating: path)
     }
 
     /// Path containing Swift resources for dynamic linking.
@@ -1059,7 +1066,7 @@ public final class UserToolchain: Toolchain {
             }
 
             // this tests if we are debugging / testing SwiftPM with SwiftPM
-            if localFileSystem.exists(applicationPath.appending("swift-package")) {
+            if localFileSystem.exists(applicationPath.appending("swift-package\(hostExecutableSuffix)")) {
                 // Newer versions of SwiftPM will emit modules to a "Modules" subdirectory, but we're also staying compatible with older versions for development.
                 let modulesPath: AbsolutePath
                 if localFileSystem.exists(applicationPath.appending("Modules")) {

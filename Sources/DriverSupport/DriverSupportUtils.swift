@@ -10,13 +10,14 @@
 //
 //===----------------------------------------------------------------------===//
 
-@_spi(SwiftPMInternal)
-import Basics
+@_spi(SwiftPMInternal) @_spi(ProcessEnvironmentBlockShim)
+public import Basics
 import Foundation
-import PackageModel
+public import PackageModel
 import SwiftDriver
-import class TSCBasic.Process
-import struct TSCBasic.ProcessResult
+public import class TSCBasic.Process
+import typealias TSCBasic.ProcessEnvironmentBlock
+public import struct TSCBasic.ProcessResult
 
 public enum DriverSupport {
     private static var flagsMap = ThreadSafeBox<[String: Set<String>]>([:])
@@ -72,7 +73,7 @@ public enum DriverSupport {
         do {
             let helpJob = try TSCBasic.Process.launchProcess(
                 arguments: [swiftcPathString, "-h"],
-                env: .init(Environment.current)
+                env: ProcessEnvironmentBlock(Environment.current)
             )
             let processResult = try helpJob.waitUntilExit()
             guard processResult.exitStatus == .terminated(code: 0) else {

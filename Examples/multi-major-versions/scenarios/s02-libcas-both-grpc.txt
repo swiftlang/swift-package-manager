@@ -1,0 +1,7 @@
+# The libCAS shape. LibCAS declares grpc 1.0.0..<3.0.0 (spans majors); CASLegacy is pinned to 1.x. Both grpc majors
+# (and so NIO 2 and NIO 3 beneath them) must coexist. The heuristic should give LibCAS grpc 2.x and CASLegacy grpc 1.x.
+dep: mini-libcas 1.0.0..<2.0.0
+dep: mini-cas-legacy 1.0.0..<2.0.0
+build: ok
+contains: LibCAS v1.0.0 (GRPC v2.
+contains: CASLegacy v1.0.0 (GRPC v1.

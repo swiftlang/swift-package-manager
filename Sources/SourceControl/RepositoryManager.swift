@@ -10,13 +10,13 @@
 //
 //===----------------------------------------------------------------------===//
 
-import Basics
+public import Basics
 import _Concurrency
-import Dispatch
+public import Dispatch
 import Foundation
-import PackageModel
+public import PackageModel
 import Synchronization
-import TSCBasic
+public import TSCBasic
 
 /// Manages a collection of bare repositories.
 public class RepositoryManager: Cancellable {
@@ -121,6 +121,13 @@ public class RepositoryManager: Cancellable {
                 observabilityScope: observabilityScope
             )
         }
+    }
+
+    /// Waits for every delegate event emitted so far to be delivered. Delegate
+    /// events are delivered asynchronously and out-of-band from `lookup`, so a
+    /// completed lookup does not guarantee its delegate callbacks have run yet.
+    package func flushDelegateEvents() async {
+        await self.delegate?.flush()
     }
 
     public func lookup(

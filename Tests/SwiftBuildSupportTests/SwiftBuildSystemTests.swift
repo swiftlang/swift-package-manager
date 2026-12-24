@@ -9,6 +9,7 @@
 // See http://swift.org/CONTRIBUTORS.txt for the list of Swift project authors
 //
 //===----------------------------------------------------------------------===//
+import Foundation
 
 import Testing
 
@@ -165,9 +166,13 @@ struct SwiftBuildSystemTests {
 
             #expect(replArguments.contains("-Xcc"))
             #expect(!replArguments.contains("-fmodule-map-file="))
-            #expect(replArguments.contains {
-                $0.hasSuffix("/FlatInclude.modulemap") && $0.hasPrefix("-fmodule-map-file=")
-            })
+            let moduleMapPathRegex = try! Regex(#"-fmodule-map-file=.*(/|\\)FlatInclude.modulemap"#)
+            #expect(
+                replArguments.contains {
+                    $0.contains(moduleMapPathRegex)
+                },
+                "replArguments does not contain expected arguments.  REPL arguments: \(replArguments)",
+            )
         }
     }
 
@@ -240,7 +245,7 @@ struct SwiftBuildSystemTests {
     @Test
     func userSwiftExecOverrideIsAlwaysHonoured() async throws {
         let base = try UserToolchain.default
-        let overrideCompiler = base.swiftCompilerPath.parentDirectory.appending("swift")
+        let overrideCompiler = base.swiftCompilerPath.parentDirectory.appending(executableName("swift"))
         var environment = Environment.current
         environment["SWIFT_EXEC"] = overrideCompiler.pathString
         let overridden = try UserToolchain(swiftSDK: base.swiftSDK, environment: environment)
@@ -264,6 +269,41 @@ struct SwiftBuildSystemTests {
 
             let synthesized = try #require(buildSettings.overrides.synthesized)
             #expect(synthesized.table["SWIFT_EXEC"] == overrideCompiler.pathStringWithPosixSlashes)
+        }
+    }
+
+    @Test(
+        arguments: [
+            (architectures: ["arm64"], expected: "YES" as String?),
+            (architectures: ["arm64", "x86_64"], expected: "YES" as String?),
+            (architectures: [String](), expected: nil as String?),
+        ]
+    )
+    func moduleOnlyArchsDisabledWhenArchitecturesAreRequested(
+        architectures: [String],
+        expected: String?,
+    ) async throws {
+        var buildParameters = mockBuildParameters(
+            destination: .host,
+            toolchain: try UserToolchain.default,
+            buildSystemKind: .swiftbuild,
+        )
+        buildParameters.architectures = architectures.isEmpty ? nil : architectures
+
+        try await withInstantiatedSwiftBuildSystem(
+            fromFixture: "PIFBuilder/Simple",
+            buildParameters: buildParameters,
+        ) { swiftBuild, service, session, _, _ in
+            let buildSettings = try await swiftBuild.makeBuildParameters(
+                service: service,
+                session: session,
+                symbolGraphOptions: nil,
+                setToolchainSetting: false,
+                shouldDisableSandbox: false,
+            )
+
+            let synthesized = try #require(buildSettings.overrides.synthesized)
+            #expect(synthesized.table["SWIFT_DISABLE_MODULE_ONLY_ARCHS"] == expected)
         }
     }
 
@@ -424,7 +464,9 @@ struct SwiftBuildSystemTests {
             )
             let arenaInfo = try #require(buildRequest.parameters.arenaInfo)
             #expect(arenaInfo.indexEnableDataStore == (indexStoreSettingUT != .off))
-            #expect(arenaInfo.indexDataStoreFolderPath == expectedPathValue?.pathString)
+            // `indexDataStoreFolderPath` is populated via `AbsolutePath.pathStringWithPosixSlashes`,
+            // SwiftBuild's `Path` wire format, which always uses `/` regardless of host OS.
+            #expect(arenaInfo.indexDataStoreFolderPath == expectedPathValue?.pathStringWithPosixSlashes)
         }
     }
 
@@ -633,6 +675,7 @@ struct SwiftBuildSystemTests {
 
                 let overrides = buildRequest.parameters.overrides.synthesized?.table
                 #expect(overrides?["MODULE_CACHE_DIR"] == moduleCachePath)
+                #expect(overrides?["INDEX_MODULE_CACHE_DIR"] == moduleCachePath)
                 let otherSwiftFlags = try #require(overrides?["OTHER_SWIFT_FLAGS"])
                 #expect(!otherSwiftFlags.contains("-module-cache-path"))
                 #expect(otherSwiftFlags.contains("-DFoo"))
