@@ -63,23 +63,38 @@ public class Product {
     /// The name of the package product.
     public let name: String
 
-    init(name: String) {
+    /// The availability state declared for this product.
+    let availability: Availability
+
+    init(
+        name: String,
+        availability: Availability = .available,
+    ) {
         self.name = name
+        self.availability = availability
     }
 
     /// The executable product of a Swift package.
     public final class Executable: Product, @unchecked Sendable {
         /// The names of the targets in this product.
         public let targets: [String]
-        
+
         /// Any specific product settings that apply to this product.
         @_spi(PackageProductSettings)
         public let settings: [ProductSetting]
 
-        init(name: String, targets: [String], settings: [ProductSetting]) {
+        init(
+            name: String,
+            targets: [String],
+            settings: [ProductSetting],
+            availability: Availability = .available,
+        ) {
             self.targets = targets
             self.settings = settings
-            super.init(name: name)
+            super.init(
+                name: name,
+                availability: availability,
+            )
         }
     }
 
@@ -102,10 +117,18 @@ public class Product {
         /// based on the client's preference.
         public let type: LibraryType?
 
-        init(name: String, type: LibraryType? = nil, targets: [String]) {
+        init(
+            name: String,
+            type: LibraryType? = nil,
+            targets: [String],
+            availability: Availability = .available,
+        ) {
             self.type = type
             self.targets = targets
-            super.init(name: name)
+            super.init(
+                name: name,
+                availability: availability,
+            )
         }
     }
 
@@ -114,9 +137,16 @@ public class Product {
         /// The name of the plug-in target to vend as a product.
         public let targets: [String]
 
-        init(name: String, targets: [String]) {
+        init(
+            name: String,
+            targets: [String],
+            availability: Availability = .available,
+        ) {
             self.targets = targets
-            super.init(name: name)
+            super.init(
+                name: name,
+                availability: availability,
+            )
         }
     }
 
@@ -187,6 +217,160 @@ public class Product {
     ) -> Product {
         return Plugin(name: name, targets: targets)
     }
+
+    /// Creates a library product that a package consumer can adopt, with an optional
+    /// availability declaration.
+    ///
+    /// - Parameters:
+    ///   - name: The name of the library product.
+    ///   - type: The optional type of the library.
+    ///   - targets: The targets that are bundled into the library product.
+    ///   - availability: The ``Product/Availability`` state of the product. Defaults to
+    ///     ``Product/Availability/available``. When deprecated, consumers of the product
+    ///     see a warning at build time.
+    ///
+    /// - Returns: A `Product` instance.
+    @available(_PackageDescription, introduced: 6.5)
+    public static func library(
+        name: String,
+        type: Library.LibraryType? = nil,
+        targets: [String],
+        availability: Availability = .available,
+    ) -> Product {
+        return Library(
+            name: name,
+            type: type,
+            targets: targets,
+            availability: availability,
+        )
+    }
+
+    /// Creates an executable package product with an optional availability declaration.
+    ///
+    /// - Parameters:
+    ///   - name: The name of the executable product.
+    ///   - targets: The targets to bundle into an executable product.
+    ///   - availability: The ``Product/Availability`` state of the product. Defaults to
+    ///     ``Product/Availability/available``.
+    /// - Returns: A `Product` instance.
+    @available(_PackageDescription, introduced: 6.5)
+    public static func executable(
+        name: String,
+        targets: [String],
+        availability: Availability = .available,
+    ) -> Product {
+        return Executable(
+            name: name,
+            targets: targets,
+            settings: [],
+            availability: availability,
+        )
+    }
+
+    /// Defines a plugin product with an optional availability declaration.
+    ///
+    /// - Parameters:
+    ///   - name: The name of the plugin product.
+    ///   - targets: The plugin targets to vend as a product.
+    ///   - availability: The ``Product/Availability`` state of the product. Defaults to
+    ///     ``Product/Availability/available``.
+    /// - Returns: A `Product` instance.
+    @available(_PackageDescription, introduced: 6.5)
+    public static func plugin(
+        name: String,
+        targets: [String],
+        availability: Availability = .available,
+    ) -> Product {
+        return Plugin(
+            name: name,
+            targets: targets,
+            availability: availability,
+        )
+    }
+}
+
+extension Product {
+    /// Describes the availability state of a package product.
+    ///
+    /// Values of this type are constructed exclusively through the static factories below.
+    /// The type intentionally exposes no public properties so future evolution can add
+    /// new availability states (for example, an "unmaintained" state) without a source or
+    /// ABI break.
+    public struct Availability: Sendable, Equatable {
+        // Storage is internal so PackageDescriptionSerializationConversion can read it.
+        internal let reason: String?
+        internal let replacement: Replacement?
+        internal let isDeprecated: Bool
+
+        /// The default state: the product is available and not deprecated.
+        public static var available: Availability {
+            Availability(reason: nil, replacement: nil, isDeprecated: false)
+        }
+
+        /// Marks a product as deprecated.
+        ///
+        /// - Parameters:
+        ///   - reason: A human-readable explanation of the deprecation.
+        ///   - replacement: An optional locator identifying the product consumers should
+        ///     adopt instead. When `nil`, the product is retired with no advertised
+        ///     replacement.
+        public static func deprecated(
+            reason: String? = nil,
+            replacement: Replacement? = nil,
+        ) -> Availability {
+            return Availability(
+                reason: reason,
+                replacement: replacement,
+                isDeprecated: true,
+            )
+        }
+
+        /// Identifies the product a consumer should adopt in place of a deprecated product.
+        ///
+        /// Values of this type are constructed exclusively through the static factory below.
+        public struct Replacement: Sendable, Equatable {
+            internal enum Storage: Sendable, Equatable {
+                case renamed(product: String, package: PackageLocator?)
+            }
+            internal let storage: Storage
+
+            /// The replacement product a consumer should adopt.
+            ///
+            /// - Parameters:
+            ///   - product: The name of the replacement product.
+            ///   - package: A locator identifying the package that vends the replacement.
+            ///     Omit (or pass `nil`) when the replacement lives in the same
+            ///     package as the deprecated product.
+            public static func renamed(
+                _ product: String,
+                in package: PackageLocator? = nil,
+            ) -> Replacement {
+                return Replacement(storage: .renamed(product: product, package: package))
+            }
+        }
+    }
+
+    /// Identifies a package by the same vocabulary `Package.Dependency` uses, independent
+    /// of whether the current package already depends on it.
+    ///
+    /// Values of this type are constructed exclusively through the static factories below.
+    public struct PackageLocator: Sendable, Equatable {
+        internal enum Storage: Sendable, Equatable {
+            case url(String)
+            case registry(id: String)
+        }
+        internal let storage: Storage
+
+        /// A package identified by source-control URL.
+        public static func url(_ url: String) -> PackageLocator {
+            return PackageLocator(storage: .url(url))
+        }
+
+        /// A package identified by registry identity (`scope.name`).
+        public static func registry(id: String) -> PackageLocator {
+            return PackageLocator(storage: .registry(id: id))
+        }
+    }
 }
 
 
@@ -237,18 +421,18 @@ public enum ProductSetting: Equatable {
             // Named asset in an asset catalog.
             case asset(String)
         }
-        
+
         /// Represents a family of device types that an application can support.
         public enum DeviceFamily: String, Equatable {
             case phone
             case pad
             case mac
         }
-        
+
         /// Represents a condition on a particular device family.
         public struct DeviceFamilyCondition: Equatable {
             public var deviceFamilies: [DeviceFamily]
-            
+
             public init(deviceFamilies: [DeviceFamily]) {
                 self.deviceFamilies = deviceFamilies
             }
@@ -256,7 +440,7 @@ public enum ProductSetting: Equatable {
                 return DeviceFamilyCondition(deviceFamilies: deviceFamilies)
             }
         }
-        
+
         /// Represents a supported device interface orientation.
         public enum InterfaceOrientation: Equatable {
             case portrait(_ condition: DeviceFamilyCondition? = nil)
@@ -269,7 +453,7 @@ public enum ProductSetting: Equatable {
             public static var landscapeRight: Self { landscapeRight(nil) }
             public static var landscapeLeft: Self { landscapeLeft(nil) }
         }
-        
+
         /// A capability required by the device.
         public enum Capability: Equatable {
             case appTransportSecurity(configuration: AppTransportSecurityConfiguration, _ condition: DeviceFamilyCondition? = nil)
@@ -294,7 +478,7 @@ public enum ProductSetting: Equatable {
             case speechRecognition(purposeString: String, _ condition: DeviceFamilyCondition? = nil)
             case userTracking(purposeString: String, _ condition: DeviceFamilyCondition? = nil)
         }
-        
+
         public struct AppTransportSecurityConfiguration: Equatable {
             public var allowsArbitraryLoadsInWebContent: Bool? = nil
             public var allowsArbitraryLoadsForMedia: Bool? = nil
@@ -326,13 +510,13 @@ public enum ProductSetting: Equatable {
                     self.requiresCertificateTransparency = requiresCertificateTransparency
                 }
             }
-            
+
             public struct PinnedDomain: Equatable {
                 public var domainName: String
                 public var includesSubdomains : Bool? = nil
                 public var pinnedCAIdentities : [[String: String]]? = nil
                 public var pinnedLeafIdentities : [[String: String]]? = nil
-                
+
                 public init(
                     domainName: String,
                     includesSubdomains: Bool? = nil,
@@ -345,7 +529,7 @@ public enum ProductSetting: Equatable {
                     self.pinnedLeafIdentities = pinnedLeafIdentities
                 }
             }
-            
+
             public init(
                 allowsArbitraryLoadsInWebContent: Bool? = nil,
                 allowsArbitraryLoadsForMedia: Bool? = nil,
@@ -395,7 +579,7 @@ public enum ProductSetting: Equatable {
                 }
             }
         }
-        
+
         public struct AppCategory: Equatable, ExpressibleByStringLiteral {
             public var rawValue: String
 

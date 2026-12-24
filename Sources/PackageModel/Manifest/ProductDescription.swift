@@ -27,11 +27,15 @@ public struct ProductDescription: Hashable, Codable, Sendable {
     /// The product-specific settings declared for this product.
     public let settings: [ProductSetting]
 
+    /// The deprecation information declared for the product, if any.
+    public let deprecation: ProductDeprecation?
+
     public init(
         name: String,
         type: ProductType,
         targets: [String],
-        settings: [ProductSetting] = []
+        settings: [ProductSetting] = [],
+        deprecation: ProductDeprecation? = nil,
     ) throws {
         guard type != .test else {
             throw InternalError("Declaring test products isn't supported: \(name):\(targets)")
@@ -40,6 +44,131 @@ public struct ProductDescription: Hashable, Codable, Sendable {
         self.type = type
         self.targets = targets
         self.settings = settings
+        self.deprecation = deprecation
+    }
+}
+
+/// The deprecation state of a product declared in a package manifest.
+public struct ProductDeprecation: Hashable, Codable, Sendable {
+    /// The product a consumer should adopt in place of a deprecated product.
+    ///
+    /// This enum is non-frozen: additional cases may be introduced in future evolution.
+    @nonexhaustive
+    public enum Replacement: Hashable, Sendable {
+        /// The replacement product. When `package` is nil the replacement lives
+        /// in the same package as the deprecated product; otherwise `package`
+        /// locates it, independent of whether the consumer already depends on it.
+        case renamed(_ product: String, package: PackageLocator? = nil)
+    }
+
+    /// Identifies a package by URL or registry identity. Mirrors
+    /// `Product.Availability.PackageLocator` from `PackageDescription`.
+    ///
+    /// This enum is non-frozen: additional location kinds may be introduced in future
+    /// evolution.
+    @nonexhaustive
+    public enum PackageLocator: Hashable, Sendable {
+        case url(String)
+        case registry(id: String)
+    }
+
+    /// An author-supplied human-readable explanation of the deprecation.
+    public let reason: String?
+
+    /// The product a consumer should adopt in place of the deprecated product.
+    public let replacement: Replacement?
+
+    public init(
+        reason: String?,
+        replacement: Replacement?,
+    ) {
+        self.reason = reason
+        self.replacement = replacement
+    }
+}
+
+extension ProductDeprecation.PackageLocator: Codable {
+    private enum CodingKeys: String, CodingKey {
+        case kind
+        case url
+        case id
+    }
+
+    private enum Kind: String, Codable {
+        case url
+        case registry
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        switch self {
+        case .url(let url):
+            try container.encode(Kind.url, forKey: .kind)
+            try container.encode(url, forKey: .url)
+        case .registry(let id):
+            try container.encode(Kind.registry, forKey: .kind)
+            try container.encode(id, forKey: .id)
+        }
+    }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        let kind = try container.decode(Kind.self, forKey: .kind)
+        switch kind {
+        case .url:
+            self = .url(try container.decode(String.self, forKey: .url))
+        case .registry:
+            self = .registry(id: try container.decode(String.self, forKey: .id))
+        }
+    }
+}
+
+extension ProductDeprecation.Replacement: Codable {
+    private enum CodingKeys: String, CodingKey {
+        case kind
+        case product
+        case package
+    }
+
+    private enum Kind: String, Codable {
+        case renamed
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        switch self {
+        case .renamed(let product, let package):
+            try container.encode(Kind.renamed, forKey: .kind)
+            try container.encode(product, forKey: .product)
+            try container.encodeIfPresent(package, forKey: .package)
+        }
+    }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        let kind = try container.decode(Kind.self, forKey: .kind)
+        switch kind {
+        case .renamed:
+            self = .renamed(
+                try container.decode(String.self, forKey: .product),
+                package: try container.decodeIfPresent(ProductDeprecation.PackageLocator.self, forKey: .package),
+            )
+        }
+    }
+}
+
+extension ProductDeprecation.Replacement {
+    /// A human-readable sentence pointing the consumer at the replacement,
+    /// suitable for appending to a deprecation diagnostic.
+    public var formattedInstruction: String {
+        switch self {
+        case .renamed(let product, nil):
+            return "Use '\(product)' instead."
+        case .renamed(let product, .registry(let id)?):
+            return "Use '\(product)' from package '\(id)' instead."
+        case .renamed(let product, .url(let url)?):
+            return "Use '\(product)' from the package at '\(url)' instead."
+        }
     }
 }
 
@@ -65,7 +194,7 @@ public enum ProductSetting: Equatable, Codable, Sendable, Hashable {
             case phone
             case mac
         }
-        
+
         public struct DeviceFamilyCondition: Equatable, Codable, Sendable, Hashable {
             public let deviceFamilies: [DeviceFamily]
             public init(deviceFamilies: [DeviceFamily]) {
@@ -79,7 +208,7 @@ public enum ProductSetting: Equatable, Codable, Sendable, Hashable {
             case landscapeRight(condition: DeviceFamilyCondition?)
             case landscapeLeft(condition: DeviceFamilyCondition?)
         }
-        
+
         public enum AppIcon: Equatable, Codable, Sendable, Hashable {
             public struct PlaceholderIcon: Equatable, Codable, Sendable, Hashable {
                 public var rawValue: String
@@ -114,7 +243,7 @@ public enum ProductSetting: Equatable, Codable, Sendable, Hashable {
             public var fileAccessLocation: String?
             public var fileAccessMode: String?
             public var condition: DeviceFamilyCondition?
-            
+
             public init(
                 purpose: String,
                 purposeString: String? = nil,
@@ -133,7 +262,7 @@ public enum ProductSetting: Equatable, Codable, Sendable, Hashable {
                 self.condition = condition
             }
         }
-        
+
         public struct AppTransportSecurityConfiguration: Equatable, Codable, Sendable, Hashable {
             public var allowsArbitraryLoadsInWebContent: Bool? = nil
             public var allowsArbitraryLoadsForMedia: Bool? = nil
@@ -148,7 +277,7 @@ public enum ProductSetting: Equatable, Codable, Sendable, Hashable {
                 public var exceptionMinimumTLSVersion: String? = nil
                 public var exceptionRequiresForwardSecrecy: Bool? = nil
                 public var requiresCertificateTransparency: Bool? = nil
-                
+
                 public init(
                     domainName: String,
                     includesSubdomains: Bool?,
@@ -165,13 +294,13 @@ public enum ProductSetting: Equatable, Codable, Sendable, Hashable {
                     self.requiresCertificateTransparency = requiresCertificateTransparency
                 }
             }
-            
+
             public struct PinnedDomain: Equatable, Codable, Sendable, Hashable {
                 public var domainName: String
                 public var includesSubdomains : Bool? = nil
                 public var pinnedCAIdentities : [[String: String]]? = nil
                 public var pinnedLeafIdentities : [[String: String]]? = nil
-                
+
                 public init(
                     domainName: String,
                     includesSubdomains: Bool?,
@@ -199,7 +328,7 @@ public enum ProductSetting: Equatable, Codable, Sendable, Hashable {
                 self.pinnedDomains = pinnedDomains
             }
         }
-        
+
         public struct AppCategory: Equatable, Codable, Sendable, Hashable {
             public var rawValue: String
 

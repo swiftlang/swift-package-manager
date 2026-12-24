@@ -42,7 +42,8 @@ extension ModulesGraph {
         modulesFilter: ((Module) -> Bool)? = nil,
         enabledTraitsMap: EnabledTraitsMap,
         // Base identities of the packages known to be multi-major; only these are keyed by `pkg@N` in this graph.
-        multiMajorBases: Set<PackageIdentity> = []
+        multiMajorBases: Set<PackageIdentity> = [],
+        treatWarningsAsErrors: Bool = false,
     ) throws -> ModulesGraph {
         let observabilityScope = observabilityScope.makeChildScope(description: "Loading Package Graph")
 
@@ -216,7 +217,8 @@ extension ModulesGraph {
             observabilityScope: observabilityScope,
             productsFilter: productsFilter,
             modulesFilter: modulesFilter,
-            multiMajorBases: multiMajorBases
+            multiMajorBases: multiMajorBases,
+            treatWarningsAsErrors: treatWarningsAsErrors,
         )
 
         let rootPackages = resolvedPackages.filter { root.manifests.values.contains($0.manifest) }
@@ -400,7 +402,8 @@ private func createResolvedPackages(
     observabilityScope: ObservabilityScope,
     productsFilter: ((Product) -> Bool)?,
     modulesFilter: ((Module) -> Bool)?,
-    multiMajorBases: Set<PackageIdentity>
+    multiMajorBases: Set<PackageIdentity>,
+    treatWarningsAsErrors: Bool,
 ) throws -> IdentifiableSet<ResolvedPackage> {
     // Create package builder objects from the input manifests.
     let packageBuilders: [ResolvedPackageBuilder] = nodes.compactMap { node in
@@ -764,6 +767,12 @@ private func createResolvedPackages(
             // Directly add all the system module dependencies.
             moduleBuilder.dependencies += implicitSystemLibraryDeps.map { .module($0, conditions: []) }
 
+            // Tracks which deprecated products this module has already been
+            // warned about, so a product referenced more than once (e.g.
+            // under multiple mutually exclusive platform conditions) emits
+            // at most one diagnostic per consumer target.
+            var productsWarnedAboutDeprecationInThisModule: Set<ObjectIdentifier> = []
+
             // Establish product dependencies.
             for case .product(let productRef, let conditions) in moduleBuilder.module.dependencies {
                 // Find the product in this package's dependency products.
@@ -815,6 +824,24 @@ private func createResolvedPackages(
                 }
 
                 moduleBuilder.dependencies.append(.product(product, conditions: conditions))
+
+                // Emit a diagnostic if the consumed product is deprecated.
+                if let deprecation = product.product.deprecation,
+                   productsWarnedAboutDeprecationInThisModule.insert(ObjectIdentifier(product)).inserted {
+                    let severity: Diagnostic.Severity = shouldEscalateProductDeprecationToError(
+                        consumer: moduleBuilder.module,
+                        globalTreatWarningsAsErrors: treatWarningsAsErrors,
+                    ) ? .error : .warning
+                    let text = formatProductDeprecationDiagnostic(
+                        consumingTarget: moduleBuilder.module,
+                        product: product.product,
+                        producingPackage: product.packageBuilder.package.identity,
+                        deprecation: deprecation,
+                    )
+                    packageObservabilityScope.emit(
+                        .init(severity: severity, message: text, metadata: nil),
+                    )
+                }
             }
         }
     }
@@ -1521,4 +1548,58 @@ private final class ResolvedPackageBuilder: ResolvedBuilder<ResolvedPackage> {
             platformVersionProvider: self.platformVersionProvider
         )
     }
+}
+
+// MARK: - Product deprecation diagnostics (SE-0565)
+
+/// Formats the diagnostic text for a deprecated product consumed by a target,
+/// matching the wording specified in the proposal:
+///
+/// `target 'T' depends on product 'X' from package 'Y' which is deprecated[: <reason> [Use 'N' instead.| Use 'N' from package 'P' instead.| Use 'N' from the package at 'U' instead.]]`
+internal func formatProductDeprecationDiagnostic(
+    consumingTarget: Module,
+    product: Product,
+    producingPackage: PackageIdentity,
+    deprecation: ProductDeprecation,
+) -> String {
+    var text =
+        "target '\(consumingTarget.name)' depends on product '\(product.name)' from package '\(producingPackage.description)' which is deprecated"
+    var trailing: [String] = []
+    if let reason = deprecation.reason, !reason.isEmpty {
+        trailing.append(reason)
+    }
+    if let replacement = deprecation.replacement {
+        trailing.append(replacement.formattedInstruction)
+    }
+    if !trailing.isEmpty {
+        text += ": " + trailing.joined(separator: " ")
+    }
+    return text
+}
+
+/// Decides whether SwiftPM's product-deprecation diagnostic should be emitted as
+/// an error rather than a warning, honoring:
+///
+/// 1. The build-invocation-level `treatWarningsAsErrors` flag (equivalent to
+///    `-Xswiftc -warnings-as-errors` at build time).
+/// 2. The consumer target's own Swift build settings — specifically
+///    `.treatAllWarnings(.error)` on the Swift tool.
+///
+/// Other warning-level controls (per-warning `treatWarning(name:as:)`, C/C++
+/// `treatAllWarnings`) do NOT affect the severity of this diagnostic — it is
+/// SwiftPM-emitted, not compiler-emitted.
+internal func shouldEscalateProductDeprecationToError(
+    consumer: Module,
+    globalTreatWarningsAsErrors: Bool,
+) -> Bool {
+    if globalTreatWarningsAsErrors {
+        return true
+    }
+    // `.treatAllWarnings(as: .error)` on the Swift tool is compiled into a
+    // `-warnings-as-errors` Swift-compiler flag stored under `OTHER_SWIFT_FLAGS`
+    // in the target's build-settings assignment table. Its presence in any
+    // assignment for this target means the consumer opted into escalation.
+    let swiftFlags = consumer.buildSettings.assignments[.OTHER_SWIFT_FLAGS]?
+        .flatMap(\.values) ?? []
+    return swiftFlags.contains("-warnings-as-errors")
 }

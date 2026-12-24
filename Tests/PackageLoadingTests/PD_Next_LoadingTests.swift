@@ -155,4 +155,245 @@ final class PackageDescriptionNextLoadingTests: PackageDescriptionLoadingTests {
 
         XCTAssertEqual(manifest.targets[0].settings[0].condition, PackageConditionDescription(platformNames: ["anyappleos"]))
     }
+
+    // MARK: - Product deprecation (SE-0565)
+
+    func testProductDeprecationOnLibraryWithSamePackageReplacement() async throws {
+        let content = """
+            import PackageDescription
+            let package = Package(
+                name: "Test",
+                products: [
+                    .library(
+                        name: "Old",
+                        targets: ["Old"],
+                        availability: .deprecated(
+                            reason: "Use New instead.",
+                            replacement: .renamed("New")
+                        )
+                    ),
+                ],
+                targets: [
+                    .target(name: "Old"),
+                ]
+            )
+            """
+        let observability = ObservabilitySystem.makeForTesting()
+        let (manifest, _) = try await loadAndValidateManifest(content, observabilityScope: observability.topScope)
+        XCTAssertNoDiagnostics(observability.diagnostics)
+
+        let product = try XCTUnwrap(manifest.products.first)
+        XCTAssertEqual(product.name, "Old")
+        let deprecation = try XCTUnwrap(product.deprecation)
+        XCTAssertEqual(deprecation.reason, "Use New instead.")
+        XCTAssertEqual(deprecation.replacement, .renamed("New"))
+    }
+
+    func testProductDeprecationOnLibraryWithCrossPackageReplacement() async throws {
+        let content = """
+            import PackageDescription
+            let package = Package(
+                name: "Test",
+                products: [
+                    .library(
+                        name: "Old",
+                        targets: ["Old"],
+                        availability: .deprecated(
+                            reason: "Migrate to OtherPkg.",
+                            replacement: .renamed("OtherProduct", in: .registry(id: "other-pkg"))
+                        )
+                    ),
+                ],
+                targets: [
+                    .target(name: "Old"),
+                ]
+            )
+            """
+        let observability = ObservabilitySystem.makeForTesting()
+        let (manifest, _) = try await loadAndValidateManifest(content, observabilityScope: observability.topScope)
+        XCTAssertNoDiagnostics(observability.diagnostics)
+
+        let product = try XCTUnwrap(manifest.products.first)
+        let deprecation = try XCTUnwrap(product.deprecation)
+        XCTAssertEqual(
+            deprecation.replacement,
+            .renamed("OtherProduct", package: .registry(id: "other-pkg"))
+        )
+    }
+
+    func testProductDeprecationOnLibraryWithCrossPackageURLReplacement() async throws {
+        let content = """
+            import PackageDescription
+            let package = Package(
+                name: "Test",
+                products: [
+                    .library(
+                        name: "Old",
+                        targets: ["Old"],
+                        availability: .deprecated(
+                            reason: "Migrate to OtherPkg.",
+                            replacement: .renamed("OtherProduct", in: .url("https://example.com/other-pkg"))
+                        )
+                    ),
+                ],
+                targets: [
+                    .target(name: "Old"),
+                ]
+            )
+            """
+        let observability = ObservabilitySystem.makeForTesting()
+        let (manifest, _) = try await loadAndValidateManifest(content, observabilityScope: observability.topScope)
+        XCTAssertNoDiagnostics(observability.diagnostics)
+
+        let product = try XCTUnwrap(manifest.products.first)
+        let deprecation = try XCTUnwrap(product.deprecation)
+        XCTAssertEqual(
+            deprecation.replacement,
+            .renamed("OtherProduct", package: .url("https://example.com/other-pkg"))
+        )
+    }
+
+    func testProductDeprecationOnLibraryWithoutReplacement() async throws {
+        let content = """
+            import PackageDescription
+            let package = Package(
+                name: "Test",
+                products: [
+                    .library(
+                        name: "Old",
+                        targets: ["Old"],
+                        availability: .deprecated(
+                            reason: "Retired with no replacement."
+                        )
+                    ),
+                ],
+                targets: [
+                    .target(name: "Old"),
+                ]
+            )
+            """
+        let observability = ObservabilitySystem.makeForTesting()
+        let (manifest, _) = try await loadAndValidateManifest(content, observabilityScope: observability.topScope)
+        XCTAssertNoDiagnostics(observability.diagnostics)
+
+        let product = try XCTUnwrap(manifest.products.first)
+        let deprecation = try XCTUnwrap(product.deprecation)
+        XCTAssertEqual(deprecation.reason, "Retired with no replacement.")
+        XCTAssertNil(deprecation.replacement)
+    }
+
+    func testProductDeprecationOnLibraryWithEmptyDeprecated() async throws {
+        let content = """
+            import PackageDescription
+            let package = Package(
+                name: "Test",
+                products: [
+                    .library(
+                        name: "Old",
+                        targets: ["Old"],
+                        availability: .deprecated()
+                    ),
+                ],
+                targets: [
+                    .target(name: "Old"),
+                ]
+            )
+            """
+        let observability = ObservabilitySystem.makeForTesting()
+        let (manifest, _) = try await loadAndValidateManifest(content, observabilityScope: observability.topScope)
+        XCTAssertNoDiagnostics(observability.diagnostics)
+
+        let product = try XCTUnwrap(manifest.products.first)
+        let deprecation = try XCTUnwrap(product.deprecation)
+        XCTAssertNil(deprecation.reason)
+        XCTAssertNil(deprecation.replacement)
+    }
+
+    func testProductDeprecationOnExecutable() async throws {
+        let content = """
+            import PackageDescription
+            let package = Package(
+                name: "Test",
+                products: [
+                    .executable(
+                        name: "old-tool",
+                        targets: ["old-tool"],
+                        availability: .deprecated(
+                            reason: "Use new-tool instead.",
+                            replacement: .renamed("new-tool", in: .registry(id: "tools"))
+                        )
+                    ),
+                ],
+                targets: [
+                    .executableTarget(name: "old-tool"),
+                ]
+            )
+            """
+        let observability = ObservabilitySystem.makeForTesting()
+        let (manifest, _) = try await loadAndValidateManifest(content, observabilityScope: observability.topScope)
+        XCTAssertNoDiagnostics(observability.diagnostics)
+
+        let product = try XCTUnwrap(manifest.products.first)
+        XCTAssertEqual(product.type, .executable)
+        let deprecation = try XCTUnwrap(product.deprecation)
+        XCTAssertEqual(deprecation.reason, "Use new-tool instead.")
+        XCTAssertEqual(
+            deprecation.replacement,
+            .renamed("new-tool", package: .registry(id: "tools"))
+        )
+    }
+
+    func testProductDeprecationOnPlugin() async throws {
+        let content = """
+            import PackageDescription
+            let package = Package(
+                name: "Test",
+                products: [
+                    .plugin(
+                        name: "OldPlugin",
+                        targets: ["OldPlugin"],
+                        availability: .deprecated(
+                            reason: "Use NewPlugin instead.",
+                            replacement: .renamed("NewPlugin")
+                        )
+                    ),
+                ],
+                targets: [
+                    .plugin(
+                        name: "OldPlugin",
+                        capability: .command(intent: .custom(verb: "old", description: "old plugin"))
+                    ),
+                ]
+            )
+            """
+        let observability = ObservabilitySystem.makeForTesting()
+        let (manifest, _) = try await loadAndValidateManifest(content, observabilityScope: observability.topScope)
+        XCTAssertNoDiagnostics(observability.diagnostics)
+
+        let product = try XCTUnwrap(manifest.products.first)
+        XCTAssertEqual(product.type, .plugin)
+        let deprecation = try XCTUnwrap(product.deprecation)
+        XCTAssertEqual(deprecation.replacement, .renamed("NewPlugin"))
+    }
+
+    func testProductWithDefaultAvailabilityHasNilDeprecation() async throws {
+        let content = """
+            import PackageDescription
+            let package = Package(
+                name: "Test",
+                products: [
+                    .library(name: "Foo", targets: ["Foo"]),
+                ],
+                targets: [
+                    .target(name: "Foo"),
+                ]
+            )
+            """
+        let observability = ObservabilitySystem.makeForTesting()
+        let (manifest, _) = try await loadAndValidateManifest(content, observabilityScope: observability.topScope)
+        XCTAssertNoDiagnostics(observability.diagnostics)
+
+        let product = try XCTUnwrap(manifest.products.first)
+        XCTAssertNil(product.deprecation)
+    }
 }

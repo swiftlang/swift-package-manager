@@ -523,6 +523,17 @@ extension ProductSetting.IOSAppInfo.AppCategory {
 }
 #endif
 
+extension PackageModel.ProductDeprecation.PackageLocator {
+    init(_ locator: Serialization.Product.Deprecation.PackageLocator) {
+        switch locator {
+        case .url(let url):
+            self = .url(url)
+        case .registry(let id):
+            self = .registry(id: id)
+        }
+    }
+}
+
 extension ProductDescription {
     init(_ product: Serialization.Product) throws {
         let productType: ProductType
@@ -534,10 +545,35 @@ extension ProductDescription {
         case .library(let type):
             productType = .library(.init(type))
         }
+
+        let modelDeprecation: PackageModel.ProductDeprecation? = product.deprecation.map { wire in
+            let modelReplacement = wire.replacement.map { r -> PackageModel.ProductDeprecation.Replacement in
+                switch r {
+                case .renamed(let product, let package):
+                    return .renamed(product, package: package.map(PackageModel.ProductDeprecation.PackageLocator.init))
+                }
+            }
+            return PackageModel.ProductDeprecation(
+                reason: wire.reason,
+                replacement: modelReplacement,
+            )
+        }
+
         #if ENABLE_APPLE_PRODUCT_TYPES
-        try self.init(name: product.name, type: productType, targets: product.targets, settings: product.settings.map { .init($0) })
+        try self.init(
+            name: product.name,
+            type: productType,
+            targets: product.targets,
+            settings: product.settings.map { .init($0) },
+            deprecation: modelDeprecation,
+        )
         #else
-        try self.init(name: product.name, type: productType, targets: product.targets)
+        try self.init(
+            name: product.name,
+            type: productType,
+            targets: product.targets,
+            deprecation: modelDeprecation,
+        )
         #endif
     }
 }

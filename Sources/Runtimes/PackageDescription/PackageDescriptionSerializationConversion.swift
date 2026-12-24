@@ -363,6 +363,7 @@ extension Serialization.Product {
         self.name = executable.name
         self.targets = executable.targets
         self.productType = .executable
+        self.deprecation = Serialization.Product.Deprecation(executable.availability)
         #if ENABLE_APPLE_PRODUCT_TYPES
         self.settings = executable.settings.map { .init($0) }
         #endif
@@ -373,6 +374,7 @@ extension Serialization.Product {
         self.targets = library.targets
         let libraryType = library.type.map { ProductType.LibraryType($0) } ?? .automatic
         self.productType = .library(type: libraryType)
+        self.deprecation = Serialization.Product.Deprecation(library.availability)
         #if ENABLE_APPLE_PRODUCT_TYPES
         self.settings = []
         #endif
@@ -382,9 +384,40 @@ extension Serialization.Product {
         self.name = plugin.name
         self.targets = plugin.targets
         self.productType = .plugin
+        self.deprecation = Serialization.Product.Deprecation(plugin.availability)
         #if ENABLE_APPLE_PRODUCT_TYPES
         self.settings = []
         #endif
+    }
+}
+
+extension Serialization.Product.Deprecation {
+    init?(_ availability: PackageDescription.Product.Availability) {
+        guard availability.isDeprecated else {
+            return nil
+        }
+        self.reason = availability.reason
+        self.replacement = availability.replacement.map(Replacement.init)
+    }
+}
+
+extension Serialization.Product.Deprecation.Replacement {
+    init(_ replacement: PackageDescription.Product.Availability.Replacement) {
+        switch replacement.storage {
+        case .renamed(let product, let package):
+            self = .renamed(product, package: package.map(Serialization.Product.Deprecation.PackageLocator.init))
+        }
+    }
+}
+
+extension Serialization.Product.Deprecation.PackageLocator {
+    init(_ locator: PackageDescription.Product.PackageLocator) {
+        switch locator.storage {
+        case .url(let url):
+            self = .url(url)
+        case .registry(let id):
+            self = .registry(id: id)
+        }
     }
 }
 
