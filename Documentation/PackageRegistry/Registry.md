@@ -988,7 +988,7 @@ Content-Language: en
 
 A server MAY respond either synchronously or asynchronously.
 For more information,
-see [4.6.4](#464-synchronous-and-asynchronous-publication).
+see [4.6.3](#463-synchronous-and-asynchronous-publication).
 
 #### 4.6.1. Source archive
 

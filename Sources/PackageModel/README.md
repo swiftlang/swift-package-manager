@@ -10,6 +10,6 @@ packages are combined into a cohesive
 [`PackageGraph`](../PackageGraph/README.md) for the high-level operations.
 
 NOTE: This library contains types which shadows definitions from the
-[`PackageDescription`](../PackageDescription/README.md) library, but they are
+[`PackageDescription`](../Runtimes/PackageDescription) library, but they are
 fundamentally different -- those model objects describe the model of the package
 *manifest* itself, not the overall package.
