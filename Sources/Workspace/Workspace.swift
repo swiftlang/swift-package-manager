@@ -40,6 +40,9 @@ public enum WorkspaceResolveReason: Equatable {
     /// Requirements were added for new packages.
     case newPackages(packages: [PackageReference])
 
+    /// Packages present in the resolved file are no longer required.
+    case removedPackages(packages: [PackageReference])
+
     /// The requirement of a dependency has changed.
     case packageRequirementChange(
         package: PackageReference,
@@ -1534,6 +1537,10 @@ extension Workspace {
             let dependencies = packages.lazy.map { "'\($0.identity)' (\($0.kind.locationString))" }
                 .joined(separator: ", ")
             result.append("the following dependencies were added: \(dependencies)")
+        case .removedPackages(let packages):
+            let dependencies = packages.lazy.map { "'\($0.identity)' (\($0.kind.locationString))" }
+                .joined(separator: ", ")
+            result.append("the following dependencies were removed: \(dependencies)")
         case .packageRequirementChange(let package, let state, let requirement):
             result.append("dependency '\(package.identity)' (\(package.kind.locationString)) was ")
 
