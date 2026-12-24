@@ -21,10 +21,10 @@
       - [Signed contents](#signed-contents)
         * [Source archive](#source-archive)
         * [Package release metadata](#package-release-metadata-1)
-        * [Package manifest(s)](#package-manifest-s-)
+        * [Package manifest(s)](#package-manifests)
   * [SwiftPM Registry Configuration](#swiftpm-registry-configuration)
     + [Registry-to-scope mappings](#registry-to-scope-mappings)
-      - [`swift package-registry set` subcommand](#-swift-package-registry-set--subcommand)
+      - [`swift package-registry set` subcommand](#swift-package-registry-set-subcommand)
     + [Security configuration](#security-configuration)
 
 ## Getting Started
