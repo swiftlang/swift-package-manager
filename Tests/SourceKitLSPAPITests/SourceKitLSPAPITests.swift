@@ -384,6 +384,194 @@ final class SourceKitLSPAPITests: XCTestCase {
         XCTAssertEqual(target.sources.count, 1)
         XCTAssertEqual(target.sources.last?.outputFile?.lastPathComponent, "lib.cpp.o")
     }
+
+    private func makeBuildDescription(
+        emptyFiles: [String],
+        packagePath: AbsolutePath = "/Pkg",
+        targets: [TargetDescription],
+        file: StaticString = #file,
+        line: UInt = #line
+    ) async throws -> SourceKitLSPAPI.BuildDescription {
+        let fs = InMemoryFileSystem(emptyFiles: emptyFiles)
+        let observability = ObservabilitySystem.makeForTesting()
+        let graph = try loadModulesGraph(
+            fileSystem: fs,
+            manifests: [
+                Manifest.createRootManifest(
+                    displayName: "Pkg",
+                    path: packagePath,
+                    toolsVersion: .v5_10,
+                    targets: targets
+                ),
+            ],
+            observabilityScope: observability.topScope
+        )
+        XCTAssertNoDiagnostics(observability.diagnostics, file: file, line: line)
+
+        let plan = try await BuildPlan(
+            destinationBuildParameters: mockBuildParameters(
+                destination: .target,
+                buildSystemKind: .native,
+                shouldLinkStaticSwiftStdlib: true
+            ),
+            toolsBuildParameters: mockBuildParameters(
+                destination: .host,
+                buildSystemKind: .native,
+                shouldLinkStaticSwiftStdlib: true
+            ),
+            graph: graph,
+            fileSystem: fs,
+            observabilityScope: observability.topScope
+        )
+        return try SourceKitLSPAPI.BuildDescription(
+            buildPlan: plan,
+            pluginConfiguration: self.pluginConfiguration(fileSystem: fs)
+        )
+    }
+
+    func testFileAffectsBuildSettingsIgnoresHiddenEntriesWithRootTargetPath() async throws {
+        let description = try await self.makeBuildDescription(
+            emptyFiles: [
+                "/Pkg/lib.swift",
+                "/Pkg/Subdir/other.swift",
+                "/Pkg/.build/debug/file.dat",
+                "/Pkg/.hidden/other.swift",
+                "/Pkg/Subdir/.hidden/other.swift",
+                "/Pkg/.hidden.swift",
+                "/Pkg/Subdir/.hidden.swift",
+            ],
+            targets: [TargetDescription(name: "lib", path: ".")]
+        )
+
+        XCTAssertTrue(description.fileAffectsSwiftOrClangBuildSettings(AbsolutePath("/Pkg/lib.swift").asURL))
+        XCTAssertTrue(description.fileAffectsSwiftOrClangBuildSettings(AbsolutePath("/Pkg/Subdir/other.swift").asURL))
+        XCTAssertTrue(description.fileAffectsSwiftOrClangBuildSettings(AbsolutePath("/Pkg/Package.swift").asURL))
+        XCTAssertTrue(description.fileAffectsSwiftOrClangBuildSettings(AbsolutePath("/Pkg/Package.resolved").asURL))
+
+        XCTAssertFalse(description.fileAffectsSwiftOrClangBuildSettings(AbsolutePath("/Pkg").asURL))
+        XCTAssertFalse(description.fileAffectsSwiftOrClangBuildSettings(AbsolutePath("/Pkg/.build").asURL))
+        XCTAssertFalse(
+            description.fileAffectsSwiftOrClangBuildSettings(AbsolutePath("/Pkg/.build/debug/file.dat").asURL)
+        )
+        XCTAssertFalse(
+            description.fileAffectsSwiftOrClangBuildSettings(AbsolutePath("/Pkg/.hidden/other.swift").asURL)
+        )
+        XCTAssertFalse(
+            description.fileAffectsSwiftOrClangBuildSettings(AbsolutePath("/Pkg/Subdir/.hidden/other.swift").asURL)
+        )
+        XCTAssertFalse(description.fileAffectsSwiftOrClangBuildSettings(AbsolutePath("/Pkg/.hidden.swift").asURL))
+        XCTAssertFalse(
+            description.fileAffectsSwiftOrClangBuildSettings(AbsolutePath("/Pkg/Subdir/.hidden.swift").asURL)
+        )
+        XCTAssertFalse(description.fileAffectsSwiftOrClangBuildSettings(AbsolutePath("/Other/file.swift").asURL))
+    }
+
+    func testFileAffectsBuildSettingsIgnoresHiddenEntriesUnderNormalTarget() async throws {
+        let description = try await self.makeBuildDescription(
+            emptyFiles: [
+                "/Pkg/Sources/lib/lib.swift",
+                "/Pkg/Sources/lib/Foo.bar.swift",
+                "/Pkg/Sources/lib/.hidden/other.swift",
+                "/Pkg/Sources/lib/.hidden.swift",
+            ],
+            targets: [TargetDescription(name: "lib")]
+        )
+
+        XCTAssertTrue(
+            description.fileAffectsSwiftOrClangBuildSettings(AbsolutePath("/Pkg/Sources/lib/lib.swift").asURL)
+        )
+        XCTAssertTrue(
+            description.fileAffectsSwiftOrClangBuildSettings(AbsolutePath("/Pkg/Sources/lib/Foo.bar.swift").asURL)
+        )
+        XCTAssertTrue(
+            description.fileAffectsSwiftOrClangBuildSettings(AbsolutePath("/Pkg/Sources/lib/Sub/new.swift").asURL)
+        )
+        XCTAssertTrue(description.fileAffectsSwiftOrClangBuildSettings(AbsolutePath("/Pkg/Package.swift").asURL))
+
+        XCTAssertFalse(
+            description.fileAffectsSwiftOrClangBuildSettings(
+                AbsolutePath("/Pkg/Sources/lib/.hidden/other.swift").asURL
+            )
+        )
+        XCTAssertFalse(
+            description.fileAffectsSwiftOrClangBuildSettings(
+                AbsolutePath("/Pkg/Sources/lib/Sub/.hidden/other.swift").asURL
+            )
+        )
+        XCTAssertFalse(
+            description.fileAffectsSwiftOrClangBuildSettings(AbsolutePath("/Pkg/Sources/lib/.hidden.swift").asURL)
+        )
+        XCTAssertFalse(
+            description.fileAffectsSwiftOrClangBuildSettings(AbsolutePath("/Pkg/Sources/lib/.DS_Store").asURL)
+        )
+        XCTAssertFalse(
+            description.fileAffectsSwiftOrClangBuildSettings(AbsolutePath("/Pkg/.build/debug/file.dat").asURL)
+        )
+    }
+
+    func testFileAffectsBuildSettingsAllowsPackageInsideHiddenAncestorDirectory() async throws {
+        let normalTargetDescription = try await self.makeBuildDescription(
+            emptyFiles: [
+                "/.hidden-workspace/Pkg/Sources/lib/lib.swift",
+                "/.hidden-workspace/Pkg/Sources/lib/.hidden/other.swift",
+                "/.hidden-workspace/Pkg/Sources/lib/.hidden.swift",
+            ],
+            packagePath: "/.hidden-workspace/Pkg",
+            targets: [TargetDescription(name: "lib")]
+        )
+
+        XCTAssertTrue(
+            normalTargetDescription.fileAffectsSwiftOrClangBuildSettings(
+                AbsolutePath("/.hidden-workspace/Pkg/Sources/lib/lib.swift").asURL
+            )
+        )
+        XCTAssertTrue(
+            normalTargetDescription.fileAffectsSwiftOrClangBuildSettings(
+                AbsolutePath("/.hidden-workspace/Pkg/Sources/lib/Sub/new.swift").asURL
+            )
+        )
+        XCTAssertTrue(
+            normalTargetDescription.fileAffectsSwiftOrClangBuildSettings(
+                AbsolutePath("/.hidden-workspace/Pkg/Package.swift").asURL
+            )
+        )
+        XCTAssertFalse(
+            normalTargetDescription.fileAffectsSwiftOrClangBuildSettings(
+                AbsolutePath("/.hidden-workspace/Pkg/Sources/lib/.hidden/other.swift").asURL
+            )
+        )
+        XCTAssertFalse(
+            normalTargetDescription.fileAffectsSwiftOrClangBuildSettings(
+                AbsolutePath("/.hidden-workspace/Pkg/Sources/lib/.hidden.swift").asURL
+            )
+        )
+
+        let rootTargetDescription = try await self.makeBuildDescription(
+            emptyFiles: [
+                "/.hidden-workspace/Pkg/lib.swift",
+                "/.hidden-workspace/Pkg/.build/debug/file.dat",
+                "/.hidden-workspace/Pkg/.hidden.swift",
+            ],
+            packagePath: "/.hidden-workspace/Pkg",
+            targets: [TargetDescription(name: "lib", path: ".")]
+        )
+
+        XCTAssertTrue(
+            rootTargetDescription.fileAffectsSwiftOrClangBuildSettings(
+                AbsolutePath("/.hidden-workspace/Pkg/lib.swift").asURL
+            )
+        )
+        XCTAssertFalse(
+            rootTargetDescription.fileAffectsSwiftOrClangBuildSettings(
+                AbsolutePath("/.hidden-workspace/Pkg/.build/debug/file.dat").asURL
+            )
+        )
+        XCTAssertFalse(
+            rootTargetDescription.fileAffectsSwiftOrClangBuildSettings(
+                AbsolutePath("/.hidden-workspace/Pkg/.hidden.swift").asURL
+            )
+        )
+    }
 }
 
 extension SourceKitLSPAPI.BuildDescription {
