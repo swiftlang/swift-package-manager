@@ -1572,7 +1572,7 @@ struct TestCommandTests {
             }
 
             #expect(
-                stderr.contains("error: fatalError") == true,
+                stderr.contains("error: fatalError") == false,
                 "stdout: \(stdout)\n\nstderr: \(stderr)",
             )
             #expect(
@@ -2042,8 +2042,8 @@ struct TestCommandTests {
     ) async throws {
         let configuration = BuildConfiguration.debug
         try await withKnownIssue("Windows path issue", isIntermittent: true) {
-            // GIVEN we have a Swift Package that has a fatalError building the tests
-            let expected = 1
+            // GIVEN we have a Swift Package that has a compile error building the tests
+            let expected = 0
             try await fixture(name: "Miscellaneous/Errors/FatalErrorInSingleXCTest/TypeLibrary") { fixturePath in
                 // WHEN swift-test is executed
                 let error = await #expect(throws: SwiftPMError.self) {

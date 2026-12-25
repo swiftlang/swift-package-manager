@@ -62,6 +62,7 @@ public import class TSCBasic.TerminalController
 public import class TSCBasic.ThreadSafeOutputByteStream
 public import enum TSCBasic.SystemError
 
+import enum TSCUtility.Diagnostics
 import var TSCUtility.verbosity
 
 typealias Diagnostic = Basics.Diagnostic
@@ -146,6 +147,8 @@ extension SwiftCommand {
             if swiftCommandState.observabilityScope.errorsReported || swiftCommandState.executionStatus == .failure {
                 throw ExitCode.failure
             }
+        } catch _ as Diagnostics {
+            toolError = ExitCode.failure
         } catch {
             toolError = error
         }
@@ -264,6 +267,8 @@ extension AsyncSwiftCommand {
             if swiftCommandState.observabilityScope.errorsReported || swiftCommandState.executionStatus == .failure {
                 throw ExitCode.failure
             }
+        } catch _ as Diagnostics {
+            toolError = ExitCode.failure
         } catch {
             toolError = error
         }
