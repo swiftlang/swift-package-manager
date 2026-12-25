@@ -444,6 +444,121 @@ final class PackageDescription5_0LoadingTests: PackageDescriptionLoadingTests {
         }
     }
 
+    func testSerializedDiagnosticsWithReadOnlyCacheDirectory() async throws {
+        #if !os(macOS)
+        try XCTSkipIf(true, "read-only cache directory test is only supported on macOS")
+        #endif
+        try await testWithTemporaryDirectory { path in
+            let fs = localFileSystem
+            let manifestPath = path.appending(components: "pkg", "Package.swift")
+            try fs.createDirectory(manifestPath.parentDirectory)
+
+            // Case 1: cache directory itself is read-only so `ManifestLoading` cannot be created.
+            do {
+                let readOnlyCache = path.appending("readonly-cache")
+                try fs.createDirectory(readOnlyCache)
+                try fs.chmod(.userUnWritable, path: readOnlyCache)
+                defer { try? fs.chmod(.userWritable, path: readOnlyCache, options: [.recursive]) }
+                if fs.isWritable(readOnlyCache) {
+                    throw XCTSkip("filesystem permits writes despite read-only mode")
+                }
+
+                try fs.writeFileContents(
+                    manifestPath,
+                    string: """
+                    import PackageDescription
+                    let package = Package(
+                        name: "Trivial",
+                        targets: [
+                            .target(name: "foo"),
+                        ]
+                    )
+                    """
+                )
+
+                let loader = ManifestLoader(
+                    toolchain: try UserToolchain.default,
+                    serializedDiagnostics: true,
+                    useInMemoryCache: false,
+                    cacheDir: readOnlyCache
+                )
+                let observability = ObservabilitySystem.makeForTesting()
+
+                let manifest = try await loader.load(
+                    manifestPath: manifestPath,
+                    packageKind: .fileSystem(manifestPath.parentDirectory),
+                    toolsVersion: .v5,
+                    fileSystem: fs,
+                    observabilityScope: observability.topScope
+                )
+                XCTAssertEqual(manifest.displayName, "Trivial")
+                XCTAssertTrue(
+                    observability.diagnostics.contains {
+                        $0.severity == .warning && $0.message.contains("serialized manifest diagnostics")
+                    },
+                    "expected serialized diagnostics warning, got: \(observability.diagnostics)"
+                )
+            }
+
+            // Case 2: `ManifestLoading` already exists but is read-only, so `createDirectory` is a no-op
+            // while `swiftc` would fail to write the `.dia` file unless omitted.
+            do {
+                let cacheWithReadOnlyDiaDir = path.appending("cache-readonly-dia")
+                let diaDir = cacheWithReadOnlyDiaDir.appending("ManifestLoading")
+                try fs.createDirectory(diaDir, recursive: true)
+                try fs.chmod(.userUnWritable, path: diaDir)
+                defer { try? fs.chmod(.userWritable, path: cacheWithReadOnlyDiaDir, options: [.recursive]) }
+                if fs.isWritable(diaDir) {
+                    throw XCTSkip("filesystem permits writes despite read-only mode")
+                }
+
+                try fs.writeFileContents(
+                    manifestPath,
+                    string: """
+                    import PackageDescription
+                    let package = Package(
+                        name: "Trivial",
+                        targets: [
+                            .target(
+                                name: "foo",
+                                dependencies: []),
+
+                    )
+                    """
+                )
+
+                let loader = ManifestLoader(
+                    toolchain: try UserToolchain.default,
+                    serializedDiagnostics: true,
+                    useInMemoryCache: false,
+                    cacheDir: cacheWithReadOnlyDiaDir
+                )
+                let observability = ObservabilitySystem.makeForTesting()
+
+                do {
+                    _ = try await loader.load(
+                        manifestPath: manifestPath,
+                        packageKind: .fileSystem(manifestPath.parentDirectory),
+                        toolsVersion: .v5,
+                        fileSystem: fs,
+                        observabilityScope: observability.topScope
+                    )
+                    XCTFail("expected invalidManifestFormat error")
+                } catch ManifestParseError.invalidManifestFormat(let error, let diagnosticFile, _) {
+                    XCTAssertMatch(error, .contains("expected expression in container literal"))
+                    XCTAssertNil(diagnosticFile)
+                }
+
+                XCTAssertTrue(
+                    observability.diagnostics.contains {
+                        $0.severity == .warning && $0.message.contains("serialized manifest diagnostics")
+                    },
+                    "expected serialized diagnostics warning, got: \(observability.diagnostics)"
+                )
+            }
+        }
+    }
+
     func testInvalidBuildSettings() async throws {
         do {
             let content = """
