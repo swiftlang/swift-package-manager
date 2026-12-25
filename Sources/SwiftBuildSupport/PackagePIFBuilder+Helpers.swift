@@ -725,10 +725,92 @@ extension PackageGraph.ResolvedModule {
     /// Collect the build settings defined in the package manifest.
     /// Some of them apply *only* to the target itself, while others are also imparted to clients.
     /// Note that the platform is *optional*; unconditional settings have no platform condition.
-     func computeAllBuildSettings(observabilityScope: ObservabilityScope, forRemotePackage: Bool) throws -> AllBuildSettings {
+    func computeAllBuildSettings(
+        observabilityScope: ObservabilityScope,
+        forRemotePackage: Bool
+    ) throws -> AllBuildSettings {
+        try self.computeAllBuildSettings(
+            from: self.underlying.buildSettings.assignments,
+            observabilityScope: observabilityScope,
+            forRemotePackage: forRemotePackage
+        )
+    }
+
+    /// The subset of a test module's manifest settings that also applies to its generated test runner.
+    ///
+    /// The runner only compiles a generated entry point, so compiler settings meant for the test module's own
+    /// sources (e.g. `-module-alias`, `-warnings-as-errors`, defines) must not reach it. Like the native build
+    /// system's synthesized entry point, the runner gets the linker settings, plus the Swift include paths and
+    /// C++ interoperability mode it needs to import the test module.
+    func computeTestRunnerBuildSettings(
+        observabilityScope: ObservabilityScope,
+        forRemotePackage: Bool
+    ) throws -> AllBuildSettings {
+        let preservedDeclarations: Set<PackageModel.BuildSettings.Declaration> = [
+            .LINK_LIBRARIES,
+            .LINK_FRAMEWORKS,
+            .OTHER_LDFLAGS,
+            .SWIFT_INCLUDE_PATHS,
+            .ABSOLUTE_SWIFT_INCLUDE_PATHS,
+        ]
+        let assignments = self.underlying.buildSettings.assignments
+        var runnerAssignments = assignments.filter { preservedDeclarations.contains($0.key) }
+
+        if let swiftFlagAssignments = assignments[.OTHER_SWIFT_FLAGS] {
+            let hasCxxInterop = swiftFlagAssignments.contains { assignment in
+                assignment.values.contains { $0.hasPrefix("-cxx-interoperability-mode=") }
+            }
+            let runnerSwiftFlags = swiftFlagAssignments.compactMap {
+                assignment -> PackageModel.BuildSettings.Assignment? in
+                var assignment = assignment
+                assignment.values = Self.swiftFlagsNeededToImportModule(
+                    assignment.values,
+                    includeCxxStandard: hasCxxInterop
+                )
+                return assignment.values.isEmpty ? nil : assignment
+            }
+            if !runnerSwiftFlags.isEmpty {
+                runnerAssignments[.OTHER_SWIFT_FLAGS] = runnerSwiftFlags
+            }
+        }
+
+        return try self.computeAllBuildSettings(
+            from: runnerAssignments,
+            observabilityScope: observabilityScope,
+            forRemotePackage: forRemotePackage
+        )
+    }
+
+    private static func swiftFlagsNeededToImportModule(
+        _ flags: [String],
+        includeCxxStandard: Bool
+    ) -> [String] {
+        var neededFlags: [String] = []
+        var index = 0
+        while index < flags.count {
+            let flag = flags[index]
+            let next = index + 1 < flags.count ? flags[index + 1] : nil
+            if let next, flag == "-I" || (includeCxxStandard && flag == "-Xcc" && next.hasPrefix("-std=")) {
+                neededFlags += [flag, next]
+                index += 2
+                continue
+            }
+            if (flag.hasPrefix("-I") && flag != "-I") || flag.hasPrefix("-cxx-interoperability-mode=") {
+                neededFlags.append(flag)
+            }
+            index += 1
+        }
+        return neededFlags
+    }
+
+    private func computeAllBuildSettings(
+        from assignments: [PackageModel.BuildSettings.Declaration: [PackageModel.BuildSettings.Assignment]],
+        observabilityScope: ObservabilityScope,
+        forRemotePackage: Bool
+    ) throws -> AllBuildSettings {
         var allSettings = AllBuildSettings()
 
-        for (declaration, settingsAssigments) in self.underlying.buildSettings.assignments.sorted(by: { $0.key < $1.key }) {
+        for (declaration, settingsAssigments) in assignments.sorted(by: { $0.key < $1.key }) {
             for settingAssignment in settingsAssigments {
                 // Create a build setting value; in some cases there
                 // isn't a direct mapping to Swift Build build settings.
