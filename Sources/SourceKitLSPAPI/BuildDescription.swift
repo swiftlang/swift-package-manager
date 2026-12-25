@@ -316,7 +316,10 @@ public struct BuildDescription {
             switch input {
             case .directoryStructure(let path):
                 if path.isAncestor(of: filePath) {
-                    return true
+                    let relativePath = filePath.relative(to: path)
+                    if !relativePath.components.contains(where: { $0.hasPrefix(".") }) {
+                        return true
+                    }
                 }
             case .file(let path):
                 if filePath == path {
