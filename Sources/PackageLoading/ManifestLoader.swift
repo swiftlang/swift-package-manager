@@ -501,6 +501,7 @@ public final class ManifestLoader: ManifestLoaderProtocol {
             env: Environment.current.cachable,
             swiftpmVersion: SwiftVersion.current.displayString,
             extraManifestFlags: self.extraManifestFlags,
+            swiftCompilerPath: self.toolchain.swiftCompilerPathForManifests,
             fileSystem: fileSystem
         )
 
@@ -1063,9 +1064,15 @@ extension ManifestLoader {
               env: Environment,
               swiftpmVersion: String,
               extraManifestFlags: [String],
+              swiftCompilerPath: AbsolutePath? = nil,
               fileSystem: FileSystem
         ) throws {
             let manifestContents = try fileSystem.readFileContents(manifestPath).contents
+            // A manifest that cannot read the environment produces the same result whatever
+            // the environment is, so only the variables that select the toolchain are keyed.
+            let env = Self.canReadEnvironment(manifestContents: manifestContents)
+                ? env
+                : Self.toolchainEnvironment(env)
             let gitDirectoryPath = manifestPath.parentDirectory.appending(".git")
             let gitDirectoryExists = fileSystem.exists(gitDirectoryPath)
             let sha256Checksum = try Self.computeSHA256Checksum(
@@ -1076,6 +1083,7 @@ extension ManifestLoader {
                 env: env,
                 extraManifestFlags: extraManifestFlags,
                 swiftpmVersion: swiftpmVersion,
+                swiftCompilerPath: swiftCompilerPath,
                 gitDirectoryExists: gitDirectoryExists
             )
 
@@ -1092,6 +1100,54 @@ extension ManifestLoader {
             hasher.combine(self.sha256Checksum)
         }
 
+        /// Modules a manifest can import without gaining access to the process environment.
+        private static let modulesWithoutEnvironmentAccess: Set<Substring> = [
+            "PackageDescription",
+            "CompilerPluginSupport",
+        ]
+
+        private static let importKinds: Set<Substring> = [
+            "struct", "class", "enum", "protocol", "typealias", "func", "var", "let",
+        ]
+
+        /// Whether the manifest could read the process environment when it is evaluated.
+        ///
+        /// A manifest is a single file, so it can only reach the environment through
+        /// `Context.environment` or through a module it imports. This errs on the side of
+        /// answering `true`: comments and string literals are scanned as well.
+        static func canReadEnvironment(manifestContents: [UInt8]) -> Bool {
+            let words = String(decoding: manifestContents, as: UTF8.self)
+                .split(whereSeparator: { !($0.isLetter || $0.isNumber || $0 == "_") })
+            for (index, word) in words.enumerated() {
+                if word == "environment" {
+                    return true
+                }
+                guard word == "import" else {
+                    continue
+                }
+                var module = words.dropFirst(index + 1).first
+                if let kind = module, Self.importKinds.contains(kind) {
+                    module = words.dropFirst(index + 2).first
+                }
+                guard let module, Self.modulesWithoutEnvironmentAccess.contains(module) else {
+                    return true
+                }
+            }
+            return false
+        }
+
+        /// The variables that select the toolchain and SDK the manifest is compiled with.
+        private static func toolchainEnvironment(_ env: Environment) -> Environment {
+            var result = Environment()
+            for (key, value) in env {
+                let name = key.rawValue.uppercased()
+                if name.hasPrefix("SWIFT") || ["SDKROOT", "DEVELOPER_DIR", "TOOLCHAINS"].contains(name) {
+                    result[key] = value
+                }
+            }
+            return result
+        }
+
         private static func computeSHA256Checksum(
             packageIdentity: PackageIdentity,
             packageLocation: String,
@@ -1100,6 +1156,7 @@ extension ManifestLoader {
             env: Environment,
             extraManifestFlags: [String],
             swiftpmVersion: String,
+            swiftCompilerPath: AbsolutePath?,
             gitDirectoryExists: Bool
         ) throws -> String {
             let stream = BufferedOutputByteStream()
@@ -1115,6 +1172,9 @@ extension ManifestLoader {
                 stream.send(flag)
             }
             stream.send(gitDirectoryExists.description)
+            if let swiftCompilerPath {
+                stream.send(swiftCompilerPath.pathString)
+            }
             return stream.bytes.sha256Checksum
         }
     }

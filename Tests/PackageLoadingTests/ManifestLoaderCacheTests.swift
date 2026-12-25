@@ -388,6 +388,160 @@ final class ManifestLoaderCacheTests: XCTestCase {
         }
     }
 
+    func testCacheNotInvalidatedByEnvManifestCannotRead() async throws {
+        try await testWithTemporaryDirectory { path in
+            let fileSystem = InMemoryFileSystem()
+            let observability = ObservabilitySystem.makeForTesting()
+
+            let manifestPath = path.appending(components: "pkg", "Package.swift")
+            try fileSystem.createDirectory(manifestPath.parentDirectory, recursive: true)
+            try fileSystem.writeFileContents(
+                manifestPath,
+                string: """
+                    import PackageDescription
+                    let package = Package(
+                        name: "Trivial",
+                        targets: [
+                            .target(
+                                name: "foo",
+                                dependencies: []),
+                        ]
+                    )
+                    """
+            )
+
+            let delegate = ManifestTestDelegate()
+
+            let manifestLoader = ManifestLoader(
+                toolchain: try UserToolchain.default,
+                useInMemoryCache: false,
+                cacheDir: path,
+                delegate: delegate
+            )
+
+            try await check(loader: manifestLoader, expectCached: false)
+            try await check(loader: manifestLoader, expectCached: true)
+
+            try await Environment.makeCustom(["MANIFEST_CACHE_TEST": "1"]) {
+                try await check(loader: manifestLoader, expectCached: true)
+            }
+
+            try await Environment.makeCustom(["MANIFEST_CACHE_TEST": "2"]) {
+                try await check(loader: manifestLoader, expectCached: true)
+            }
+
+            func check(loader: ManifestLoader, expectCached: Bool) async throws {
+                delegate.clear()
+
+                let manifest = try await XCTAsyncUnwrap(try await loader.load(
+                    manifestPath: manifestPath,
+                    packageKind: .root(manifestPath.parentDirectory),
+                    toolsVersion: .current,
+                    fileSystem: fileSystem,
+                    observabilityScope: observability.topScope
+                ))
+
+                XCTAssertNoDiagnostics(observability.diagnostics)
+                await XCTAssertAsyncEqual(await delegate.loaded(), [manifestPath])
+                await XCTAssertAsyncEqual(await delegate.parsed().count, expectCached ? 0 : 1)
+                XCTAssertEqual(manifest.displayName, "Trivial")
+                XCTAssertEqual(manifest.targets[0].name, "foo")
+            }
+        }
+    }
+
+    func testCacheInvalidationOnEnvManifestReads() async throws {
+        let manifests = [
+            """
+            import PackageDescription
+            let package = Package(
+                name: "Trivial",
+                targets: [
+                    .target(
+                        name: Context.environment["MANIFEST_CACHE_TEST"] ?? "foo",
+                        dependencies: []),
+                ]
+            )
+            """,
+            """
+            import Foundation
+            import PackageDescription
+            let package = Package(
+                name: "Trivial",
+                targets: [
+                    .target(
+                        name: ProcessInfo.processInfo.environment["MANIFEST_CACHE_TEST"] ?? "foo",
+                        dependencies: []),
+                ]
+            )
+            """,
+        ]
+
+        for contents in manifests {
+            try await testWithTemporaryDirectory { path in
+                let fileSystem = InMemoryFileSystem()
+                let observability = ObservabilitySystem.makeForTesting()
+
+                let manifestPath = path.appending(components: "pkg", "Package.swift")
+                try fileSystem.createDirectory(manifestPath.parentDirectory, recursive: true)
+                try fileSystem.writeFileContents(manifestPath, string: contents)
+
+                let delegate = ManifestTestDelegate()
+
+                let manifestLoader = ManifestLoader(
+                    toolchain: try UserToolchain.default,
+                    useInMemoryCache: false,
+                    cacheDir: path,
+                    delegate: delegate
+                )
+
+                try await check(loader: manifestLoader, expectCached: false, targetName: "foo")
+                try await check(loader: manifestLoader, expectCached: true, targetName: "foo")
+
+                try await Environment.makeCustom(["MANIFEST_CACHE_TEST": "bar"]) {
+                    try await check(loader: manifestLoader, expectCached: false, targetName: "bar")
+                    try await check(loader: manifestLoader, expectCached: true, targetName: "bar")
+                }
+
+                try await check(loader: manifestLoader, expectCached: true, targetName: "foo")
+
+                func check(loader: ManifestLoader, expectCached: Bool, targetName: String) async throws {
+                    delegate.clear()
+
+                    let manifest = try await XCTAsyncUnwrap(try await loader.load(
+                        manifestPath: manifestPath,
+                        packageKind: .root(manifestPath.parentDirectory),
+                        toolsVersion: .current,
+                        fileSystem: fileSystem,
+                        observabilityScope: observability.topScope
+                    ))
+
+                    XCTAssertNoDiagnostics(observability.diagnostics)
+                    await XCTAssertAsyncEqual(await delegate.loaded(), [manifestPath])
+                    await XCTAssertAsyncEqual(await delegate.parsed().count, expectCached ? 0 : 1)
+                    XCTAssertEqual(manifest.targets[0].name, targetName)
+                }
+            }
+        }
+    }
+
+    func testCanReadEnvironment() {
+        func canReadEnvironment(_ manifest: String) -> Bool {
+            ManifestLoader.CacheKey.canReadEnvironment(manifestContents: Array(manifest.utf8))
+        }
+
+        XCTAssertFalse(canReadEnvironment("import PackageDescription\nlet package = Package(name: \"A\")"))
+        XCTAssertFalse(canReadEnvironment("import PackageDescription\nimport CompilerPluginSupport"))
+        XCTAssertFalse(canReadEnvironment("@preconcurrency import struct PackageDescription.Package"))
+        XCTAssertFalse(canReadEnvironment("import PackageDescription\n#if canImport(Foundation)\n#endif"))
+
+        XCTAssertTrue(canReadEnvironment("import PackageDescription\nlet e = Context.environment"))
+        XCTAssertTrue(canReadEnvironment("import PackageDescription\nimport Foundation"))
+        XCTAssertTrue(canReadEnvironment("import PackageDescription; import Glibc"))
+        XCTAssertTrue(canReadEnvironment("import PackageDescription\nimport class Foundation.ProcessInfo"))
+        XCTAssertTrue(canReadEnvironment("import PackageDescription\nimport"))
+    }
+
     func testCacheDoNotInvalidationExpectedEnv() async throws {
         try await testWithTemporaryDirectory { path in
             let fileSystem = InMemoryFileSystem()
