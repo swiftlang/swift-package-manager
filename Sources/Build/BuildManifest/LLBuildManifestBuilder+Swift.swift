@@ -169,11 +169,21 @@ extension LLBuildManifestBuilder {
 
         self.manifest.addWriteSourcesFileListCommand(sources: target.sources, sourcesFileListPath: target.sourcesFileListPath)
         let outputFileMapPath = target.tempsPath.appending("output-file-map.json")
-        // FIXME: Eliminate side effect.
-        try target.writeOutputFileMap(to: outputFileMapPath)
+        let outputFileMapContents = try target.outputFileMapContents()
+        // The compile command depends on the map, so planning must not replace an existing one. Only create it when
+        // missing, because `emitCommandLine(writeOutputFileMap: false)` assumes it exists; llbuild writes it before
+        // compiling.
+        if !self.fileSystem.exists(outputFileMapPath) {
+            // FIXME: Eliminate side effect.
+            try target.writeOutputFileMap(outputFileMapContents, to: outputFileMapPath)
+        }
+        self.manifest.addWriteOutputFileMapCommand(
+            contents: outputFileMapContents,
+            outputFileMapPath: outputFileMapPath
+        )
         self.manifest.addSwiftCmd(
             name: cmdName,
-            inputs: inputs + [Node.file(target.sourcesFileListPath)],
+            inputs: inputs + [Node.file(target.sourcesFileListPath), Node.file(outputFileMapPath)],
             outputs: cmdOutputs,
             executable: target.buildParameters.toolchain.swiftCompilerPath,
             moduleName: target.target.c99name,

@@ -209,6 +209,84 @@ struct LLBuildManifestBuilderTests {
         #expect(manifest.commands[AbsolutePath("/path/to/build/aarch64-unknown-linux-gnu/debug/MMIOMacros-tool.product/Objects.LinkFileList").pathString] != nil)
     }
 
+    /// Verifies that llbuild writes the output file map from the manifest, and that the Swift compile command
+    /// depends on it.
+    @Test
+    func outputFileMapIsManifestNode() async throws {
+        let fs = InMemoryFileSystem(emptyFiles: ["/Pkg/Sources/Lib/A.swift", "/Pkg/Sources/Lib/B.swift"])
+        let observability = ObservabilitySystem.makeForTesting()
+        let (plan, description) = try await outputFileMapTestPlan(fileSystem: fs, observability: observability)
+        let outputFileMapPath = description.tempsPath.appending("output-file-map.json")
+
+        let builder = LLBuildManifestBuilder(plan, fileSystem: fs, observabilityScope: observability.topScope)
+        let manifest = try builder.generateManifest(at: "/manifest")
+
+        #expect(WriteAuxiliary.fileTypes.contains { $0.name == WriteAuxiliary.OutputFileMap.name })
+        let writeCommand = try #require(manifest.commands[outputFileMapPath.pathString]?.tool as? WriteAuxiliaryFile)
+        let contents = try WriteAuxiliary.OutputFileMap.getFileContents(inputs: writeCommand.inputs)
+        for source in description.sources {
+            #expect(contents.contains("\"\(source._nativePathString(escaped: true))\""))
+        }
+        // A missing map is also created during planning, with the same contents, and computed only once.
+        #expect(try fs.readFileContents(outputFileMapPath) == contents)
+        #expect(observability.diagnostics.filter { $0.message.hasPrefix("Writing SIL files to:") }.count == 1)
+
+        let compileCommand = try #require(manifest.commands[description.getCommandName()])
+        #expect(compileCommand.tool.inputs.contains(.file(outputFileMapPath)))
+    }
+
+    /// Verifies that planning does not replace an existing output file map. Otherwise every replanning would
+    /// trigger a recompilation, and another planning run could replace the map llbuild wrote for this build.
+    @Test
+    func existingOutputFileMapIsNotReplacedDuringPlanning() async throws {
+        let fs = InMemoryFileSystem(emptyFiles: ["/Pkg/Sources/Lib/A.swift", "/Pkg/Sources/Lib/B.swift"])
+        let observability = ObservabilitySystem.makeForTesting()
+        let (plan, description) = try await outputFileMapTestPlan(fileSystem: fs, observability: observability)
+        let outputFileMapPath = description.tempsPath.appending("output-file-map.json")
+        let staleContents = "{}\n"
+        try fs.createDirectory(outputFileMapPath.parentDirectory, recursive: true)
+        try fs.writeFileContents(outputFileMapPath, string: staleContents)
+
+        let builder = LLBuildManifestBuilder(plan, fileSystem: fs, observabilityScope: observability.topScope)
+        let manifest = try builder.generateManifest(at: "/manifest")
+
+        #expect(try fs.readFileContents(outputFileMapPath) == staleContents)
+        let writeCommand = try #require(manifest.commands[outputFileMapPath.pathString]?.tool as? WriteAuxiliaryFile)
+        #expect(try WriteAuxiliary.OutputFileMap.getFileContents(inputs: writeCommand.inputs) != staleContents)
+    }
+
+    private func outputFileMapTestPlan(
+        fileSystem fs: InMemoryFileSystem,
+        observability: TestingObservability
+    ) async throws -> (BuildPlan, SwiftModuleBuildDescription) {
+        let graph = try loadModulesGraph(
+            fileSystem: fs,
+            manifests: [
+                Manifest.createRootManifest(
+                    displayName: "Pkg",
+                    path: "/Pkg",
+                    targets: [
+                        TargetDescription(name: "Lib")
+                    ]
+                )
+            ],
+            observabilityScope: observability.topScope
+        )
+        #expect(observability.diagnostics.isEmpty)
+
+        var destinationParameters = mockBuildParameters(destination: .target, buildSystemKind: .native)
+        destinationParameters.driverParameters.emitSILFiles = true
+        let plan = try await BuildPlan(
+            destinationBuildParameters: destinationParameters,
+            toolsBuildParameters: mockBuildParameters(destination: .host, buildSystemKind: .native),
+            graph: graph,
+            fileSystem: fs,
+            observabilityScope: observability.topScope
+        )
+        let description = try BuildPlanResult(plan: plan).moduleBuildDescription(for: "Lib").swift()
+        return (plan, description)
+    }
+
     /// Verifies the DLLs in an artifact bundle are copied to the output directory on Windows only
     @Test func windowsDLLsInArtifactBundle() async throws {
         let fs = InMemoryFileSystem(
