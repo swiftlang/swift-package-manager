@@ -1213,11 +1213,14 @@ extension PackagePIFProjectBuilder {
             linkProduct: true
         )
 
-        // Apply user-specified settings on the test target to the test runner. This is especially important
-        // of e.g. linker settings specify a linked library external to the package.
+        // Apply the test target's settings that also affect the test runner. This is especially important
+        // if e.g. linker settings specify a linked library external to the package.
         var debugSettings: ProjectModel.BuildSettings = settings
         var releaseSettings: ProjectModel.BuildSettings = settings
-        let allBuildSettings = try unitTestModule.computeAllBuildSettings(observabilityScope: pifBuilder.observabilityScope, forRemotePackage: pifBuilder.delegate.isRemote)
+        let allBuildSettings = try unitTestModule.computeTestRunnerBuildSettings(
+            observabilityScope: pifBuilder.observabilityScope,
+            forRemotePackage: pifBuilder.delegate.isRemote
+        )
         allBuildSettings.apply(to: &debugSettings, for: .debug)
         allBuildSettings.apply(to: &releaseSettings, for: .release)
 

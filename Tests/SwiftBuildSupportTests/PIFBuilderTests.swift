@@ -1507,6 +1507,225 @@ struct PIFBuilderTests {
     }
 
     @Test(
+        .issue("https://github.com/swiftlang/swift-package-manager/issues/10889", relationship: .verifies),
+        arguments: BuildConfiguration.allCases
+    )
+    func testRunnerDoesNotInheritUnitTestCompilerSettings(configuration: BuildConfiguration) async throws {
+        let observability = ObservabilitySystem.makeForTesting()
+
+        let fs = InMemoryFileSystem(emptyFiles: [
+            "/Root/Sources/Lib/Lib.swift",
+            "/Root/Tests/LibTests/LibTests.swift",
+        ])
+
+        let graph = try loadModulesGraph(
+            fileSystem: fs,
+            manifests: [
+                .createRootManifest(
+                    displayName: "Root",
+                    path: "/Root",
+                    toolsVersion: .v6_2,
+                    targets: [
+                        TargetDescription(name: "Lib"),
+                        TargetDescription(
+                            name: "LibTests",
+                            dependencies: ["Lib"],
+                            type: .test,
+                            settings: [
+                                .init(tool: .swift, kind: .unsafeFlags(["-module-alias", "XCTest=NoXCTestHere"])),
+                                .init(tool: .swift, kind: .treatAllWarnings(.error)),
+                                .init(tool: .swift, kind: .enableUpcomingFeature("ExistentialAny")),
+                                .init(tool: .swift, kind: .define("ONLY_IN_TESTS")),
+                                .init(
+                                    tool: .swift,
+                                    kind: .define("LINUX_ONLY_TEST"),
+                                    condition: .init(platformNames: ["linux"])
+                                ),
+                                .init(tool: .swift, kind: .swiftLanguageMode(.v6)),
+                                .init(tool: .c, kind: .define("TEST_C_DEFINE")),
+                                .init(tool: .c, kind: .unsafeFlags(["-Werror"])),
+                                .init(tool: .linker, kind: .unsafeFlags(["-L", "/Vendor"])),
+                                .init(tool: .linker, kind: .linkedLibrary("helper")),
+                                .init(
+                                    tool: .linker,
+                                    kind: .linkedFramework("CustomFramework"),
+                                    condition: .init(platformNames: ["macos"])
+                                ),
+                                .init(
+                                    tool: .linker,
+                                    kind: .unsafeFlags(["-L", "/LinuxVendor"]),
+                                    condition: .init(platformNames: ["linux"])
+                                ),
+                                .init(
+                                    tool: .linker,
+                                    kind: .unsafeFlags(["-L", "/DebugOnly"]),
+                                    condition: .init(config: "debug")
+                                ),
+                                .init(
+                                    tool: .linker,
+                                    kind: .unsafeFlags(["-L", "/ReleaseOnly"]),
+                                    condition: .init(config: "release")
+                                ),
+                            ]
+                        ),
+                    ]
+                ),
+            ],
+            observabilityScope: observability.topScope
+        )
+
+        let pifBuilder = try PIFBuilder(
+            graph: graph,
+            parameters: PIFBuilderParameters.constructDefaultParametersForTesting(
+                temporaryDirectory: AbsolutePath.root.appending("tmp"),
+                addLocalRpaths: .always
+            ),
+            fileSystem: fs,
+            observabilityScope: observability.topScope
+        )
+
+        let (pif, _) = try await pifBuilder.constructPIF(
+            buildParameters: mockBuildParameters(destination: .host, buildSystemKind: .swiftbuild)
+        )
+        #expect(!observability.hasErrorDiagnostics)
+
+        let project = try pif.workspace.project(named: "Root")
+
+        let unitTestTarget = try #require(
+            project.underlying.targets.first {
+                guard case .target(let target) = $0 else { return false }
+                return target.productType == .unitTest
+            }
+        )
+        let runnerTarget = try #require(
+            project.underlying.targets.first {
+                guard case .target(let target) = $0 else { return false }
+                return target.productType == .swiftpmTestRunner
+            }
+        )
+
+        let unitTestSettings = try unitTestTarget.buildConfig(named: configuration).settings
+        #expect(unitTestSettings[.OTHER_SWIFT_FLAGS]?.contains("-module-alias") == true)
+        #expect(unitTestSettings[.OTHER_SWIFT_FLAGS]?.contains("XCTest=NoXCTestHere") == true)
+        #expect(unitTestSettings[.OTHER_SWIFT_FLAGS]?.contains("-warnings-as-errors") == true)
+        #expect(unitTestSettings[.OTHER_SWIFT_FLAGS]?.contains("ExistentialAny") == true)
+        #expect(unitTestSettings[.SWIFT_ACTIVE_COMPILATION_CONDITIONS]?.contains("ONLY_IN_TESTS") == true)
+        #expect(unitTestSettings[.SWIFT_ACTIVE_COMPILATION_CONDITIONS, .linux]?.contains("LINUX_ONLY_TEST") == true)
+        #expect(unitTestSettings[.SWIFT_VERSION] == "6")
+        #expect(unitTestSettings[.GCC_PREPROCESSOR_DEFINITIONS]?.contains("TEST_C_DEFINE") == true)
+        #expect(unitTestSettings[.OTHER_CFLAGS]?.contains("-Werror") == true)
+
+        let runnerSettings = try runnerTarget.buildConfig(named: configuration).settings
+        #expect(runnerSettings[.OTHER_SWIFT_FLAGS] == nil)
+        #expect(runnerSettings[.SWIFT_ACTIVE_COMPILATION_CONDITIONS] == nil)
+        #expect(runnerSettings[.SWIFT_ACTIVE_COMPILATION_CONDITIONS, .linux] == nil)
+        #expect(runnerSettings[.SWIFT_VERSION] == "5.0")
+        #expect(runnerSettings[.GCC_PREPROCESSOR_DEFINITIONS] == nil)
+        #expect(runnerSettings[.OTHER_CFLAGS] == nil)
+
+        let ldFlags = try #require(runnerSettings[.OTHER_LDFLAGS])
+        #expect(ldFlags.contains("-lhelper"))
+        #expect(ldFlags.contains("-L") && ldFlags.contains("/Vendor"))
+        switch configuration {
+        case .debug:
+            #expect(ldFlags.contains("/DebugOnly"))
+            #expect(!ldFlags.contains("/ReleaseOnly"))
+        case .release:
+            #expect(ldFlags.contains("/ReleaseOnly"))
+            #expect(!ldFlags.contains("/DebugOnly"))
+        }
+
+        let linuxLDFlags = try #require(runnerSettings[.OTHER_LDFLAGS, .linux])
+        #expect(linuxLDFlags.contains("-L") && linuxLDFlags.contains("/LinuxVendor"))
+
+        let macOSLDFlags = try #require(runnerSettings[.OTHER_LDFLAGS, .macOS])
+        #expect(macOSLDFlags.contains("-framework") && macOSLDFlags.contains("CustomFramework"))
+    }
+
+    @Test(
+        .issue("https://github.com/swiftlang/swift-package-manager/issues/10889", relationship: .verifies),
+        arguments: BuildConfiguration.allCases
+    )
+    func testRunnerInheritsUnitTestImportSwiftFlags(configuration: BuildConfiguration) async throws {
+        let observability = ObservabilitySystem.makeForTesting()
+
+        let fs = InMemoryFileSystem(emptyFiles: [
+            "/Root/Sources/Lib/Lib.swift",
+            "/Root/Tests/LibTests/LibTests.swift",
+        ])
+
+        let graph = try loadModulesGraph(
+            fileSystem: fs,
+            manifests: [
+                .createRootManifest(
+                    displayName: "Root",
+                    path: "/Root",
+                    toolsVersion: .v6_2,
+                    cxxLanguageStandard: "c++17",
+                    targets: [
+                        TargetDescription(name: "Lib"),
+                        TargetDescription(
+                            name: "LibTests",
+                            dependencies: ["Lib"],
+                            type: .test,
+                            settings: [
+                                .init(
+                                    tool: .swift,
+                                    kind: .unsafeFlags([
+                                        "-module-alias",
+                                        "XCTest=NoXCTestHere",
+                                        "-I",
+                                        "/Include",
+                                        "-I/InlineInclude",
+                                    ])
+                                ),
+                                .init(tool: .swift, kind: .interoperabilityMode(.Cxx)),
+                            ]
+                        ),
+                    ]
+                ),
+            ],
+            observabilityScope: observability.topScope
+        )
+
+        let pifBuilder = try PIFBuilder(
+            graph: graph,
+            parameters: PIFBuilderParameters.constructDefaultParametersForTesting(
+                temporaryDirectory: AbsolutePath.root.appending("tmp"),
+                addLocalRpaths: .always
+            ),
+            fileSystem: fs,
+            observabilityScope: observability.topScope
+        )
+
+        let (pif, _) = try await pifBuilder.constructPIF(
+            buildParameters: mockBuildParameters(destination: .host, buildSystemKind: .swiftbuild)
+        )
+        #expect(!observability.hasErrorDiagnostics)
+
+        let project = try pif.workspace.project(named: "Root")
+        let runnerTarget = try #require(
+            project.underlying.targets.first {
+                guard case .target(let target) = $0 else { return false }
+                return target.productType == .swiftpmTestRunner
+            }
+        )
+
+        let runnerSwiftFlags = try runnerTarget.buildConfig(named: configuration).settings[.OTHER_SWIFT_FLAGS]
+        #expect(
+            runnerSwiftFlags == [
+                "$(inherited)",
+                "-I",
+                "/Include",
+                "-I/InlineInclude",
+                "-cxx-interoperability-mode=default",
+                "-Xcc",
+                "-std=c++17",
+            ]
+        )
+    }
+
+    @Test(
         .issue("https://github.com/swiftlang/swift-package-manager/issues/10597", relationship: .verifies),
         arguments: BuildConfiguration.allCases
     )
