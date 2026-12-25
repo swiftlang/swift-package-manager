@@ -788,12 +788,31 @@ public final class ManifestLoader: ManifestLoaderProtocol {
         }
 
         // Add the arguments for emitting serialized diagnostics, if requested.
+        var writableDiagnosticDirectory: AbsolutePath? = nil
         if self.serializedDiagnostics, let databaseCacheDir = self.databaseCacheDir {
             let diaDir = databaseCacheDir.appending("ManifestLoading")
             let diagnosticFile = diaDir.appending("\(packageIdentity).dia")
-            try localFileSystem.createDirectory(diaDir, recursive: true)
-            cmd += ["-Xfrontend", "-serialize-diagnostics-path", "-Xfrontend", diagnosticFile.pathString]
-            evaluationResult.diagnosticFile = diagnosticFile
+            do {
+                if !localFileSystem.exists(diaDir) {
+                    try localFileSystem.createDirectory(diaDir, recursive: true)
+                }
+                if localFileSystem.isWritable(diaDir),
+                   !localFileSystem.exists(diagnosticFile) || localFileSystem.isWritable(diagnosticFile)
+                {
+                    cmd += ["-Xfrontend", "-serialize-diagnostics-path", "-Xfrontend", diagnosticFile.pathString]
+                    evaluationResult.diagnosticFile = diagnosticFile
+                    writableDiagnosticDirectory = diaDir
+                } else {
+                    observabilityScope.emit(
+                        warning: "skipping serialized manifest diagnostics because '\(diaDir)' is not writable"
+                    )
+                }
+            } catch {
+                observabilityScope.emit(
+                    warning: "skipping serialized manifest diagnostics because '\(diaDir)' could not be created",
+                    underlyingError: error
+                )
+            }
         }
 
         cmd += [manifestPath._normalized]
@@ -905,7 +924,11 @@ public final class ManifestLoader: ManifestLoaderProtocol {
             // This provides some safety against arbitrary code execution when parsing manifest files.
             // We only allow the permissions which are absolutely necessary.
             if self.isManifestSandboxEnabled {
-                let cacheDirectories = [self.databaseCacheDir?.appending("ManifestLoading"), moduleCachePath].compactMap{ $0 }
+                let manifestLoadingDir = self.databaseCacheDir?.appending("ManifestLoading")
+                let sandboxManifestLoadingDir = manifestLoadingDir.flatMap { dir in
+                    (writableDiagnosticDirectory == dir || (!self.serializedDiagnostics && localFileSystem.isWritable(dir))) ? dir : nil
+                }
+                let cacheDirectories = [sandboxManifestLoadingDir, moduleCachePath].compactMap { $0 }
                 let strictness: Sandbox.Strictness = toolsVersion < .v5_3 ? .manifest_pre_53 : .default
                 do {
                     runCmd = try Sandbox.apply(command: runCmd, fileSystem: localFileSystem, strictness: strictness, writableDirectories: cacheDirectories)
@@ -962,7 +985,10 @@ public final class ManifestLoader: ManifestLoaderProtocol {
             // Return now if there was a runtime error.
             if runResult.exitStatus != .terminated(code: 0) {
                  // The runtime output is the error
-                 evaluationResult.errorOutput = evaluationResult.compilerOutput
+                 evaluationResult.errorOutput = Self.annotateSandboxFailureIfNeeded(
+                     evaluationResult.compilerOutput,
+                     isManifestSandboxEnabled: self.isManifestSandboxEnabled
+                 )
                  return evaluationResult // Return the result containing the error output
             }
 
@@ -973,6 +999,21 @@ public final class ManifestLoader: ManifestLoaderProtocol {
             // withTemporaryDirectory handles cleanup automatically
             return evaluationResult
         }
+    }
+
+    package static func annotateSandboxFailureIfNeeded(
+        _ output: String?,
+        isManifestSandboxEnabled: Bool
+    ) -> String? {
+        #if os(macOS)
+        if isManifestSandboxEnabled,
+           let output,
+           output.contains("sandbox-exec: sandbox_apply: Operation not permitted")
+        {
+            return output + "\nNote: Manifest evaluation failed because macOS does not support nested sandboxes. If this process is already running inside a sandbox, retry with '--disable-sandbox'."
+        }
+        #endif
+        return output
     }
 
     package static func interpreterFlags(

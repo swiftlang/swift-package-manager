@@ -573,9 +573,33 @@ final class PackageDescription5_3LoadingTests: PackageDescriptionLoadingTests {
         await XCTAssertAsyncThrowsError(try await loadAndValidateManifest(content, observabilityScope: observability.topScope), "expected error") { error in
             if case ManifestParseError.invalidManifestFormat(let error, _, _) = error {
                 XCTAssertTrue(error.contains("Operation not permitted"), "unexpected error message: \(error)")
+                XCTAssertFalse(error.contains("--disable-sandbox"), "manifest sandbox denial should not trigger nested sandbox hint: \(error)")
             } else {
                 XCTFail("unexpected error: \(error)")
             }
         }
+    }
+
+    func testNestedSandboxErrorAnnotation() throws {
+        #if !os(macOS)
+        try XCTSkipIf(true, "nested sandbox annotation is only emitted on macOS")
+        #endif
+        let nestedError = "sandbox-exec: sandbox_apply: Operation not permitted"
+        let annotated = ManifestLoader.annotateSandboxFailureIfNeeded(nestedError, isManifestSandboxEnabled: true)
+        XCTAssertTrue(annotated?.contains(nestedError) == true)
+        XCTAssertTrue(annotated?.contains("--disable-sandbox") == true)
+
+        // When sandboxing is disabled, do not append the nested-sandbox note.
+        XCTAssertEqual(
+            ManifestLoader.annotateSandboxFailureIfNeeded(nestedError, isManifestSandboxEnabled: false),
+            nestedError
+        )
+
+        // Unrelated `Operation not permitted` errors from inside the manifest sandbox remain untouched.
+        let innerDenial = "Error Domain=NSCocoaErrorDomain Code=513 \"Operation not permitted\""
+        XCTAssertEqual(
+            ManifestLoader.annotateSandboxFailureIfNeeded(innerDenial, isManifestSandboxEnabled: true),
+            innerDenial
+        )
     }
 }
