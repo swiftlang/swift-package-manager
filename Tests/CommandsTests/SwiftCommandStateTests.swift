@@ -31,6 +31,7 @@ import class TSCBasic.BufferedOutputByteStream
 import protocol TSCBasic.OutputByteStream
 import enum TSCBasic.SystemError
 import var TSCBasic.stderrStream
+import enum TSCUtility.Diagnostics
 
 import Testing
 
@@ -234,6 +235,100 @@ struct SwiftCommandStateTestSuites {
 
             let resourceValues = try scratchDirectory.asURL.resourceValues(forKeys: [.isExcludedFromBackupKey])
             #expect(resourceValues.isExcludedFromBackup == true)
+        }
+    }
+
+    private struct SyncDiagnosticsFatalErrorCommand: SwiftCommand {
+        @OptionGroup()
+        var globalOptions: GlobalOptions
+
+        var toolWorkspaceConfiguration: ToolWorkspaceConfiguration {
+            .init(shouldInstallSignalHandlers: false)
+        }
+
+        func run(_ swiftCommandState: SwiftCommandState) throws {
+            throw Diagnostics.fatalError
+        }
+    }
+
+    private struct AsyncDiagnosticsFatalErrorCommand: AsyncSwiftCommand {
+        @OptionGroup()
+        var globalOptions: GlobalOptions
+
+        var toolWorkspaceConfiguration: ToolWorkspaceConfiguration {
+            .init(shouldInstallSignalHandlers: false)
+        }
+
+        func run(_ swiftCommandState: SwiftCommandState) async throws {
+            throw Diagnostics.fatalError
+        }
+    }
+
+    private struct AsyncCustomErrorCommand: AsyncSwiftCommand {
+        struct CustomError: Error, Equatable {}
+
+        @OptionGroup()
+        var globalOptions: GlobalOptions
+
+        var toolWorkspaceConfiguration: ToolWorkspaceConfiguration {
+            .init(shouldInstallSignalHandlers: false)
+        }
+
+        func run(_ swiftCommandState: SwiftCommandState) async throws {
+            throw CustomError()
+        }
+    }
+
+    @Test(
+        .tags(
+            .TestSize.small,
+        ),
+    )
+    func swiftCommandConvertsDiagnosticsFatalErrorToExitCodeFailure() throws {
+        try withTemporaryDirectory { tmpDir in
+            let command = try SyncDiagnosticsFatalErrorCommand.parse([
+                "--scratch-path", tmpDir.appending(".build").pathString,
+            ])
+
+            let error = #expect(throws: ExitCode.self) {
+                try command.run()
+            }
+            #expect(error == ExitCode.failure)
+        }
+    }
+
+    @Test(
+        .tags(
+            .TestSize.small,
+        ),
+    )
+    func asyncSwiftCommandConvertsDiagnosticsFatalErrorToExitCodeFailure() async throws {
+        try await withTemporaryDirectory { tmpDir in
+            let command = try AsyncDiagnosticsFatalErrorCommand.parse([
+                "--scratch-path", tmpDir.appending(".build").pathString,
+            ])
+
+            let error = await #expect(throws: ExitCode.self) {
+                try await command.run()
+            }
+            #expect(error == ExitCode.failure)
+        }
+    }
+
+    @Test(
+        .tags(
+            .TestSize.small,
+        ),
+    )
+    func asyncSwiftCommandPreservesNonDiagnosticsErrors() async throws {
+        try await withTemporaryDirectory { tmpDir in
+            let command = try AsyncCustomErrorCommand.parse([
+                "--scratch-path", tmpDir.appending(".build").pathString,
+            ])
+
+            await #expect(throws: AsyncCustomErrorCommand.CustomError.self) {
+                try await command.run()
+            }
         }
     }
 }
