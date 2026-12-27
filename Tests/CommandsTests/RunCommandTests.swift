@@ -110,6 +110,25 @@ struct RunCommandTests {
 
     @Test(
         .tags(.Feature.TargetType.Executable),
+        .issue("https://github.com/swiftlang/swift-package-manager/issues/10962", relationship: .verifies),
+        arguments: SupportedBuildSystemOnAllPlatforms,
+    )
+    func runningExecutableEmitsNoSafeExecWarnings(
+        buildSystem: BuildSystemProvider.Kind,
+    ) async throws {
+        try await fixture(name: "Miscellaneous/EchoExecutable") { fixturePath in
+            let (stdout, stderr) = try await execute(
+                ["secho", "1"],
+                packagePath: fixturePath,
+                buildSystem: buildSystem,
+            )
+            #expect(stdout.contains("1"), "got stdout: \(stdout)")
+            #expect(!stderr.contains("safeExec"), "got stderr: \(stderr)")
+        }
+    }
+
+    @Test(
+        .tags(.Feature.TargetType.Executable),
         arguments: SupportedBuildSystemOnAllPlatforms,
     )
     func enableTestabilityAddsEnableTestingForRelease(
