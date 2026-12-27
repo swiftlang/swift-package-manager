@@ -402,17 +402,9 @@ extension ToolsVersion {
 /// leaking them to the new process.
 func safeExec(path: String, args: [String], observabilityScope: ObservabilityScope) throws -> Never {
     #if !os(Windows)
+    // signal() only fails with EINVAL: SIGKILL, SIGSTOP, and signals libc reserves (32 and 33 on glibc).
     for i in 1..<NSIG {
-        // SIGKILL and SIGSTOP cannot be caught or reset; skipping them avoids
-        // bogus SIG_ERR returns that would mask real failures.
-        if i == SIGKILL || i == SIGSTOP {
-            continue
-        }
-        let prior = signal(i, SIG_DFL)
-        if unsafeBitCast(prior, to: OpaquePointer?.self) == unsafeBitCast(SIG_ERR, to: OpaquePointer?.self) {
-            let err = String(cString: strerror(errno))
-            observabilityScope.emit(warning: "safeExec: signal(\(i), SIG_DFL) failed: \(err)")
-        }
+        _ = signal(i, SIG_DFL)
     }
     var sig_set_all = sigset_t()
     sigfillset(&sig_set_all)
