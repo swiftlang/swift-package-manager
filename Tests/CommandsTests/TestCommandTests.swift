@@ -2172,6 +2172,19 @@ struct TestCommandTests {
             return output.contains("--label")
         }()
 
+        static let lldbCanLaunchProcesses: Bool = {
+            guard ProcessInfo.hostOperatingSystem == .linux else {
+                return true
+            }
+            guard let lldbPath = try? UserToolchain.default.getLLDB().pathString,
+                  let result = try? AsyncProcess.popen(arguments: [lldbPath, "-b", "-o", "run", "--", "/bin/true"])
+            else {
+                return false
+            }
+            let output = ((try? result.utf8Output()) ?? "") + ((try? result.utf8stderrOutput()) ?? "")
+            return !output.contains("personality set failed")
+        }()
+
         private func execute(
             _ args: [String],
             packagePath: AbsolutePath? = nil,
@@ -2203,12 +2216,13 @@ struct TestCommandTests {
 
             #expect(error == ExitCode.failure, "Expected ExitCode.failure, got \(String(describing: error))")
 
-            // The output stream is written to asynchronously on a DispatchQueue and can
-            // receive output after the command has thrown.
-            let found = try await waitForOutputStreamToContain(outputStream, "--debugger")
+            // Diagnostics are written on a background queue; reading the stream before
+            // they drain races the write and can lose it.
+            state.waitForObservabilityEvents(timeout: .now() + .seconds(5))
+            let output = outputStream.bytes.description
             #expect(
-                found,
-                "Expected validation error to surface via the command pipeline, got: \(outputStream.bytes.description)"
+                output.contains("--debugger"),
+                "Expected validation error to surface via the command pipeline, got: \(output)"
             )
         }
 
@@ -2614,6 +2628,10 @@ struct TestCommandTests {
 
         @Test(
             .issue("https://github.com/swiftlang/swift-package-manager/issues/10684", relationship: .defect),
+            .enabled(
+                if: LLDBTests.lldbCanLaunchProcesses,
+                "lldb cannot launch processes in this env"
+            ),
             arguments: SupportedBuildSystemOnAllPlatforms, ["XCTestCalculatorTests/testAdditionPasses", "calculatorAdditionPasses()"],
         )
         func lldbRunExecutesTestsSuccessfully(buildSystem: BuildSystemProvider.Kind, test: String) async throws {

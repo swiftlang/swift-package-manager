@@ -16,7 +16,7 @@ import struct SWBUtil.AbsolutePath
 import Testing
 @_spi(Testing)
 import SwiftBuild
-import SwiftBuildSupport
+@testable import SwiftBuildSupport
 
 import TSCBasic
 import _InternalTestSupport
@@ -28,7 +28,7 @@ struct SwiftBuildSystemMessageHandlerTests {
         private let errorMessageHandler: SwiftBuildSystemMessageHandler
         private let debugMessageHandler: SwiftBuildSystemMessageHandler
 
-        public init(
+        init(
             outputStream: BufferedOutputByteStream,
             observabilityScope: ObservabilityScope,
         ) {
@@ -49,15 +49,15 @@ struct SwiftBuildSystemMessageHandlerTests {
             )
         }
 
-        public var warning: SwiftBuildSystemMessageHandler {
+        var warning: SwiftBuildSystemMessageHandler {
             return warningMessageHandler
         }
 
-        public var error: SwiftBuildSystemMessageHandler {
+        var error: SwiftBuildSystemMessageHandler {
             return errorMessageHandler
         }
 
-        public var debug: SwiftBuildSystemMessageHandler {
+        var debug: SwiftBuildSystemMessageHandler {
             return debugMessageHandler
         }
     }
@@ -304,6 +304,78 @@ struct SwiftBuildSystemMessageHandlerTests {
         #expect(outputText.contains("error"))
     }
 
+    @Test
+    func structuredDiagnosticsDontSuppressOutputOnFailure() throws {
+        let messageHandler = self.messageHandler.warning
+
+        let events: [SwiftBuildMessage] = [
+            .taskStartedInfo(taskID: 1, taskSignature: "compile-c", ruleInfo: "CompileC c.o c.c"),
+            .diagnostic(
+                kind: .note,
+                locationContext: .task(taskID: 1, targetID: 1),
+                locationContext2: .init(taskSignature: "compile-c"),
+                message: "cache miss: mock-cache-key",
+                appendToOutputStream: true
+            ),
+            .outputInfo(
+                data: data("c.c:1:22: error: use of undeclared identifier 'undeclared_c'\n"),
+                locationContext: .task(taskID: 1, targetID: 1),
+                locationContext2: .init(targetID: 1, taskSignature: "compile-c")
+            ),
+            .taskCompleteInfo(taskID: 1, taskSignature: "compile-c", result: .failed),
+        ]
+
+        for event in events {
+            _ = try messageHandler.emitEvent(event)
+        }
+
+        let outputText = self.outputStream.bytes.description
+        #expect(outputText.contains("use of undeclared identifier 'undeclared_c'"))
+        try expectDiagnostics(observability.diagnostics, problemsOnly: false) { result in
+            result.check(diagnostic: .contains("cache miss: mock-cache-key"), severity: .info)
+            result.check(diagnostic: .contains("CompileC c.o c.c failed"), severity: .info)
+        }
+    }
+
+    @Test
+    func structuredDiagnosticsDontSuppressOutputOnSuccess() throws {
+        let messageHandler = self.messageHandler.warning
+
+        let events: [SwiftBuildMessage] = [
+            .taskStartedInfo(taskID: 1, taskSignature: "compile-swift"),
+            .diagnostic(
+                kind: .note,
+                locationContext: .task(taskID: 1, targetID: 1),
+                locationContext2: .init(taskSignature: "compile-swift"),
+                message: "replay cache miss",
+                appendToOutputStream: true
+            ),
+            .diagnostic(
+                kind: .warning,
+                locationContext: .task(taskID: 1, targetID: 1),
+                locationContext2: .init(taskSignature: "compile-swift"),
+                message: "variable 'x' was never used",
+                appendToOutputStream: false
+            ),
+            .outputInfo(
+                data: data("a.swift:1:5: warning: variable 'x' was never used\n"),
+                locationContext: .task(taskID: 1, targetID: 1),
+                locationContext2: .init(targetID: 1, taskSignature: "compile-swift")
+            ),
+            .taskCompleteInfo(taskID: 1, taskSignature: "compile-swift", result: .success),
+        ]
+
+        for event in events {
+            _ = try messageHandler.emitEvent(event)
+        }
+
+        let outputText = self.outputStream.bytes.description
+        #expect(outputText.contains("a.swift:1:5: warning: variable 'x' was never used"))
+        try expectDiagnostics(observability.diagnostics, problemsOnly: false) { result in
+            result.check(diagnostic: .contains("replay cache miss"), severity: .info)
+        }
+    }
+
     struct DiagnosticsOutputWhenSpeficyDiagnosticIsEmittedData: CustomTestStringConvertible {
 
         let id: String
@@ -496,6 +568,39 @@ struct SwiftBuildSystemMessageHandlerTests {
     }
 
     @Test
+    func testDiagnosticReportedErrorLogLevel() throws {
+        let messageHandler = self.messageHandler.error
+
+        let events: [SwiftBuildMessage] = [
+            .taskStartedInfo(taskSignature: "quiet-diagnostic"),
+            .diagnostic(locationContext2: .init(taskSignature: "quiet-diagnostic"), message: "Quiet diagnostic", appendToOutputStream: true),
+        ]
+
+        for event in events {
+            _ = try messageHandler.emitEvent(event)
+        }
+        let completed = try messageHandler.emitEvent(.taskCompleteInfo(taskSignature: "quiet-diagnostic", result: .failed))
+
+        #expect(completed != nil)
+        try expectDiagnostics(observability.diagnostics) { result in
+            result.check(diagnostic: "Quiet diagnostic", severity: .error)
+        }
+    }
+
+    @Test
+    func testBuildProgressMessagesErrorLogLevel() throws {
+        let messageHandler = self.messageHandler.error
+
+        let progress = try messageHandler.emitEvent(.progress(message: "Something useful", percentComplete: 12))
+        let completed = try messageHandler.emitEvent(.buildCompletedInfo())
+
+        let output = self.outputStream.bytes.description
+        #expect(!output.contains("[Something useful]"))
+        #expect(progress != nil)
+        #expect(completed != nil)
+    }
+
+    @Test
     func testVerboseTaskOutputEndsWithNewline() throws {
         let messageHandler = self.messageHandler.debug
 
@@ -529,6 +634,20 @@ struct SwiftBuildSystemMessageHandlerTests {
         let occurrences = output.components(separatedBy: "Compile Foo").count - 1
         #expect(occurrences == 1)
     }
+
+    @Test
+    func testDiagnosticBufferStoresAppendByLocationContext2() {
+        let key = SwiftBuildMessage.LocationContext2(targetID: 1, taskSignature: "mock-task-signature")
+        guard case .diagnostic(let diagnostic) = SwiftBuildMessage.diagnostic(locationContext2: key) else {
+            Issue.record("Expected a diagnostic message")
+            return
+        }
+
+        var buffer = SwiftBuildSystemMessageHandler.BuildState.TaskDiagnosticBuffer()
+        buffer[key, default: []].append(diagnostic)
+
+        #expect(buffer[key] == [diagnostic])
+    }
 }
 
 private func data(_ message: String) -> Data {
@@ -538,7 +657,7 @@ private func data(_ message: String) -> Data {
 /// Convenience inits for testing
 extension SwiftBuildMessage {
     /// SwiftBuildMessage.TaskStartedInfo
-    package static func taskStartedInfo(
+    static func taskStartedInfo(
         taskID: Int = 1,
         targetID: Int? = nil,
         taskSignature: String = "mock-task-signature",
@@ -565,7 +684,7 @@ extension SwiftBuildMessage {
     }
 
     /// SwiftBuildMessage.TaskCompletedInfo
-    package static func taskCompleteInfo(
+    static func taskCompleteInfo(
         taskID: Int = 1,
         taskSignature: String = "mock-task-signature",
         result: TaskCompleteInfo.Result = .success,
@@ -584,7 +703,7 @@ extension SwiftBuildMessage {
     }
 
     /// SwiftBuildMessage.DiagnosticInfo
-    package static func diagnostic(
+    static func diagnostic(
         kind: DiagnosticInfo.Kind = .error,
         location: DiagnosticInfo.Location = .unknown,
         locationContext: LocationContext = .task(taskID: 1, targetID: 1),
@@ -615,7 +734,7 @@ extension SwiftBuildMessage {
     }
 
     /// SwiftBuildMessage.BuildStartedInfo
-    package static func buildStartedInfo(
+    static func buildStartedInfo(
         baseDirectory: SwiftBuild.AbsolutePath,
         derivedDataPath: SwiftBuild.AbsolutePath? = nil
     ) -> SwiftBuildMessage.BuildStartedInfo {
@@ -626,7 +745,7 @@ extension SwiftBuildMessage {
     }
 
     /// SwiftBuildMessage.BuildCompleteInfo
-    package static func buildCompletedInfo(
+    static func buildCompletedInfo(
         result: BuildCompletedInfo.Result = .ok,
         metrics: BuildOperationMetrics? = nil
     ) -> SwiftBuildMessage {
@@ -639,7 +758,7 @@ extension SwiftBuildMessage {
     }
 
     /// SwiftBuildMessage.OutputInfo
-    package static func outputInfo(
+    static func outputInfo(
         data: Data,
         locationContext: LocationContext = .task(taskID: 1, targetID: 1),
         locationContext2: LocationContext2 = .init(targetID: 1, taskSignature: "mock-task-signature")
@@ -654,7 +773,7 @@ extension SwiftBuildMessage {
     }
 
     /// SwiftBuildMessage.PlanningOperationStartedInfo
-    package static func planningOperationStartedInfo(
+    static func planningOperationStartedInfo(
         planningOperationID: String = "mock-planning-operation-id"
     ) -> SwiftBuildMessage {
         .planningOperationStarted(
@@ -663,7 +782,7 @@ extension SwiftBuildMessage {
     }
 
     /// SwiftBuildMessage.PlanningOperationCompletedInfo
-    package static func planningOperationCompletedInfo(
+    static func planningOperationCompletedInfo(
         planningOperationID: String = "mock-planning-operation-id"
     ) -> SwiftBuildMessage {
         .planningOperationCompleted(
@@ -672,7 +791,7 @@ extension SwiftBuildMessage {
     }
 
     /// SwiftBuildMessage.TargetUpToDateInfo
-    package static func targetUpToDateInfo(
+    static func targetUpToDateInfo(
         guid: String = "mock-target-guid"
     ) -> SwiftBuildMessage {
         .targetUpToDate(
@@ -681,7 +800,7 @@ extension SwiftBuildMessage {
     }
 
     /// SwiftBuildMessage.DidUpdateProgressInfo
-    package static func progress(
+    static func progress(
         message: String,
         percentComplete: Double,
         showInLog: Bool = false,

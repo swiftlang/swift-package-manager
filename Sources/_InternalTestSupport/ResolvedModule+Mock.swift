@@ -10,8 +10,8 @@
 //
 //===----------------------------------------------------------------------===//
 
-import PackageGraph
-import PackageModel
+public import PackageGraph
+public import PackageModel
 
 extension ResolvedModule {
     public static func mock(
@@ -35,7 +35,6 @@ extension ResolvedModule {
             dependencies: deps.map { .module($0, conditions: conditions) },
             defaultLocalization: nil,
             supportedPlatforms: [],
-            platformConstraint: .all,
             platformVersionProvider: .init(implementation: .minimumDeploymentTargetDefault)
         )
     }

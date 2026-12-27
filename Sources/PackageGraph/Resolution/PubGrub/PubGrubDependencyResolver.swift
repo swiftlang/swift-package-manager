@@ -10,14 +10,13 @@
 //
 //===----------------------------------------------------------------------===//
 
-import Basics
+public import Basics
 import _Concurrency
 import Dispatch
 import class Foundation.NSLock
 import OrderedCollections
-import PackageModel
-
-import struct TSCUtility.Version
+public import PackageModel
+public import struct TSCUtility.Version
 
 /// The solver that is able to transitively resolve a set of package constraints
 /// specified by a root package.
@@ -40,13 +39,11 @@ public struct PubGrubDependencyResolver {
         public private(set) var incompatibilities: [DependencyResolutionNode: [Incompatibility]] = [:]
 
         /// The resolver's own accumulated view of enabled traits per package, fed incrementally by
-        /// `addIncompatibility` as the resolver itself discovers each parent's request. A single
-        /// `DependencyResolutionNode` only ever carries whichever parent edge constructed it,
-        /// namely the traits that parent enabled on the dependency; this map represents the unified
-        /// trait enablement for a given package.
-        private var enabledTraitsMap = EnabledTraitsMap()
+        /// `addIncompatibility` and `requestTraits` as the resolver discovers each parent's request.
+        /// A single `DependencyResolutionNode` only ever carries whichever parent edge constructed it.
+        private let traitRequests: TraitRequests
 
-        /// Already-decided packages whose `enabledTraitsMap` entry changed *after* they were
+        /// Already-decided packages whose `traitRequests` entry changed *after* they were
         /// decided - detected inline in `addIncompatibility`, the instant a new request for an
         /// already-decided package's traits arrives.
         public var decisionsToRepair: Set<DependencyResolutionNode> = []
@@ -58,29 +55,13 @@ public struct PubGrubDependencyResolver {
 
         init(root: DependencyResolutionNode,
              overriddenPackages: [PackageReference: (version: BoundVersion, products: ProductFilter)] = [:],
+             traitRequests: TraitRequests = TraitRequests(),
              solution: PartialSolution = PartialSolution())
         {
             self.root = root
             self.overriddenPackages = overriddenPackages
+            self.traitRequests = traitRequests
             self.solution = solution
-        }
-
-        /// The traits to resolve a package with, including an outstanding request for that
-        /// package's defaults.
-        ///
-        /// Reading `enabledTraitsMap` directly hides that request behind any named traits, and a
-        /// dependency reachable only through a default trait is then never derived. The request
-        /// stays an unexpanded marker because expanding it needs the package's manifest. Callers
-        /// must already hold `lock`.
-        private func resolutionTraits(for identity: PackageIdentity) -> EnabledTraits {
-            let named = self.enabledTraitsMap[identity]
-            guard !named.contains("default"),
-                  let defaultSetter = self.enabledTraitsMap[defaultSettersFor: identity]?.first
-            else {
-                return named
-            }
-
-            return named.union(EnabledTraits(["default"], setBy: defaultSetter))
         }
 
         func addIncompatibility(_ incompatibility: Incompatibility, at location: LogLocation) {
@@ -89,17 +70,7 @@ public struct PubGrubDependencyResolver {
                     // Pre-resolution computation ensures we already handled root package dependency requests,
                     // and therefore should not need repairs.
                     if !package.package.kind.isRoot {
-                        let identity = package.package.identity
-                        let previousDecisionEnabledTraits = self.resolutionTraits(for: identity)
-                        self.enabledTraitsMap[identity] = package.enabledTraits
-                        let currentEnabledTraits = self.resolutionTraits(for: identity)
-                        // If a decision has already been made for this package but a change in enabled traits
-                        // is detected, flag it so the resolver can repair the shape of the package graph below
-                        // it (if applicable due to trait-guarded dependencies).
-                        if !currentEnabledTraits.isSubset(of: previousDecisionEnabledTraits)
-                        {
-                            self.decisionsToRepair.formUnion(self.solution.decisions(for: identity))
-                        }
+                        self.recordTraits(package.enabledTraits, for: package.package.identity)
                     }
                     if let incompats = self.incompatibilities[package] {
                         if !incompats.contains(incompatibility) {
@@ -109,6 +80,24 @@ public struct PubGrubDependencyResolver {
                         self.incompatibilities[package] = [incompatibility]
                     }
                 }
+            }
+        }
+
+        /// Records a request for a package's traits that may not come with a dependency on it.
+        func requestTraits(_ request: PackageContainerConstraint) {
+            guard !request.package.kind.isRoot else { return }
+            self.lock.withLock {
+                self.recordTraits(request.enabledTraits, for: request.package.identity)
+            }
+        }
+
+        /// Callers must already hold `lock`.
+        private func recordTraits(_ traits: EnabledTraits, for identity: PackageIdentity) {
+            // If a decision has already been made for this package but a change in enabled traits
+            // is detected, flag it so the resolver can repair the shape of the package graph below
+            // it (if applicable due to trait-guarded dependencies).
+            if self.traitRequests.record(traits, for: identity) {
+                self.decisionsToRepair.formUnion(self.solution.decisions(for: identity))
             }
         }
 
@@ -129,12 +118,13 @@ public struct PubGrubDependencyResolver {
         /// discovered and loaded).
         func enabledTraits(for node: DependencyResolutionNode) -> EnabledTraits {
             self.lock.withLock {
-                self.resolutionTraits(for: node.package.identity)
+                self.traitRequests.traits(for: node.package.identity)
             }
         }
 
         func decide(_ node: DependencyResolutionNode, at version: Version) {
             let term = Term(node, .exact(version))
+
             self.lock.withLock {
                 assert(term.isValidDecision(for: self.solution))
                 self.solution.decide(node, at: version)
@@ -226,8 +216,39 @@ public struct PubGrubDependencyResolver {
         self.delegate = delegate
     }
 
+    public struct ResolutionResult {
+        public var bindings: [DependencyResolverBinding]
+        public var multipleMajorVersionPackages: [PackageReference: Set<Version>]
+
+        public init(bindings: [DependencyResolverBinding], multipleMajorVersionPackages: [PackageReference: Set<Version>]) {
+            self.bindings = bindings
+            self.multipleMajorVersionPackages = multipleMajorVersionPackages
+        }
+
+        public init() {
+            self.bindings = []
+            self.multipleMajorVersionPackages = [:]
+        }
+
+        public func majorVersionForIdentity(_ pkg: PackageReference) -> Version? {
+            let baseIdentity = pkg.identityWithoutMajor()
+            guard let versions = self.multipleMajorVersionPackages[pkg.identityWithoutMajor()] else {
+                return nil
+            }
+
+            for version in versions {
+                let possibleMatch = baseIdentity.scoped(toMajor: version.major)
+                if possibleMatch == pkg {
+                    return version
+                }
+            }
+
+            return nil
+        }
+    }
+
     /// Execute the resolution algorithm to find a valid assignment of versions.
-    public func solve(constraints: [Constraint]) async -> Result<[DependencyResolverBinding], Error> {
+    public func solve(constraints: [Constraint]) async -> Result<ResolutionResult, Error> {
         // the graph resolution root
         let root: DependencyResolutionNode
         if constraints.count == 1, let constraint = constraints.first, constraint.package.kind.isRoot {
@@ -245,9 +266,44 @@ public struct PubGrubDependencyResolver {
         }
 
         do {
-            // strips state
-            let bindings = try await self.solve(root: root, constraints: constraints).bindings
-            return .success(bindings)
+            let (bindings, state) = try await self.solve(root: root, constraints: constraints)
+            // With edge scoping on (see `scopedToHighestMajor`) every major-bucketed dependency was already rewritten to
+            // its `pkg@M` identity, so group the scoped bindings by their base package. With the prototype off nothing is
+            // scoped and this is empty.
+            let scopedVersions = bindings.filter({
+                $0.package.identity != $0.package.identity.withoutMajor()
+            }).reduce(into: [PackageReference: Set<Version>]()) { multiMajors, binding in
+                if case let .version(version) = binding.boundVersion {
+                    multiMajors[binding.package.identityWithoutMajor(), default: []].insert(version)
+                }
+            }
+
+            // Every versioned dependency is scoped to `pkg@M` for the solver's benefit, but only a package that actually
+            // resolved to two or more distinct majors is a multiple-major-version package. Narrow the result to those...
+            let resolvedMajorVersions: [PackageReference: Set<Version>] = scopedVersions.filter {
+                Set($0.value.map(\.major)).count > 1
+            }
+
+            // ...and give every other scoped binding its plain identity back, so pins, checkouts and workspace state treat
+            // it as an ordinary package. Scoped identities then outlive the solver only for flagged packages.
+            let normalizedBindings: [DependencyResolverBinding] = !PackageContainerConstraint.scopesToHighestMajor
+                ? bindings
+                : bindings.map { binding in
+                    let isScoped = binding.package.identity != binding.package.identity.withoutMajor()
+                    guard isScoped, resolvedMajorVersions[binding.package.identityWithoutMajor()] == nil else {
+                        return binding
+                    }
+                    return DependencyResolverBinding(
+                        package: binding.package.identityWithoutMajor(),
+                        boundVersion: binding.boundVersion,
+                        products: binding.products,
+                        traits: binding.traits
+                    )
+                }
+
+            let result = ResolutionResult(bindings: normalizedBindings, multipleMajorVersionPackages: resolvedMajorVersions)
+
+            return .success(result)
         } catch {
             // If version solving failing, build the user-facing diagnostic.
             if let pubGrubError = error as? PubGrubError, let rootCause = pubGrubError.rootCause, let incompatibilities = pubGrubError.incompatibilities {
@@ -271,9 +327,13 @@ public struct PubGrubDependencyResolver {
     /// Find a set of dependencies that fit the given constraints. If dependency
     /// resolution is unable to provide a result, an error is thrown.
     /// - Warning: It is expected that the root package reference has been set  before this is called.
-    internal func solve(root: DependencyResolutionNode, constraints: [Constraint]) async throws -> (bindings: [DependencyResolverBinding], state: State) {
+    internal func solve(
+        root: DependencyResolutionNode,
+        constraints: [Constraint],
+        traitRequests: TraitRequests = TraitRequests()
+    ) async throws -> (bindings: [DependencyResolverBinding], state: State) {
         // first process inputs
-        let inputs = try await self.processInputs(root: root, with: constraints)
+        let inputs = try await self.processInputs(root: root, with: constraints, traitRequests: traitRequests)
 
         // Promote workspace-prefetched containers, filtering out overridden packages.
         self.provider.promoteWarmContainers(excluding: inputs.overriddenPackages.keys)
@@ -297,7 +357,7 @@ public struct PubGrubDependencyResolver {
             self.provider.prefetch(containers: prefetchSet)
         }
 
-        let state = State(root: root, overriddenPackages: inputs.overriddenPackages)
+        let state = State(root: root, overriddenPackages: inputs.overriddenPackages, traitRequests: traitRequests)
 
         // Decide root at v1.
         state.decide(state.root, at: "1.0.0")
@@ -311,6 +371,12 @@ public struct PubGrubDependencyResolver {
         }
 
         try await self.run(state: state)
+
+        // A package can ask an overridden package for traits it wasn't expanded with. Resolve again
+        // with every request seen so far.
+        if traitRequests.isOutgrown {
+            return try await self.solve(root: root, constraints: constraints, traitRequests: traitRequests)
+        }
 
         let decisions = state.solution.assignments.filter(\.isDecision)
         var flattenedAssignments: [PackageReference: (binding: BoundVersion, products: ProductFilter, traits: Set<String>)] = [:]
@@ -387,7 +453,8 @@ public struct PubGrubDependencyResolver {
 
     private func processInputs(
         root: DependencyResolutionNode,
-        with constraints: [Constraint]
+        with constraints: [Constraint],
+        traitRequests: TraitRequests
     ) async throws -> (
         overriddenPackages: [PackageReference: (version: BoundVersion, products: ProductFilter)],
         rootIncompatibilities: [Incompatibility]
@@ -407,6 +474,13 @@ public struct PubGrubDependencyResolver {
         // Some of these might be overridden as we discover local and branch-based references.
         var versionBasedDependencies = OrderedCollections.OrderedDictionary<DependencyResolutionNode, [VersionBasedConstraint]>()
 
+        // Expand each overridden package with every parent's request for its traits, not just the
+        // first request to reach it.
+        traitRequests.startPass()
+        for constraint in constraints {
+            traitRequests.record(constraint)
+        }
+
         // Process unversioned constraints in first phase. We go through all of the unversioned packages
         // and collect them and their dependencies. This gives us the complete list of unversioned
         // packages in the graph since unversioned packages can only be referred by other
@@ -425,6 +499,9 @@ public struct PubGrubDependencyResolver {
                 overriddenPackages[constraint.package] = (version: .unversioned, products: constraint.products)
             }
 
+            let traits = constraint.package.kind.isRoot ?
+                constraint.enabledTraits :
+                traitRequests.expansionTraits(for: constraint.package.identity)
             for node in constraint.nodes() {
                 // Process dependencies of this package.
                 //
@@ -440,9 +517,14 @@ public struct PubGrubDependencyResolver {
                     )
                 }
 
+                for request in try await container.underlying.getDependencyTraitRequests(at: .unversioned, traits) {
+                    traitRequests.record(request)
+                }
                 for dependency in try await container.underlying
-                    .getUnversionedDependencies(productFilter: node.productFilter, node.enabledTraits)
+                    .getUnversionedDependencies(productFilter: node.productFilter, traits)
                 {
+                    // Covers containers that don't implement `getDependencyTraitRequests`.
+                    traitRequests.record(dependency)
                     if let versionedBasedConstraints = VersionBasedConstraint.constraints(dependency) {
                         for constraint in versionedBasedConstraints {
                             versionBasedDependencies[node, default: []].append(constraint)
@@ -511,16 +593,26 @@ public struct PubGrubDependencyResolver {
                 overriddenPackages[package] = (version: .revision(revision), products: constraint.products)
             }
 
+            let traits = traitRequests.expansionTraits(for: package.identity)
+            for request in try await container.underlying.getDependencyTraitRequests(at: .revision(revisionForDependencies), traits) {
+                traitRequests.record(request)
+            }
             for node in constraint.nodes() {
                 var unprocessedDependencies = try await container.underlying.getDependencies(
                     at: revisionForDependencies,
                     productFilter: constraint.products,
-                    node.enabledTraits
+                    traits
                 )
+                // Covers containers that don't implement `getDependencyTraitRequests`.
+                for dependency in unprocessedDependencies {
+                    traitRequests.record(dependency)
+                }
                 if let sharedRevision = node.revisionLock(revision: revision) {
                     unprocessedDependencies.append(sharedRevision)
                 }
                 for dependency in unprocessedDependencies {
+                    // Resolve a multi-major range to its highest major's scoped package (see `scopedToHighestMajor`).
+                    let dependency = dependency.scopedToHighestMajor()
                     switch dependency.requirement {
                     case .versionSet(let req):
                         for node in dependency.nodes() {
@@ -542,6 +634,8 @@ public struct PubGrubDependencyResolver {
         // At this point, we should be left with only version-based requirements in our constraints
         // list. Add them to our version-based dependency list.
         for constraint in constraints {
+            // Resolve a multi-major range to its highest major's scoped package (see `scopedToHighestMajor`).
+            let constraint = constraint.scopedToHighestMajor()
             switch constraint.requirement {
             case .versionSet(let req):
                 for node in constraint.nodes() {
@@ -601,6 +695,7 @@ public struct PubGrubDependencyResolver {
                 for incompatibility in incompatibilities {
                     state.addIncompatibility(incompatibility, at: .decisionMaking)
                 }
+                try await self.requestDependencyTraits(of: repairNode, at: version, in: container, state: state)
             } else {
                 // If decision making determines that no more decisions are to be
                 // made, it returns nil to signal that version solving is done.
@@ -717,7 +812,10 @@ public struct PubGrubDependencyResolver {
                 if mostRecentTerm == term {
                     difference = mostRecentSatisfier?.term.difference(with: term)
                     if let difference {
-                        previousSatisfierLevel = max(previousSatisfierLevel, try state.solution.satisfier(for: difference.inverse).decisionLevel)
+                        previousSatisfierLevel = max(
+                            previousSatisfierLevel,
+                            try state.solution.satisfier(for: difference.inverse).decisionLevel
+                        )
                     }
                 }
             }
@@ -834,43 +932,67 @@ public struct PubGrubDependencyResolver {
         // at this point the container is cached
         let container = try self.provider.getCachedContainer(for: pkgTerm.node.package)
 
-        // Get the best available version for this package.
-        guard let version = try await container.getBestAvailableVersion(for: pkgTerm) else {
-            state.addIncompatibility(try Incompatibility(pkgTerm, root: state.root, cause: .noAvailableVersion), at: .decisionMaking)
-            return pkgTerm.node
-        }
+        return try await makeDecisionForTerm(pkgTerm)
 
-        // Add all of this version's dependencies as incompatibilities.
-        let depIncompatibilities = try await container.incompatibilites(
-            at: version,
-            node: pkgTerm.node,
-            overriddenPackages: state.overriddenPackages,
-            root: state.root,
-            enabledTraits: state.enabledTraits(for: pkgTerm.node)
-        )
-
-        var haveConflict = false
-        for incompatibility in depIncompatibilities {
-            // Add the incompatibility to our partial solution.
-            state.addIncompatibility(incompatibility, at: .decisionMaking)
-
-            // Check if this incompatibility will satisfy the solution.
-            haveConflict = haveConflict || incompatibility.terms.allSatisfy {
-                // We only need to check if the terms other than this package
-                // are satisfied because we _know_ that the terms matching
-                // this package will be satisfied if we make this version
-                // as a decision.
-                $0.node == pkgTerm.node || state.solution.satisfies($0)
+        func makeDecisionForTerm(_ term: Term) async throws -> DependencyResolutionNode {
+            guard let version = try await container.getBestAvailableVersion(for: term) else {
+                state.addIncompatibility(try Incompatibility(term, root: state.root, cause: .noAvailableVersion), at: .decisionMaking)
+                return term.node
             }
-        }
 
-        // Decide this version if there was no conflict with its dependencies.
-        if !haveConflict {
-            self.delegate?.didResolve(term: pkgTerm, version: version, duration: start.distance(to: .now()))
-            state.decide(pkgTerm.node, at: version)
-        }
+            // Add all of this version's dependencies as incompatibilities.
+            let depIncompatibilities = try await container.incompatibilites(
+                at: version,
+                node: term.node,
+                overriddenPackages: state.overriddenPackages,
+                root: state.root,
+                enabledTraits: state.enabledTraits(for: term.node)
+            )
 
-        return pkgTerm.node
+            var haveConflict = false
+            for incompatibility in depIncompatibilities {
+                // Add the incompatibility to our partial solution.
+                state.addIncompatibility(incompatibility, at: .decisionMaking)
+
+                // Check if this incompatibility will satisfy the solution.
+                haveConflict = haveConflict || incompatibility.terms.allSatisfy {
+                    // We only need to check if the terms other than this package
+                    // are satisfied because we _know_ that the terms matching
+                    // this package will be satisfied if we make this version
+                    // as a decision.
+                    $0.node == term.node || state.solution.satisfies($0)
+                }
+            }
+
+            // Decide this version if there was no conflict with its dependencies.
+            if !haveConflict {
+                self.delegate?.didResolve(term: term, version: version, duration: start.distance(to: .now()))
+                state.decide(term.node, at: version)
+                try await self.requestDependencyTraits(of: pkgTerm.node, at: version, in: container, state: state)
+                if term.node.package.identity != term.node.package.identity.withoutMajor() {
+                    MultiMajorVersions.log("[MultiMajor][1-Resolution] decided '\(term.node.package.identity)' -> \(version)")
+                }
+            }
+
+            return term.node
+        }
+    }
+
+    /// Records the traits a decided package asks of every dependency it declares, including the
+    /// overridden ones and the ones it doesn't use, none of which reach its incompatibilities.
+    private func requestDependencyTraits(
+        of node: DependencyResolutionNode,
+        at version: Version,
+        in container: PubGrubPackageContainer,
+        state: State
+    ) async throws {
+        let requests = try await container.underlying.getDependencyTraitRequests(
+            at: .version(version),
+            state.enabledTraits(for: node)
+        )
+        for request in requests {
+            state.requestTraits(request)
+        }
     }
 }
 
@@ -926,7 +1048,10 @@ extension PubGrubDependencyResolver {
         }
 
         internal static func constraints(_ constraint: Constraint) -> [VersionBasedConstraint]? {
-            switch constraint.requirement {
+            // Resolve a multi-major range to its highest major's scoped package (see `scopedToHighestMajor`).
+            let constraint = constraint.scopedToHighestMajor()
+            // `return` is explicit now that the body is more than a single switch expression.
+            return switch constraint.requirement {
             case .versionSet(let req):
                 constraint.nodes().map { VersionBasedConstraint(node: $0, req: req) }
             case .revision:
@@ -951,6 +1076,108 @@ private extension PackageRequirement {
             false
         case .revision:
             true
+        }
+    }
+}
+
+extension PackageReference {
+    public func scoped(toMajor major: Int) -> PackageReference {
+        PackageReference(identity: .plain("\(self.identity)@\(major)"), kind: self.kind, name: self.deprecatedName)
+    }
+
+    public func identityWithoutMajor() -> PackageReference {
+        // Without the multiple-major-versions prototype there are no major-scoped identities to strip.
+        guard MultiMajorVersions.isEnabled else { return self }
+        if let genericId = self.identity.description.components(separatedBy: "@").first
+        {
+            let packageId = PackageIdentity.plain(genericId)
+            return PackageReference(identity: packageId, kind: self.kind, name: self.deprecatedName)
+        }
+
+        return self
+    }
+}
+
+extension PackageIdentity {
+    public func withoutMajor() -> PackageIdentity {
+        // Without the multiple-major-versions prototype there are no major-scoped identities to strip.
+        guard MultiMajorVersions.isEnabled else { return self }
+        if let genericId = self.description.components(separatedBy: "@").first
+        {
+            return PackageIdentity.plain(genericId)
+        }
+
+        return self
+    }
+
+    public func getMajor() -> String {
+        guard MultiMajorVersions.isEnabled else { return "" }
+        let parts = self.description.components(separatedBy: "@")
+        if parts.count == 2 {
+            return parts[1]
+        }
+        return ""
+    }
+}
+
+extension PubGrubDependencyResolver {
+    /// Every parent's request for each package's traits, unified across the passes of one `solve`.
+    ///
+    /// Not thread-safe on its own: `State` reads and writes it under its lock, and `processInputs`
+    /// runs before any `State` exists.
+    final class TraitRequests {
+        private var map = EnabledTraitsMap()
+
+        /// The traits this pass expanded each overridden package with.
+        private var expanded: [PackageIdentity: EnabledTraits] = [:]
+
+        /// Records a parent's request for a package's traits, returning whether they grew.
+        func record(_ traits: EnabledTraits, for identity: PackageIdentity) -> Bool {
+            let previous = self.traits(for: identity)
+            self.map[identity] = traits
+            return !self.traits(for: identity).isSubset(of: previous)
+        }
+
+        @discardableResult
+        func record(_ request: PackageContainerConstraint) -> Bool {
+            guard !request.package.kind.isRoot else { return false }
+            return self.record(request.enabledTraits, for: request.package.identity)
+        }
+
+        /// The traits to resolve a package with, including an outstanding request for that
+        /// package's defaults.
+        ///
+        /// Reading the map directly hides that request behind any named traits, and a dependency
+        /// reachable only through a default trait is then never derived. The request stays an
+        /// unexpanded marker because expanding it needs the package's manifest.
+        func traits(for identity: PackageIdentity) -> EnabledTraits {
+            let named = self.map[identity]
+            guard !named.contains("default"),
+                  let defaultSetter = self.map[defaultSettersFor: identity]?.first
+            else {
+                return named
+            }
+
+            return named.union(EnabledTraits(["default"], setBy: defaultSetter))
+        }
+
+        /// The traits to expand an overridden package with, remembered for `isOutgrown`.
+        func expansionTraits(for identity: PackageIdentity) -> EnabledTraits {
+            let traits = self.traits(for: identity)
+            self.expanded[identity] = traits
+            return traits
+        }
+
+        /// Forgets the previous pass's expansions, keeping every request.
+        func startPass() {
+            self.expanded = [:]
+        }
+
+        /// Whether an overridden package has been asked for traits this pass didn't expand it with.
+        var isOutgrown: Bool {
+            self.expanded.contains { identity, traits in
+                self.traits(for: identity) != traits
+            }
         }
     }
 }

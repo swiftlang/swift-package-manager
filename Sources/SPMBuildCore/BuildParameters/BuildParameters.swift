@@ -10,10 +10,10 @@
 //
 //===----------------------------------------------------------------------===//
 
-import Basics
-import class Foundation.ProcessInfo
-import PackageModel
-import PackageGraph
+public import Basics
+public import class Foundation.ProcessInfo
+public import PackageModel
+public import PackageGraph
 import TSCBasic
 
 public struct BuildParameters: Encodable {
@@ -106,6 +106,8 @@ public struct BuildParameters: Encodable {
     var currentPlatform: PackageModel.Platform {
         if self.triple.isDarwin() {
             switch self.triple.darwinPlatform {
+            case .macOS:
+                return .macOS
             case .iOS(.catalyst):
                 return .macCatalyst
             case .iOS(.device), .iOS(.simulator):
@@ -114,8 +116,13 @@ public struct BuildParameters: Encodable {
                 return .tvOS
             case .watchOS:
                 return .watchOS
-            case .macOS, nil:
-                return .macOS
+            case .visionOS:
+                return .visionOS
+            case .driverKit:
+                return .driverKit
+            case .Firmware, nil:
+                // Don't silently treat Apple platforms we don't model as macOS.
+                return .custom(name: self.triple.osNameUnversioned, oldestSupportedVersion: .unknown)
             }
         } else if self.triple.isAndroid() {
             return .android

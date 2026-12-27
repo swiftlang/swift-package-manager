@@ -16,6 +16,7 @@ import PackageModel
 import PackageLoading
 @testable import PackageRegistry
 import _InternalTestSupport
+import Testing
 import XCTest
 
 import struct TSCUtility.Version
@@ -312,9 +313,14 @@ final class RegistryDownloadsManagerTests: XCTestCase {
         XCTAssertNotEqual(key("http://localhost/registry"), key("https://localhost/registry"))
         XCTAssertNotEqual(key("http://localhost/registry"), key("http://localhost/other"))
 
+        XCTAssertNotEqual(
+            key("https://codeberg.org/api/packages/Cyberbeni/swift"),
+            key("https://codeberg.org/api/packages/1793456998_3860779591/swift")
+        )
+
         // a host too long to label with stays under the path length limits
         let longHost = String(repeating: "a", count: 250)
-        XCTAssertEqual(key("http://\(longHost)").utf8.count, 8)
+        XCTAssertEqual(key("http://\(longHost)").utf8.count, 32)
     }
 
     func testConcurrency() async throws {
@@ -415,6 +421,43 @@ final class RegistryDownloadsManagerTests: XCTestCase {
                 XCTAssertEqual(results[packageVersion], expectedPath)
             }
         }
+    }
+}
+
+struct RegistryDownloadsManagerLookupTests {
+    @Test
+    func lookupRetriesAfterFailureAndReset() async throws {
+        let observability = ObservabilitySystem.makeForTesting()
+        let fs = InMemoryFileSystem()
+        let registry = MockRegistry(
+            filesystem: fs,
+            identityResolver: DefaultIdentityResolver(),
+            checksumAlgorithm: MockHashAlgorithm(),
+            fingerprintStorage: MockPackageFingerprintStorage(),
+            signingEntityStorage: MockPackageSigningEntityStorage()
+        )
+        let manager = RegistryDownloadsManager(
+            fileSystem: fs,
+            path: AbsolutePath.root.appending(components: "registry", "downloads"),
+            cachePath: .none,
+            registryClient: registry.registryClient,
+            delegate: nil
+        )
+
+        let package: PackageIdentity = .plain("test.\(UUID().uuidString)")
+        let packageVersion: Version = "1.0.0"
+        let lookup = { try await manager.lookup(package: package, version: packageVersion, observabilityScope: observability.topScope) }
+
+        await #expect(throws: RegistryError.self) { try await lookup() }
+
+        let packageSource = InMemoryRegistryPackageSource(fileSystem: fs, path: .root.appending(components: "registry", "server", package.description))
+        try packageSource.writePackageContent()
+        registry.addPackage(identity: package, versions: [packageVersion], source: packageSource)
+
+        #expect(fs.isDirectory(try await lookup()))
+
+        manager.reset(observabilityScope: observability.topScope)
+        #expect(fs.isDirectory(try await lookup()))
     }
 }
 

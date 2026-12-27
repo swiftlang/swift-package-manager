@@ -11,24 +11,24 @@
 //===----------------------------------------------------------------------===//
 
 @_spi(ProcessEnvironmentBlockShim)
-import Basics
-import Dispatch
+public import Basics
+public import Dispatch
 import class Foundation.NSLock
 import class Foundation.ProcessInfo
 
 import struct PackageModel.CanonicalPackageURL
 
-import struct TSCBasic.ByteString
-import protocol TSCBasic.DiagnosticLocation
-import struct TSCBasic.FileInfo
-import enum TSCBasic.FileMode
-import struct TSCBasic.FileSystemError
-import class Basics.AsyncProcess
-import struct Basics.AsyncProcessResult
-import struct TSCBasic.RegEx
+public import struct TSCBasic.ByteString
+public import protocol TSCBasic.DiagnosticLocation
+public import struct TSCBasic.FileInfo
+public import enum TSCBasic.FileMode
+public import struct TSCBasic.FileSystemError
+public import class Basics.AsyncProcess
+public import struct Basics.AsyncProcessResult
+public import struct TSCBasic.RegEx
 
-import protocol TSCUtility.DiagnosticLocationProviding
-import enum TSCUtility.Git
+public import protocol TSCUtility.DiagnosticLocationProviding
+public import enum TSCUtility.Git
 
 // MARK: - GitShellHelper
 
@@ -480,7 +480,8 @@ public final class GitRepository: Repository, WorkingCheckout {
         ///
         /// - Returns; The hash, or nil if the identifier is invalid.
         init?<C: Collection>(asciiBytes bytes: C) where C.Iterator.Element == UInt8 {
-            if bytes.count != 40 {
+            // 40 characters for SHA-1 repositories, 64 for SHA-256.
+            if bytes.count != 40 && bytes.count != 64 {
                 return nil
             }
             for byte in bytes {
@@ -1246,15 +1247,15 @@ public final class GitRepository: Repository, WorkingCheckout {
         //   `mode type hash\tname`
         //
         // where `mode` is the 6-byte octal file mode, `type` is a 4-byte or 6-byte
-        // type ("blob", "tree", "commit"), `hash` is the hash, and the remainder of
-        // the entry is the file name.
+        // type ("blob", "tree", "commit"), `hash` is the 40-byte (SHA-1) or 64-byte
+        // (SHA-256) hash, and the remainder of the entry is the file name.
         let expectedBytesCount = 6 + 1 + 4 + 1 + 40 + 1
         guard bytes.count > expectedBytesCount,
               bytes[6] == UInt8(ascii: " "),
               // Search for the second space since `type` is of variable length.
               let secondSpace = bytes[6 + 1 ..< bytes.endIndex].firstIndex(of: UInt8(ascii: " ")),
               bytes[secondSpace] == UInt8(ascii: " "),
-              bytes[secondSpace + 1 + 40] == UInt8(ascii: "\t")
+              let tab = bytes[(secondSpace + 1)...].firstIndex(of: UInt8(ascii: "\t"))
         else {
             throw GitInterfaceError.malformedResponse("unexpected tree entry '\(String(decoding: bytes, as: UTF8.self))'")
         }
@@ -1264,8 +1265,8 @@ public final class GitRepository: Repository, WorkingCheckout {
             (acc << 3) | (Int(char) - Int(UInt8(ascii: "0")))
         }
         guard let type = Tree.Entry.EntryType(mode: mode),
-              let hash = Hash(asciiBytes: bytes[(secondSpace + 1) ..< (secondSpace + 1 + 40)]),
-              let name = ByteString(bytes[(secondSpace + 1 + 40 + 1) ..< bytes.count]).validDescription
+              let hash = Hash(asciiBytes: bytes[(secondSpace + 1) ..< tab]),
+              let name = ByteString(bytes[(tab + 1) ..< bytes.count]).validDescription
         else {
             throw GitInterfaceError.malformedResponse("unexpected tree entry '\(String(decoding: bytes, as: UTF8.self))'")
         }

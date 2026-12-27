@@ -10,7 +10,7 @@
 //
 //===----------------------------------------------------------------------===//
 
-import Basics
+public import Basics
 import TSCUtility
 
 @available(*, deprecated, renamed: "Module")
@@ -29,6 +29,7 @@ public class Module {
         case plugin
         case snippet
         case `macro`
+        case prebuilt
     }
 
     /// A reference to a product from a module dependency.

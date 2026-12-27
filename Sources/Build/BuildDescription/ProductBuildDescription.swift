@@ -10,17 +10,17 @@
 //
 //===----------------------------------------------------------------------===//
 
-import Basics
-import PackageGraph
+public import Basics
+public import PackageGraph
 
 @_spi(SwiftPMInternal)
-import PackageModel
+public import PackageModel
 
 import OrderedCollections
-import SPMBuildCore
+public import SPMBuildCore
 import TSCUtility
 
-import struct TSCBasic.SortedArray
+public import struct TSCBasic.SortedArray
 
 /// The build description for a product.
 public final class ProductBuildDescription: SPMBuildCore.ProductBuildDescription {
@@ -423,15 +423,6 @@ public final class ProductBuildDescription: SPMBuildCore.ProductBuildDescription
             })
             flags += frameworks.flatMap { ["-framework", $0] }
         }
-
-        // Prebuilt libraries.
-        let prebuiltLibPaths = OrderedSet(self.staticTargets.reduce([]) {
-            $0 + self.buildParameters.createScope(for: $1).evaluate(.PREBUILT_LIBRARY_PATHS)
-        })
-        let prebuiltLibraries = OrderedSet(self.staticTargets.reduce([]) {
-            $0 + self.buildParameters.createScope(for: $1).evaluate(.PREBUILT_LIBRARIES)
-        })
-        flags += prebuiltLibPaths.flatMap({ ["-L", $0] }) + prebuiltLibraries.map({ "-l" + $0 })
 
         for target in self.staticTargets {
             let scope = self.buildParameters.createScope(for: target)
