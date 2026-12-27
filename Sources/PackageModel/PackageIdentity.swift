@@ -19,10 +19,15 @@ public struct PackageIdentity: CustomStringConvertible, Sendable {
     /// A textual representation of this instance.
     public let description: String
 
+    /// The case-folded description, which equality, ordering, and hashing are based on.
+    private let foldedDescription: String
+
     /// Creates a package identity from a string.
     /// - Parameter value: A string used to identify a package.
     init(_ value: String) {
         self.description = value
+        self.foldedDescription = value.decomposedStringWithCanonicalMapping
+            .folding(options: .caseInsensitive, locale: nil)
     }
 
     /// Creates a package identity from a URL.
@@ -35,13 +40,13 @@ public struct PackageIdentity: CustomStringConvertible, Sendable {
     /// - Parameter urlString: The package's URL.
     // FIXME: deprecate this
     public init(urlString: String) {
-        self.description = PackageIdentityParser(urlString).description
+        self.init(PackageIdentityParser(urlString).description)
     }
 
     /// Creates a package identity from a file path.
     /// - Parameter path: An absolute path to the package.
     public init(path: Basics.AbsolutePath) {
-        self.description = PackageIdentityParser(path.pathString).description
+        self.init(PackageIdentityParser(path.pathString).description)
     }
 
     /// Creates a plain package identity for a root package
@@ -87,26 +92,18 @@ public struct PackageIdentity: CustomStringConvertible, Sendable {
 }
 
 extension PackageIdentity: Equatable, Comparable {
-    private func compare(to other: PackageIdentity) -> ComparisonResult {
-        self.description.caseInsensitiveCompare(other.description)
-    }
-
     public static func == (lhs: PackageIdentity, rhs: PackageIdentity) -> Bool {
-        lhs.compare(to: rhs) == .orderedSame
+        lhs.foldedDescription == rhs.foldedDescription
     }
 
     public static func < (lhs: PackageIdentity, rhs: PackageIdentity) -> Bool {
-        lhs.compare(to: rhs) == .orderedAscending
-    }
-
-    public static func > (lhs: PackageIdentity, rhs: PackageIdentity) -> Bool {
-        lhs.compare(to: rhs) == .orderedDescending
+        lhs.foldedDescription < rhs.foldedDescription
     }
 }
 
 extension PackageIdentity: Hashable {
     public func hash(into hasher: inout Hasher) {
-        hasher.combine(self.description.lowercased())
+        hasher.combine(self.foldedDescription)
     }
 }
 
