@@ -19,7 +19,6 @@ public import PackageGraph
 public import PackageLoading
 import PackageModel
 public import SPMBuildCore
-import Synchronization
 public import TSCBasic
 
 #if USE_IMPL_ONLY_IMPORTS
@@ -203,7 +202,9 @@ public class BuildPlan: SPMBuildCore.BuildPlan {
     /// Cache for pkgConfig flags. Guarded by a lock because it can be queried
     /// concurrently from multiple tasks, e.g. when emitting API baselines for
     /// several modules at once.
-    private let pkgConfigCache = Mutex<[SystemLibraryModule: (cFlags: [String], libs: [String])]>([:])
+    // Module equality is based on object identity. The graph retains the modules
+    // for the lifetime of the plan; ObjectIdentifier is also Sendable.
+    private let pkgConfigCache = ThreadSafeKeyValueStore<ObjectIdentifier, (cFlags: [String], libs: [String])>()
 
     /// Cache for library information.
     var externalLibrariesCache = [BinaryModule: [LibraryInfo]]()
@@ -624,11 +625,7 @@ public class BuildPlan: SPMBuildCore.BuildPlan {
 
     /// Get pkgConfig arguments for a system library target.
     func pkgConfig(for target: SystemLibraryModule) throws -> (cFlags: [String], libs: [String]) {
-        try self.pkgConfigCache.withLock { cache in
-            if let flags = cache[target] {
-                return flags
-            }
-
+        try self.pkgConfigCache.memoize(ObjectIdentifier(target)) {
             let results = try pkgConfigArgs(
                 for: target,
                 pkgConfigDirectories: self.destinationBuildParameters.pkgConfigDirectories,
@@ -645,9 +642,7 @@ public class BuildPlan: SPMBuildCore.BuildPlan {
                 libs.append(contentsOf: result.libs)
             }
 
-            let result = (cFlags: Array(cFlags), libs: libs)
-            cache[target] = result
-            return result
+            return (cFlags: Array(cFlags), libs: libs)
         }
     }
 
