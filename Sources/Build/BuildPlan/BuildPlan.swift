@@ -199,8 +199,12 @@ public class BuildPlan: SPMBuildCore.BuildPlan {
     @_spi(SwiftPMInternal)
     public private(set) var derivedTestTargetsMap: [ResolvedProduct.ID: [ResolvedModule]] = [:]
 
-    /// Cache for pkgConfig flags.
-    private var pkgConfigCache = [SystemLibraryModule: (cFlags: [String], libs: [String])]()
+    /// Cache for pkgConfig flags. Guarded by a lock because it can be queried
+    /// concurrently from multiple tasks, e.g. when emitting API baselines for
+    /// several modules at once.
+    // Module equality is based on object identity. The graph retains the modules
+    // for the lifetime of the plan; ObjectIdentifier is also Sendable.
+    private let pkgConfigCache = ThreadSafeKeyValueStore<ObjectIdentifier, (cFlags: [String], libs: [String])>()
 
     /// Cache for library information.
     var externalLibrariesCache = [BinaryModule: [LibraryInfo]]()
@@ -621,38 +625,25 @@ public class BuildPlan: SPMBuildCore.BuildPlan {
 
     /// Get pkgConfig arguments for a system library target.
     func pkgConfig(for target: SystemLibraryModule) throws -> (cFlags: [String], libs: [String]) {
-        // If we already have these flags, we're done.
-        if let flags = pkgConfigCache[target] {
-            return flags
-        } else {
-            self.pkgConfigCache[target] = ([], [])
-        }
-        let results = try pkgConfigArgs(
-            for: target,
-            pkgConfigDirectories: self.destinationBuildParameters.pkgConfigDirectories,
-            sdkRootPath: self.destinationBuildParameters.toolchain.sdkRootPath,
-            fileSystem: self.fileSystem,
-            observabilityScope: self.observabilityScope
-        )
-        var ret: [(cFlags: [String], libs: [String])] = []
-        for result in results {
-            ret.append((result.cFlags, result.libs))
-        }
+        try self.pkgConfigCache.memoize(ObjectIdentifier(target)) {
+            let results = try pkgConfigArgs(
+                for: target,
+                pkgConfigDirectories: self.destinationBuildParameters.pkgConfigDirectories,
+                sdkRootPath: self.destinationBuildParameters.toolchain.sdkRootPath,
+                fileSystem: self.fileSystem,
+                observabilityScope: self.observabilityScope
+            )
 
-        // Build cache
-        var cflagsCache: OrderedCollections.OrderedSet<String> = []
-        var libsCache: [String] = []
-        for tuple in ret {
-            for cFlag in tuple.cFlags {
-                cflagsCache.append(cFlag)
+            var cFlags: OrderedCollections.OrderedSet<String> = []
+            var libs: [String] = []
+
+            for result in results {
+                cFlags.append(contentsOf: result.cFlags)
+                libs.append(contentsOf: result.libs)
             }
 
-            libsCache.append(contentsOf: tuple.libs)
+            return (cFlags: Array(cFlags), libs: libs)
         }
-
-        let result = ([String](cflagsCache), libsCache)
-        self.pkgConfigCache[target] = result
-        return result
     }
 
     /// Extracts the library information from an XCFramework.

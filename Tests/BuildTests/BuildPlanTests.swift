@@ -3706,6 +3706,103 @@ class BuildPlanTestCase: BuildSystemProviderTestCase {
         XCTAssertEqual(diagnostic.metadata?.pcFile, "BTarget.pc")
     }
 
+    /// Regression test for https://github.com/swiftlang/swift-package-manager/issues/10824.
+    ///
+    /// When API baselines are emitted for multiple modules, each module's task queries
+    /// pkgConfig(for:) for every system library in the graph. System libraries that no
+    /// target or product depends on are never planned, so their cache entries are empty
+    /// and get filled concurrently by those tasks. The cache must tolerate this.
+    func testConcurrentPkgConfigCacheAccess() async throws {
+        let systemLibraryCount = 12
+        let taskCount = 16
+
+        var emptyFiles = ["/A/Sources/ATarget/foo.swift"]
+        var targets: [TargetDescription] = [try TargetDescription(name: "ATarget")]
+        for index in 0..<systemLibraryCount {
+            emptyFiles.append("/A/Sources/BTarget\(index)/module.modulemap")
+            targets.append(try TargetDescription(
+                name: "BTarget\(index)",
+                type: .system,
+                pkgConfig: "/A/Sources/BTarget\(index)/BTarget.pc"
+            ))
+        }
+
+        let fileSystem = InMemoryFileSystem(emptyFiles: emptyFiles)
+
+        for index in 0..<systemLibraryCount {
+            let path = try AbsolutePath(
+                validating: "/A/Sources/BTarget\(index)/BTarget.pc"
+            )
+
+            try fileSystem.writeFileContents(path, string: """
+                Name: BTarget\(index)
+                Description: Test system library
+                Version: 1.0
+                Cflags: -I/pkgconfig-test/include\(index)
+                Libs: -lBTarget\(index)
+                """)
+        }
+        let observability = ObservabilitySystem.makeForTesting()
+        let graph = try loadModulesGraph(
+            fileSystem: fileSystem,
+            manifests: [
+                Manifest.createRootManifest(
+                    displayName: "A",
+                    path: "/A",
+                    targets: targets
+                ),
+            ],
+            observabilityScope: observability.topScope
+        )
+
+        let plan = try await mockBuildPlan(
+            graph: graph,
+            fileSystem: fileSystem,
+            observabilityScope: observability.topScope
+        )
+
+        // Query the common API tool arguments concurrently, the same way
+        // APIDigesterBaselineDumper.emitAPIBaseline does for each module. None of the
+        // system libraries has dependents, so their pkgConfig cache entries are empty
+        // and get filled by the concurrent queries below.
+        let results = await withTaskGroup(of: [String]?.self) { group in
+            for _ in 0..<taskCount {
+                group.addTask {
+                    try? plan.createAPIToolCommonArgs(includeLibrarySearchPaths: false)
+                }
+            }
+            var collected: [[String]?] = []
+            for await result in group {
+                collected.append(result)
+            }
+            return collected
+        }
+
+        XCTAssertEqual(results.count, taskCount)
+        let expectedArguments = try XCTUnwrap(results[0])
+        for result in results {
+            let arguments = try XCTUnwrap(result)
+            XCTAssertEqual(arguments, expectedArguments)
+
+            for index in 0..<systemLibraryCount {
+                XCTAssertTrue(
+                    arguments.contains("-I/pkgconfig-test/include\(index)")
+                )
+            }
+            // Every system library's directory must appear as a search path, even when
+            // another task filled its cache entry concurrently.
+            for index in 0..<systemLibraryCount {
+                let libraryDir = try AbsolutePath(validating: "/A")
+                    .appending(components: "Sources", "BTarget\(index)")
+                    .pathString
+                XCTAssertTrue(
+                    arguments.contains(libraryDir),
+                    "expected a search path for BTarget\(index) in the API tool arguments"
+                )
+            }
+        }
+    }
+
     func testWindowsTarget() async throws {
         let Pkg: AbsolutePath = "/Pkg"
         let fs = InMemoryFileSystem(
