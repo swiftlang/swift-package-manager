@@ -113,6 +113,26 @@ class GitRepositoryTests: XCTestCase {
         return try await self.addLFSTrackedBinaryFile(to: repositoryPath, tag: tag)
     }
 
+    /// Fetches `repositoryPath` into a bare cache in `path`, as resolution does, and checks it out from there.
+    private func makeWorkingCopy(
+        of repositoryPath: AbsolutePath,
+        in path: AbsolutePath
+    ) async throws -> (workingCopy: WorkingCheckout, checkoutPath: AbsolutePath) {
+        let provider = GitRepositoryProvider()
+        let repoSpec = RepositorySpecifier(path: repositoryPath)
+        let clonePath = path.appending("clone")
+        try await provider.fetch(repository: repoSpec, to: clonePath)
+
+        let checkoutPath = path.appending("checkout")
+        let workingCopy = try await provider.createWorkingCopy(
+            repository: repoSpec,
+            sourcePath: clonePath,
+            at: checkoutPath,
+            editable: false
+        )
+        return (workingCopy, checkoutPath)
+    }
+
     private func assertFileIsLFSPointer(
         _ path: AbsolutePath,
         file: StaticString = #filePath,
@@ -1327,48 +1347,75 @@ class GitRepositoryTests: XCTestCase {
     }
 
     /// Test LFS detection when the `filter=lfs` rule is in a subdirectory's .gitattributes
-    func testHasLFSTrackedFilesInSubdirectory() async throws {
+    func testHasLFSTrackedFilesInSubdirectory() throws {
         try XCTSkipOnWindows(
             because: "https://github.com/swiftlang/swift-package-manager/issues/8564",
             skipSelfHostedCI: true
         )
-        try await testWithTemporaryDirectory { path in
+        try testWithTemporaryDirectory { path in
             let testRepoPath = path.appending("test-repo")
             // A non-ASCII name, which `git ls-tree` quotes unless given `-z`
             let subdirectoryPath = testRepoPath.appending(components: "Sources", "Médias")
             try makeDirectories(subdirectoryPath)
+            try localFileSystem.writeFileContents(
+                subdirectoryPath.appending(".gitattributes"),
+                string: "*.bin filter=lfs diff=lfs merge=lfs -text\n"
+            )
             initGitRepo(testRepoPath)
 
-            let repo = GitRepository(path: testRepoPath)
+            XCTAssertTrue(try GitRepository(path: testRepoPath).hasLFSTrackedFiles())
+        }
+    }
 
-            // A root .gitattributes without LFS, a nested one that only mentions it in a comment,
-            // and a file that isn't a .gitattributes despite its name
-            try localFileSystem.writeFileContents(testRepoPath.appending(".gitattributes"), string: "*.txt text\n")
-            try localFileSystem.writeFileContents(
-                subdirectoryPath.appending(".gitattributes"),
-                string: "# This directory uses filter=lfs for large files\n*.txt text\n"
-            )
-            try localFileSystem.writeFileContents(
-                subdirectoryPath.appending("template.gitattributes"),
-                string: "*.bin filter=lfs diff=lfs merge=lfs -text\n"
-            )
-            try repo.stageEverything()
-            try repo.commit()
+    func testHasLFSTrackedFilesWithoutCommits() throws {
+        try XCTSkipOnWindows(because: "https://github.com/swiftlang/swift-package-manager/issues/8564", skipSelfHostedCI: true)
+        try testWithTemporaryDirectory { path in
+            let repo = GitRepository(path: path)
+            try repo.create()
 
             XCTAssertFalse(try repo.hasLFSTrackedFiles())
-
-            // Track files with LFS in the nested .gitattributes only
-            try localFileSystem.writeFileContents(
-                subdirectoryPath.appending(".gitattributes"),
-                string: "*.bin filter=lfs diff=lfs merge=lfs -text\n"
-            )
-            try repo.stageEverything()
-            try repo.commit()
-
-            repo.clearLFSCache()
-
-            XCTAssertTrue(try repo.hasLFSTrackedFiles())
         }
+    }
+
+    func testHasLFSTrackedFilesThrowsWhenTreeIsUnreadable() throws {
+        try XCTSkipOnWindows(because: "https://github.com/swiftlang/swift-package-manager/issues/8564", skipSelfHostedCI: true)
+        try testWithTemporaryDirectory { path in
+            initGitRepo(path)
+            let repo = GitRepository(path: path)
+            let tree = try repo.resolveHash(treeish: "HEAD", type: "tree").bytes.description
+            try localFileSystem.removeFileTree(
+                path.appending(components: ".git", "objects", String(tree.prefix(2)), String(tree.dropFirst(2)))
+            )
+
+            XCTAssertThrowsError(try repo.hasLFSTrackedFiles())
+        }
+    }
+
+    func testAssignsLFSFilter() {
+        XCTAssertTrue(GitRepository.assignsLFSFilter("*.bin filter=lfs diff=lfs merge=lfs -text\n"))
+        XCTAssertTrue(GitRepository.assignsLFSFilter("*.txt text\n  *.bin\tfilter=lfs\n"))
+        XCTAssertFalse(GitRepository.assignsLFSFilter(""))
+        XCTAssertFalse(GitRepository.assignsLFSFilter("*.txt text\n"))
+        XCTAssertFalse(GitRepository.assignsLFSFilter("# This file uses filter=lfs for large files\n*.txt text\n"))
+        XCTAssertFalse(GitRepository.assignsLFSFilter("*.bin filter=lfs-custom\n"))
+    }
+
+    func testIsGitAttributesFile() throws {
+        let hash = try XCTUnwrap(GitRepository.Hash(String(repeating: "a", count: 40)))
+        func entry(_ type: GitRepository.Tree.Entry.EntryType, _ name: String) -> GitRepository.Tree.Entry {
+            GitRepository.Tree.Entry(location: .hash(hash), type: type, name: name)
+        }
+
+        XCTAssertTrue(GitRepository.isGitAttributesFile(entry(.blob, ".gitattributes")))
+        XCTAssertTrue(GitRepository.isGitAttributesFile(entry(.executableBlob, "Assets/.gitattributes")))
+        // U+0600 combines with the `/` that follows it into one Character.
+        XCTAssertTrue(GitRepository.isGitAttributesFile(entry(.blob, "\u{0600}/.gitattributes")))
+        XCTAssertFalse(GitRepository.isGitAttributesFile(entry(.blob, "template.gitattributes")))
+        XCTAssertFalse(GitRepository.isGitAttributesFile(entry(.blob, "Sources/template.gitattributes")))
+        XCTAssertFalse(GitRepository.isGitAttributesFile(entry(.blob, ".gitattributes/README")))
+        // Git doesn't read a `.gitattributes` that is a symbolic link or a submodule.
+        XCTAssertFalse(GitRepository.isGitAttributesFile(entry(.symlink, ".gitattributes")))
+        XCTAssertFalse(GitRepository.isGitAttributesFile(entry(.commit, "Vendor/.gitattributes")))
     }
 
     /// Test that LFS detection results are cached
@@ -1552,18 +1599,7 @@ class GitRepositoryTests: XCTestCase {
             let lfsRepoPath = path.appending("lfs-repo")
             _ = try await self.createLFSRepository(at: lfsRepoPath)
 
-            let provider = GitRepositoryProvider()
-            let repoSpec = RepositorySpecifier(path: lfsRepoPath)
-            let clonePath = path.appending("clone")
-            try await provider.fetch(repository: repoSpec, to: clonePath)
-
-            let checkoutPath = path.appending("checkout")
-            let workingCopy = try await provider.createWorkingCopy(
-                repository: repoSpec,
-                sourcePath: clonePath,
-                at: checkoutPath,
-                editable: false
-            )
+            let (workingCopy, checkoutPath) = try await self.makeWorkingCopy(of: lfsRepoPath, in: path)
 
             let originalEnvironment = Git.environmentBlock
             defer { Git.environmentBlock = originalEnvironment }
@@ -1590,18 +1626,7 @@ class GitRepositoryTests: XCTestCase {
             initGitRepo(lfsRepoPath, tag: "before-lfs")
             _ = try await self.addLFSTrackedBinaryFile(to: lfsRepoPath, tag: "after-lfs")
 
-            let provider = GitRepositoryProvider()
-            let repoSpec = RepositorySpecifier(path: lfsRepoPath)
-            let clonePath = path.appending("clone")
-            try await provider.fetch(repository: repoSpec, to: clonePath)
-
-            let checkoutPath = path.appending("checkout")
-            let workingCopy = try await provider.createWorkingCopy(
-                repository: repoSpec,
-                sourcePath: clonePath,
-                at: checkoutPath,
-                editable: false
-            )
+            let (workingCopy, _) = try await self.makeWorkingCopy(of: lfsRepoPath, in: path)
             let gitWorkingCopy = try XCTUnwrap(workingCopy as? GitRepository)
 
             try gitWorkingCopy.checkout(tag: "before-lfs")
@@ -1625,18 +1650,7 @@ class GitRepositoryTests: XCTestCase {
             let oldBinaryData = try await self.createLFSRepository(at: lfsRepoPath, tag: "1.0.0")
             _ = try await self.addLFSTrackedBinaryFile(to: lfsRepoPath, tag: "1.0.1", binaryData: Data([0x01, 0x02, 0x03]))
 
-            let provider = GitRepositoryProvider()
-            let repoSpec = RepositorySpecifier(path: lfsRepoPath)
-            let clonePath = path.appending("clone")
-            try await provider.fetch(repository: repoSpec, to: clonePath)
-
-            let checkoutPath = path.appending("checkout")
-            let workingCopy = try await provider.createWorkingCopy(
-                repository: repoSpec,
-                sourcePath: clonePath,
-                at: checkoutPath,
-                editable: false
-            )
+            let (workingCopy, checkoutPath) = try await self.makeWorkingCopy(of: lfsRepoPath, in: path)
             try workingCopy.checkout(tag: "1.0.0")
 
             try self.assertFileMatchesBinaryData(checkoutPath.appending("test.bin"), expected: oldBinaryData)
@@ -1657,18 +1671,7 @@ class GitRepositoryTests: XCTestCase {
             try repository.commit(message: "Stop using LFS")
             try repository.tag(name: "2.0.0")
 
-            let provider = GitRepositoryProvider()
-            let repoSpec = RepositorySpecifier(path: lfsRepoPath)
-            let clonePath = path.appending("clone")
-            try await provider.fetch(repository: repoSpec, to: clonePath)
-
-            let checkoutPath = path.appending("checkout")
-            let workingCopy = try await provider.createWorkingCopy(
-                repository: repoSpec,
-                sourcePath: clonePath,
-                at: checkoutPath,
-                editable: false
-            )
+            let (workingCopy, checkoutPath) = try await self.makeWorkingCopy(of: lfsRepoPath, in: path)
             try workingCopy.checkout(revision: repository.resolveRevision(tag: "1.0.0"))
 
             try self.assertFileMatchesBinaryData(checkoutPath.appending("test.bin"), expected: binaryData)
@@ -1701,18 +1704,7 @@ class GitRepositoryTests: XCTestCase {
             )
             XCTAssertFalse(localFileSystem.exists(lfsRepoPath.appending(".gitattributes")))
 
-            let provider = GitRepositoryProvider()
-            let repoSpec = RepositorySpecifier(path: lfsRepoPath)
-            let clonePath = path.appending("clone")
-            try await provider.fetch(repository: repoSpec, to: clonePath)
-
-            let checkoutPath = path.appending("checkout")
-            let workingCopy = try await provider.createWorkingCopy(
-                repository: repoSpec,
-                sourcePath: clonePath,
-                at: checkoutPath,
-                editable: false
-            )
+            let (workingCopy, checkoutPath) = try await self.makeWorkingCopy(of: lfsRepoPath, in: path)
             let binaryFilePath = checkoutPath.appending(components: "Assets", "test.bin")
 
             try workingCopy.checkout(tag: "1.0.1")
@@ -1732,17 +1724,7 @@ class GitRepositoryTests: XCTestCase {
             try makeDirectories(repoPath)
             initGitRepo(repoPath, tag: "1.0.0")
 
-            let provider = GitRepositoryProvider()
-            let repoSpec = RepositorySpecifier(path: repoPath)
-            let clonePath = path.appending("clone")
-            try await provider.fetch(repository: repoSpec, to: clonePath)
-            let checkoutPath = path.appending("checkout")
-            let workingCopy = try await provider.createWorkingCopy(
-                repository: repoSpec,
-                sourcePath: clonePath,
-                at: checkoutPath,
-                editable: false
-            )
+            let (workingCopy, _) = try await self.makeWorkingCopy(of: repoPath, in: path)
             let repo = try XCTUnwrap(workingCopy as? GitRepository)
             try repo.checkout(tag: "1.0.0")
 
@@ -1788,22 +1770,8 @@ class GitRepositoryTests: XCTestCase {
             let lfsRepoPath = path.appending("lfs-repo")
             let binaryData = try await self.createLFSRepository(at: lfsRepoPath)
 
-            // Create provider (LFS is auto-detected)
-            let provider = GitRepositoryProvider()
-
-            // Fetch to bare clone (this should also fetch LFS objects since repo has .gitattributes)
-            let clonePath = path.appending("clone")
-            let repoSpec = RepositorySpecifier(path: lfsRepoPath)
-            try await provider.fetch(repository: repoSpec, to: clonePath)
-
-            // Create working copy and checkout (this should pull LFS files)
-            let checkoutPath = path.appending("checkout")
-            let workingCopy = try await provider.createWorkingCopy(
-                repository: repoSpec,
-                sourcePath: clonePath,
-                at: checkoutPath,
-                editable: false
-            )
+            // The fetch into the bare cache should fetch the LFS objects, and the checkout should pull them.
+            let (workingCopy, checkoutPath) = try await self.makeWorkingCopy(of: lfsRepoPath, in: path)
             try workingCopy.checkout(tag: "1.0.0")
 
             // Verify the binary file exists
