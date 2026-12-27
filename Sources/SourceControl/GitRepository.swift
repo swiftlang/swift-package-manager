@@ -950,7 +950,7 @@ public final class GitRepository: Repository, WorkingCheckout {
         return try !self.isBare()
     }
 
-    /// Checks if the repository uses Git LFS by examining .gitattributes
+    /// Checks if the repository uses Git LFS by examining its .gitattributes files
     /// - Returns: true if the repository has LFS-tracked files
     func hasLFSTrackedFiles() throws -> Bool {
         try self.lock.withLock {
@@ -964,23 +964,58 @@ public final class GitRepository: Repository, WorkingCheckout {
         }
     }
 
+    /// Whether any `.gitattributes` file in `treeish` assigns the LFS filter. The rules need not be
+    /// at the root: Git applies a `.gitattributes` file to its own directory and below, and
+    /// `git lfs track` run from a subdirectory writes its rule there.
     private func gitAttributesTrackLFS(at treeish: String) throws -> Bool {
+        let tree: String
         do {
-            let output = try callGit(
-                "cat-file", "-p", "\(treeish):.gitattributes",
-                failureMessage: "Failed to read .gitattributes"
+            // Read the committed tree, which also works in a bare repository and before checkout.
+            tree = try self.callGit(
+                "ls-tree", "-r", "-z", treeish,
+                failureMessage: "Couldn’t list the files of '\(treeish)'"
             )
-            return output.components(separatedBy: "\n").contains { line in
-                let trimmed = line.trimmingCharacters(in: .whitespaces)
-                guard !trimmed.isEmpty, !trimmed.hasPrefix("#") else {
-                    return false
-                }
-                return trimmed.split(whereSeparator: \.isWhitespace).contains { $0 == "filter=lfs" }
-            }
-        } catch let error as CancellationError {
+        } catch let error as GitRepositoryError {
+            // For example, `HEAD` of a repository without commits.
+            guard self.exists(revision: Revision(identifier: treeish)) else { return false }
             throw error
-        } catch is GitRepositoryError {
-            return false
+        }
+        let fileName = Self.gitAttributesFileName
+        return try tree.utf8.split(separator: 0)
+            // Only parse likely matches: large packages list tens of thousands of entries.
+            .filter { $0.suffix(fileName.count).elementsEqual(fileName) }
+            .map { try Self.parseTreeEntry(Array($0)) }
+            .filter(Self.isGitAttributesFile)
+            .contains { entry in
+                guard case .hash(let hash) = entry.location else {
+                    throw InternalError("only hash locations supported")
+                }
+                let attributes = try self.callGit(
+                    "cat-file", "blob", hash.bytes.description,
+                    failureMessage: "Couldn’t read '\(entry.name)' in '\(treeish)'"
+                )
+                return Self.assignsLFSFilter(attributes)
+            }
+    }
+
+    private static let gitAttributesFileName = Array(".gitattributes".utf8)
+
+    /// Whether Git reads `entry`, listed by `git ls-tree -r`, as a `.gitattributes` file.
+    /// Git ignores symbolic links and submodules.
+    static func isGitAttributesFile(_ entry: Tree.Entry) -> Bool {
+        guard entry.type == .blob || entry.type == .executableBlob else { return false }
+        // Compare UTF-8: a `/` after a prepended scalar such as U+0600 isn't a Character of its own.
+        return entry.name.utf8.split(separator: UInt8(ascii: "/")).last?.elementsEqual(Self.gitAttributesFileName) == true
+    }
+
+    /// Whether the contents of a `.gitattributes` file assign the LFS filter to any pattern.
+    static func assignsLFSFilter(_ attributes: String) -> Bool {
+        attributes.components(separatedBy: "\n").contains { line in
+            let trimmed = line.trimmingCharacters(in: .whitespaces)
+            guard !trimmed.isEmpty, !trimmed.hasPrefix("#") else {
+                return false
+            }
+            return trimmed.split(whereSeparator: \.isWhitespace).contains { $0 == "filter=lfs" }
         }
     }
 
@@ -1201,46 +1236,42 @@ public final class GitRepository: Repository, WorkingCheckout {
     }
 
     private func parseTree(_ text: String) throws -> [Tree.Entry] {
-        var entries = [Tree.Entry]()
         // With -z, Git returns raw file names and separates tree entries with NUL.
         // File names can contain newlines, tabs, and characters that Git otherwise quotes.
-        for entry in text.components(separatedBy: "\0") {
-            // Ignore the empty component after the final NUL.
-            if entry == "" { continue }
+        try text.utf8.split(separator: 0).map { try Self.parseTreeEntry(Array($0)) }
+    }
 
-            // Each entry in the response should match:
-            //
-            //   `mode type hash\tname`
-            //
-            // where `mode` is the 6-byte octal file mode, `type` is a 4-byte or 6-byte
-            // type ("blob", "tree", "commit"), `hash` is the 40-byte (SHA-1) or 64-byte
-            // (SHA-256) hash, and the remainder of the entry is the file name.
-            let bytes = ByteString(encodingAsUTF8: entry)
-            let expectedBytesCount = 6 + 1 + 4 + 1 + 40 + 1
-            guard bytes.count > expectedBytesCount,
-                  bytes.contents[6] == UInt8(ascii: " "),
-                  // Search for the second space since `type` is of variable length.
-                  let secondSpace = bytes.contents[6 + 1 ..< bytes.contents.endIndex].firstIndex(of: UInt8(ascii: " ")),
-                  bytes.contents[secondSpace] == UInt8(ascii: " "),
-                  let tab = bytes.contents[(secondSpace + 1)...].firstIndex(of: UInt8(ascii: "\t"))
-            else {
-                throw GitInterfaceError.malformedResponse("unexpected tree entry '\(entry)' in '\(text)'")
-            }
-
-            // Compute the mode.
-            let mode = bytes.contents[0 ..< 6].reduce(0) { (acc: Int, char: UInt8) in
-                (acc << 3) | (Int(char) - Int(UInt8(ascii: "0")))
-            }
-            guard let type = Tree.Entry.EntryType(mode: mode),
-                  let hash = Hash(asciiBytes: bytes.contents[(secondSpace + 1) ..< tab]),
-                  let name = ByteString(bytes.contents[(tab + 1) ..< bytes.count]).validDescription
-            else {
-                throw GitInterfaceError.malformedResponse("unexpected tree entry '\(entry)' in '\(text)'")
-            }
-
-            entries.append(Tree.Entry(location: .hash(hash), type: type, name: name))
+    private static func parseTreeEntry(_ bytes: [UInt8]) throws -> Tree.Entry {
+        // Each entry in the response should match:
+        //
+        //   `mode type hash\tname`
+        //
+        // where `mode` is the 6-byte octal file mode, `type` is a 4-byte or 6-byte
+        // type ("blob", "tree", "commit"), `hash` is the 40-byte (SHA-1) or 64-byte
+        // (SHA-256) hash, and the remainder of the entry is the file name.
+        let expectedBytesCount = 6 + 1 + 4 + 1 + 40 + 1
+        guard bytes.count > expectedBytesCount,
+              bytes[6] == UInt8(ascii: " "),
+              // Search for the second space since `type` is of variable length.
+              let secondSpace = bytes[6 + 1 ..< bytes.endIndex].firstIndex(of: UInt8(ascii: " ")),
+              bytes[secondSpace] == UInt8(ascii: " "),
+              let tab = bytes[(secondSpace + 1)...].firstIndex(of: UInt8(ascii: "\t"))
+        else {
+            throw GitInterfaceError.malformedResponse("unexpected tree entry '\(String(decoding: bytes, as: UTF8.self))'")
         }
-        return entries
+
+        // Compute the mode.
+        let mode = bytes[0 ..< 6].reduce(0) { (acc: Int, char: UInt8) in
+            (acc << 3) | (Int(char) - Int(UInt8(ascii: "0")))
+        }
+        guard let type = Tree.Entry.EntryType(mode: mode),
+              let hash = Hash(asciiBytes: bytes[(secondSpace + 1) ..< tab]),
+              let name = ByteString(bytes[(tab + 1) ..< bytes.count]).validDescription
+        else {
+            throw GitInterfaceError.malformedResponse("unexpected tree entry '\(String(decoding: bytes, as: UTF8.self))'")
+        }
+
+        return Tree.Entry(location: .hash(hash), type: type, name: name)
     }
 
     /// Read a blob object.
