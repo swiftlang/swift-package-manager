@@ -283,7 +283,7 @@ public struct BuildParameters: Encodable {
     public var buildPath: Basics.AbsolutePath {
         // TODO: query the build system for this.
         switch buildSystemKind {
-        case .xcode, .swiftbuild:
+        case .swiftbuild:
             var configDir: String = configuration.dirname.capitalized
             if self.triple.isMacOSX {
                 // no suffix
@@ -360,7 +360,7 @@ public struct BuildParameters: Encodable {
     /// coverage mapping) lives in ``testCoverageBinaryRelativePath(forTestProductName:)``.
     public func testBinaryRelativePath(forTestProductName name: String) throws -> Basics.RelativePath {
         switch buildSystemKind {
-        case .native, .xcode:
+        case .native:
             let base = "\(name).xctest"
             if self.triple.isDarwin() {
                 return try RelativePath(validating: "\(base)/Contents/MacOS/\(name)")
@@ -394,7 +394,7 @@ public struct BuildParameters: Encodable {
     /// `test_entry_point.swift` and hide every user source file (see rdar://168006617).
     public func testCoverageBinaryRelativePath(forTestProductName name: String) throws -> Basics.RelativePath {
         switch buildSystemKind {
-        case .native, .xcode:
+        case .native:
             return try testBinaryRelativePath(forTestProductName: name)
         case .swiftbuild:
             if self.triple.isDarwin() {

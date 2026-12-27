@@ -5217,7 +5217,7 @@ struct PackageCommandTests {
                 case .native:
                     #expect(stderr.contains("found 1 file(s) which are unhandled"))
                     #expect(stderr.contains(RelativePath("Sources/MyLibrary/library.bar").pathString))
-                case .swiftbuild, .xcode:
+                case .swiftbuild:
                     return
                 }
             }
@@ -5247,14 +5247,9 @@ struct PackageCommandTests {
                 ) { error in
                     #expect(error.stderr.contains("This is text from the plugin"))
                     #expect(error.stderr.contains("error: This is an error from the plugin"))
-                    switch buildSystem {
-                    case .native, .swiftbuild:
-                            #expect(
-                                error.stderr.contains("build planning stopped due to build-tool plugin failures")
-                            )
-                        case .xcode:
-                            break
-                    }
+                    #expect(
+                        error.stderr.contains("build planning stopped due to build-tool plugin failures")
+                    )
                 }
             }
         }
@@ -7301,8 +7296,6 @@ struct PackageCommandTests {
                             #expect(stdout.contains(AbsolutePath("/MyLibrary.symbolgraphs").pathString))
                             #expect(stdout.contains("MyCommand:"))
                             #expect(stdout.contains(AbsolutePath("/MyCommand.symbolgraphs").pathString))
-                        case .xcode:
-                            Issue.record("Test expectations are not defined")
                         }
                     }
 
@@ -7325,8 +7318,6 @@ struct PackageCommandTests {
                             #expect(stdout.contains(AbsolutePath("/MyLibrary.symbolgraphs").pathString))
                             #expect(!stdout.contains("MyCommand:"))
                             #expect(!stdout.contains(AbsolutePath("/MyCommand.symbolgraphs").pathString))
-                        case .xcode:
-                            Issue.record("Test expectations are not defined")
                         }
                     }
                 }
@@ -7493,8 +7484,6 @@ struct PackageCommandTests {
                         case .swiftbuild:
                             #expect(stdout.contains("artifact-path:"))
                             #expect(stdout.contains(RelativePath("MyExecutable").pathString))
-                        case .xcode:
-                            Issue.record("unimplemented assertion for --build-system xcode")
                         }
                         #expect(stdout.contains("artifact-kind:"))
                         #expect(stdout.contains("executable"))
@@ -7521,8 +7510,6 @@ struct PackageCommandTests {
                     case .swiftbuild:
                         #expect(stdout.contains("artifact-path:"))
                         #expect(stdout.contains(RelativePath("MyExecutable").pathString))
-                    case .xcode:
-                        Issue.record("unimplemented assertion for --build-system xcode")
                     }
                     #expect(stdout.contains("artifact-kind:"))
                     #expect(stdout.contains("executable"))
@@ -7550,8 +7537,6 @@ struct PackageCommandTests {
                     case .swiftbuild:
                         #expect(stdout.contains("artifact-path:"))
                         #expect(stdout.contains(RelativePath("MyStaticLibrary").pathString))
-                    case .xcode:
-                        Issue.record("unimplemented assertion for --build-system xcode")
                     }
                     #expect(stdout.contains("artifact-kind:"))
                     #expect(stdout.contains("staticLibrary"))
@@ -7586,8 +7571,6 @@ struct PackageCommandTests {
                     case .swiftbuild:
                         #expect(stdout.contains("artifact-path:"))
                         #expect(stdout.contains(RelativePath("MyDynamicLibrary").pathString))
-                    case .xcode:
-                        Issue.record("unimplemented assertion for --build-system xcode")
                     }
                     #expect(stdout.contains("artifact-kind:"))
                     #expect(stdout.contains("dynamicLibrary"))
@@ -7618,8 +7601,6 @@ struct PackageCommandTests {
                         #expect(stdout.contains("MySupportExecutable"))
                     case .swiftbuild:
                         #expect(!stdout.contains("MySupportExecutable"))
-                    case .xcode:
-                        Issue.record("unimplemented assertion for --build-system xcode")
                 }
             }
             } when: {
@@ -8255,8 +8236,6 @@ struct PackageCommandTests {
                         case .swiftbuild:
                         // nothing specific
                         break
-                        case .xcode:
-                            Issue.record("Test expected have not been considered")
                     }
                     #expect(!stdout.contains("Building for \(data.config.buildFor)..."), "stderr: \(stderr)")
                 }

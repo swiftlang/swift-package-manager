@@ -255,8 +255,7 @@ public struct SwiftSDK: Equatable {
             cCompilerFlags: (toolset.knownTools[.cCompiler]?.extraCLIOptions ?? []).constructBuildFlags(source: .toolset),
             cxxCompilerFlags: (toolset.knownTools[.cxxCompiler]?.extraCLIOptions ?? []).constructBuildFlags(source: .toolset),
             swiftCompilerFlags: (toolset.knownTools[.swiftCompiler]?.extraCLIOptions ?? []).constructBuildFlags(source: .toolset),
-            linkerFlags: (toolset.knownTools[.linker]?.extraCLIOptions ?? []).constructBuildFlags(source: .toolset),
-            xcbuildFlags: toolset.knownTools[.xcbuild]?.extraCLIOptions ?? []
+            linkerFlags: (toolset.knownTools[.linker]?.extraCLIOptions ?? []).constructBuildFlags(source: .toolset)
         )
     }
 

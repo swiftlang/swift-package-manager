@@ -50,7 +50,6 @@ add_subdirectory(swift-test)
 add_subdirectory(SwiftPMBuildServer)
 add_subdirectory(SwiftSDKCommand)
 add_subdirectory(Workspace)
-add_subdirectory(XCBuildSupport)
 add_subdirectory(SwiftBuildSupport)
 add_subdirectory(tsan_utils)
 

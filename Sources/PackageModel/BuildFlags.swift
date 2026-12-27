@@ -60,21 +60,16 @@ public struct BuildFlags: Equatable, Encodable {
     /// Flags to pass to the linker.
     public var linkerFlags: [BuildFlag]
 
-    /// Flags to pass to xcbuild.
-    public var xcbuildFlags: [String]?
-
     public init(
         cCompilerFlags: [BuildFlag] = [],
         cxxCompilerFlags: [BuildFlag] = [],
         swiftCompilerFlags: [BuildFlag] = [],
-        linkerFlags: [BuildFlag] = [],
-        xcbuildFlags: [String] = []
+        linkerFlags: [BuildFlag] = []
     ) {
         self.cCompilerFlags = cCompilerFlags
         self.cxxCompilerFlags = cxxCompilerFlags
         self.swiftCompilerFlags = swiftCompilerFlags
         self.linkerFlags = linkerFlags
-        self.xcbuildFlags = xcbuildFlags
     }
 
     // Kept to allow callers time to migrate to the new initializer.
@@ -83,14 +78,12 @@ public struct BuildFlags: Equatable, Encodable {
         cCompilerFlags: [String],
         cxxCompilerFlags: [String],
         swiftCompilerFlags: [String],
-        linkerFlags: [String],
-        xcbuildFlags: [String] = []
+        linkerFlags: [String]
     ) {
         self.cCompilerFlags = cCompilerFlags.constructBuildFlags(source: nil)
         self.cxxCompilerFlags = cxxCompilerFlags.constructBuildFlags(source: nil)
         self.swiftCompilerFlags = swiftCompilerFlags.constructBuildFlags(source: nil)
         self.linkerFlags = linkerFlags.constructBuildFlags(source: nil)
-        self.xcbuildFlags = xcbuildFlags
     }
 
     public mutating func merging(_ flags: BuildFlags) -> Self {
@@ -98,9 +91,6 @@ public struct BuildFlags: Equatable, Encodable {
         self.cxxCompilerFlags.insert(contentsOf: flags.cxxCompilerFlags, at: 0)
         self.swiftCompilerFlags.insert(contentsOf: flags.swiftCompilerFlags, at: 0)
         self.linkerFlags.insert(contentsOf: flags.linkerFlags, at: 0)
-        if self.xcbuildFlags != nil || flags.xcbuildFlags != nil {
-            self.xcbuildFlags = (self.xcbuildFlags ?? []) + (flags.xcbuildFlags ?? [])
-        }
         return self
     }
 }

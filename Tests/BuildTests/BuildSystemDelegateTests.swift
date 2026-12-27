@@ -52,8 +52,6 @@ struct BuildSystemDelegateTests {
                     !stdout.contains("ld: warning: search path 'foobar' not found"),
                     "log didn't contain expected linker diagnostics.  stderr: '\(stderr)')",
                 )
-            case .xcode:
-                Issue.record("Test expectation has not be implemented")
             }
         }
     }

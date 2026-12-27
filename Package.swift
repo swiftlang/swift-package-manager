@@ -180,10 +180,6 @@ let package = Package(
         ]
     } + [
         .library(
-            name: "XCBuildSupport",
-            targets: ["XCBuildSupport"]
-        ),
-        .library(
             name: "PackageDescription",
             type: .dynamic,
             targets: ["PackageDescription", "CompilerPluginSupport"]
@@ -490,17 +486,6 @@ let package = Package(
             swiftSettings: commonExperimentalFeatures
         ),
         .target(
-            /** Support for building using Xcode's build system */
-            name: "XCBuildSupport",
-            dependencies: [
-                "SPMBuildCore",
-                "PackageGraph",
-                .product(name: "OrderedCollections", package: "swift-collections"),
-            ],
-            exclude: ["CMakeLists.txt"],
-            swiftSettings: commonExperimentalFeatures
-        ),
-        .target(
             name: "SwiftBuildSupport",
             dependencies: [
                 "SPMBuildCore",
@@ -572,7 +557,6 @@ let package = Package(
                 "PackageModel",
                 "PackageGraph",
                 "Workspace",
-                "XCBuildSupport",
                 "SwiftBuildSupport",
                 "SBOMModel",
             ],
@@ -595,7 +579,6 @@ let package = Package(
                 "SBOMModel",
                 "SourceControl",
                 "Workspace",
-                "XCBuildSupport",
                 "SwiftBuildSupport",
                 "SwiftFixIt",
                 "SwiftPMBuildServer",
@@ -691,7 +674,6 @@ let package = Package(
                 "PackageGraph",
                 "PackageLoading",
                 "PackageModel",
-                "XCBuildSupport",
                 "SwiftBuildSupport",
             ],
             exclude: ["CMakeLists.txt"]
@@ -810,7 +792,6 @@ let package = Package(
             name: "_InternalBuildTestSupport",
             dependencies: [
                 "Build",
-                "XCBuildSupport",
                 "SwiftBuildSupport",
                 "_InternalTestSupport"
             ],
@@ -998,11 +979,6 @@ let package = Package(
         .testTarget(
             name: "BinarySymbolsTests",
             dependencies: ["BinarySymbols", "_InternalTestSupport"]
-        ),
-        .testTarget(
-            name: "XCBuildSupportTests",
-            dependencies: ["XCBuildSupport", "_InternalTestSupport", "_InternalBuildTestSupport"],
-            exclude: ["Inputs/Foo.pc"]
         ),
         .testTarget(
             name: "FunctionalPerformanceTests",

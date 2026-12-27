@@ -22,7 +22,6 @@ target_link_libraries(CoreCommands PUBLIC
   TSCBasic
   TSCUtility
   Workspace
-  XCBuildSupport
   SwiftBuildSupport)
 target_link_libraries(CoreCommands PRIVATE
   DriverSupport

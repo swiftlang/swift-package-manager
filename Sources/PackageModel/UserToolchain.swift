@@ -888,8 +888,7 @@ public final class UserToolchain: Toolchain {
             cCompilerFlags: (swiftSDK.toolset.knownTools[.cCompiler]?.extraCLIOptions ?? []).constructBuildFlags(source: .toolset),
             cxxCompilerFlags: (swiftSDK.toolset.knownTools[.cxxCompiler]?.extraCLIOptions ?? []).constructBuildFlags(source: .toolset),
             swiftCompilerFlags: swiftCompilerFlags,
-            linkerFlags: extraLinkerFlags,
-            xcbuildFlags: swiftSDK.toolset.knownTools[.xcbuild]?.extraCLIOptions ?? [])
+            linkerFlags: extraLinkerFlags)
 
         self.includeSearchPaths = swiftSDK.pathsConfiguration.includeSearchPaths ?? []
         self.librarySearchPaths = swiftSDK.pathsConfiguration.librarySearchPaths ?? []

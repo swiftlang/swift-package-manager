@@ -263,7 +263,7 @@ private struct BasicTests {
             switch buildSystem {
                 case .native:
                     #expect(try #/Compiling .*Project.*/#.firstMatch(in: buildOutput) != nil)
-                case .swiftbuild, .xcode:
+                case .swiftbuild:
                     break
             }
             #expect(buildOutput.contains("Build complete"))
@@ -362,7 +362,7 @@ private struct BasicTests {
                         #/swiftc.* -module-name special_tool .* '@.*/more spaces/special tool/.build/[^/]+/debug/special_tool.build/sources'/# :
                         #/swiftc.* -module-name special_tool .* "@.*\\more spaces\\special tool\\.build\\[^\\]+\\debug\\special_tool.build\\sources"/#
                     #expect(try expression.firstMatch(in: buildOutput) != nil)
-                case (.swiftbuild, _), (.xcode, _), (.native, .release):
+                case (.swiftbuild, _), (.native, .release):
                     break
             }
             #expect(buildOutput.contains("Build complete"))
@@ -433,7 +433,7 @@ private struct BasicTests {
                     let linkingRegex: Regex<AnyRegexOutput> = try Regex("Linking .*secho")
                     #expect(result.stdout.contains(compilingRegex), "stdout: '\(result.stdout)'\n stderr:'\(result.stderr)'")
                     #expect(result.stdout.contains(linkingRegex),  "stdout: '\(result.stdout)'\n stderr:'\(result.stderr)'")
-                case .swiftbuild, .xcode:
+                case .swiftbuild:
                 break
             }
             #expect(result.stdout.contains("Build of product 'secho' complete"),  "stdout: '\(result.stdout)'\n stderr:'\(result.stderr)'")

@@ -198,7 +198,7 @@ struct TestCommandTests {
                     case .native:
                         #expect(stderr.contains("Compiling"))
                         #expect(stderr.contains("Linking"))
-                    case .swiftbuild, .xcode:
+                    case .swiftbuild:
                         break
                 }
             }
@@ -598,7 +598,7 @@ struct TestCommandTests {
         ),
         .issue("https://github.com/swiftlang/swift-package-manager/issues/9960", relationship: .verifies),
         .issue("https://github.com/swiftlang/swift-package-manager/issues/9982", relationship: .defect),
-        arguments: SupportedBuildSystemOnAllPlatforms.filter { $0 != .xcode },
+        arguments: SupportedBuildSystemOnAllPlatforms,
     )
     func swiftTestParallelXunitOutputCombinedEqualsForm(
         buildSystem: BuildSystemProvider.Kind,
@@ -692,9 +692,6 @@ struct TestCommandTests {
             switch buildSystem {
                 case .native: expectedMinTestSuites = 1
                 case .swiftbuild: expectedMinTestSuites = 2
-                case .xcode:
-                    Issue.record("Test exepectation is not set.")
-                    expectedMinTestSuites = -1
             }
             #expect(
                 testsuiteCount >= expectedMinTestSuites,
@@ -826,9 +823,6 @@ struct TestCommandTests {
             switch buildSystem {
                 case .native: expectedMinSwiftTestingSuites = 1
                 case .swiftbuild: expectedMinSwiftTestingSuites = 2
-                case .xcode:
-                    Issue.record("Test expectation is not set.")
-                    expectedMinSwiftTestingSuites = -1
             }
             #expect(
                 swiftTestingSuiteCount >= expectedMinSwiftTestingSuites,
@@ -925,7 +919,7 @@ struct TestCommandTests {
         ),
         .issue("https://github.com/swiftlang/swift-package-manager/issues/8479", relationship: .defect),
         .SWBINTTODO("Result XML could not be found. The build fails because of missing test helper generation logic for non-macOS platforms"),
-        arguments: SupportedBuildSystemOnAllPlatforms.filter { $0 != .xcode }, [
+        arguments: SupportedBuildSystemOnAllPlatforms, [
             (
                 fixtureName: "Miscellaneous/TestSingleFailureXCTest",
                 testRunner: TestRunner.XCTest,
@@ -1595,9 +1589,6 @@ struct TestCommandTests {
                         stderr.contains("Build failed"),
                         "stdout: \(stdout)\n\nstderr: \(stderr)",
                     )
-                case .xcode:
-                    Issue.record("Test expectation have not been implemented")
-                    break
             }
         }
     }

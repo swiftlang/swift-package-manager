@@ -82,7 +82,7 @@ fileprivate func build(
         switch buildSystem {
             case .native:
                 moduleContents = (try? localFileSystem.getDirectoryContents(binPath.appending(component: "Modules"))) ?? []
-            case .swiftbuild, .xcode:
+            case .swiftbuild:
                 let moduleDirs = (try? localFileSystem.getDirectoryContents(binPath).filter {
                     $0.contains(".swiftmodule")
                 }) ?? []
@@ -242,20 +242,6 @@ struct BuildCommandTestCases {
             #expect(!stderr.contains("\(diag.severity): \(diag.message)"))
             #expect(!stdout.contains("\(diag.severity): \(diag.message)"))
         }
-    }
-
-    @Test(
-        .requireHostOS(.macOS),
-        arguments: getBuildData(for: [.xcode]),  ["enable", "disable"],
-    )
-    func testStripProductsGeneratesErrorWhenUsedWithXcodeBuildSystemAndConfiguration(
-        buildData: BuildData,
-        action: String,
-    ) async throws {
-        try await __testImplementationStripProductsGeneratedErrorWhenUsedWithIncorrectBuildSystemAndConfiguration(
-            buildData: buildData,
-            action: action,
-        )
     }
 
     @Test(
@@ -438,19 +424,13 @@ struct BuildCommandTestCases {
                 return
             }
 
-            switch buildSystem {
-                case .native, .swiftbuild:
-                    withKnownIssue("https://github.com/swiftlang/swift-package-manager/issues/9620") {
-                        #expect(
-                            stderr.contains("warning: Target A imports another target (B) in the package without declaring it a dependency."),
-                            "got stdout: \(stdout), stderr: \(stderr)",
-                        )
-                    } when: {
-                        buildSystem == .swiftbuild
-                    }
-                case .xcode:
-                    Issue.record("Test expectation have not been implemented")
-                    break
+            withKnownIssue("https://github.com/swiftlang/swift-package-manager/issues/9620") {
+                #expect(
+                    stderr.contains("warning: Target A imports another target (B) in the package without declaring it a dependency."),
+                    "got stdout: \(stdout), stderr: \(stderr)",
+                )
+            } when: {
+                buildSystem == .swiftbuild
             }
         }
     }
@@ -484,18 +464,13 @@ struct BuildCommandTestCases {
                 return
             }
 
-            switch buildSystem {
-                case .native, .swiftbuild:
-                    withKnownIssue("https://github.com/swiftlang/swift-package-manager/issues/9620") {
-                        #expect(
-                            stderr.contains("error: Target A imports another target (B) in the package without declaring it a dependency."),
-                            "got stdout: \(stdout), stderr: \(stderr)",
-                        )
-                    } when: {
-                        buildSystem == .swiftbuild
-                    }
-                case .xcode:
-                    Issue.record("Test expectatation have not been implemented.")
+            withKnownIssue("https://github.com/swiftlang/swift-package-manager/issues/9620") {
+                #expect(
+                    stderr.contains("error: Target A imports another target (B) in the package without declaring it a dependency."),
+                    "got stdout: \(stdout), stderr: \(stderr)",
+                )
+            } when: {
+                buildSystem == .swiftbuild
             }
         }
     }
@@ -524,14 +499,7 @@ struct BuildCommandTestCases {
                 Issue.record("Expected error did not occur")
                 return
             }
-            let mustNotBeMatches: String
-            switch buildSystem {
-                case .native, .swiftbuild:
-                    mustNotBeMatches = "Target A imports another target (B) in the package without declaring it a dependency."
-                case .xcode:
-                    mustNotBeMatches = "make compiler happy"
-                    Issue.record("Test expectation has not been implemented")
-            }
+            let mustNotBeMatches = "Target A imports another target (B) in the package without declaring it a dependency."
             #expect(!stderr.contains(mustNotBeMatches))
             #expect(!stdout.contains(mustNotBeMatches))
         }
@@ -590,7 +558,7 @@ struct BuildCommandTestCases {
                                     "'--product' cannot be used with the automatic product 'lib1'; building the default target instead"
                                 )
                             )
-                    case .swiftbuild, .xcode:
+                    case .swiftbuild:
                         // Do nothing.
                         break
                 }
@@ -622,7 +590,7 @@ struct BuildCommandTestCases {
             case .native:
                 #expect(result.binContents.contains("exec2.build"))
                 #expect(!result.binContents.contains("exec1.build"))
-            case .swiftbuild, .xcode:
+            case .swiftbuild:
                 #expect(result.binContents.contains(executableName("exec2")))
                 #expect(!result.binContents.contains(executableName("exec1")))
             }
@@ -808,7 +776,7 @@ struct BuildCommandTestCases {
             switch buildSystem {
                 case .native:
                     #expect(stderr.contains("error: no product named '\(productName)'"))
-                case .swiftbuild, .xcode:
+                case .swiftbuild:
                     let expectedErrorMessageRegex = try Regex("error: Could not find target named '\(productName).*'")
                     #expect(
                         stderr.contains(expectedErrorMessageRegex),
@@ -847,7 +815,7 @@ struct BuildCommandTestCases {
             switch buildSystem {
                 case .native:
                     expectedErrorMessage = "error: no target named '\(targetName)'"
-                case .swiftbuild, .xcode:
+                case .swiftbuild:
                     expectedErrorMessage = "error: Could not find target named '\(targetName)'"
             }
             #expect(
@@ -936,7 +904,7 @@ struct BuildCommandTestCases {
                 switch buildSystem {
                     case .native:
                     #expect(result.binContents.contains("BTarget2.build"))
-                    case .swiftbuild, .xcode:
+                    case .swiftbuild:
                     break
                 }
                 #expect(result.binContents.contains(executableName("bexec")))
@@ -954,7 +922,7 @@ struct BuildCommandTestCases {
                         .filter { $0 != moduleMapFilename }
                     #expect(bTargetBuildDir.isEmpty, "bTargetBuildDir should be empty")
                     #expect(result.binContents.contains("BTarget2.build"))
-                    case .swiftbuild, .xcode:
+                    case .swiftbuild:
                     break
                 }
                 #expect(!result.binContents.contains("CTarget.build"))
@@ -990,7 +958,7 @@ struct BuildCommandTestCases {
                     case .native:
                         #expect(result.moduleContents.contains("A.swiftinterface"))
                         #expect(result.moduleContents.contains("B.swiftinterface"))
-                    case .swiftbuild, .xcode:
+                    case .swiftbuild:
                         let moduleARegex = try Regex(#"A[.]swiftmodule[/].*[.]swiftinterface"#)
                         let moduleBRegex = try Regex(#"B[.]swiftmodule[/].*[.]swiftmodule"#)
                         #expect(result.moduleContents.contains { $0.contains(moduleARegex) })
@@ -1027,8 +995,6 @@ struct BuildCommandTestCases {
                         let moduleBRegex = try Regex(#"B[.]swiftmodule[/].*[.]swiftmodule"#)
                         #expect(result.moduleContents.contains { $0.contains(moduleARegex) })
                         #expect(result.moduleContents.contains { $0.contains(moduleBRegex) })
-                    case .xcode:
-                        Issue.record("Test configuration error. Build backend is not intended to be tested.")
                 }
             }
     }
@@ -1128,16 +1094,10 @@ struct BuildCommandTestCases {
         let configuration =  data.config
         try await fixture(name: "DependencyResolution/Internal/Simple") { fixturePath in
             let result = try await execute([], packagePath: fixturePath, configuration: configuration, buildSystem: buildSystem, throwIfCommandFails: false)
-            switch buildSystem {
-                case .native, .swiftbuild:
-                    #expect(
-                        result.stdout.contains("Building for \(configuration.buildFor)"),
-                        "expect log not emitted.  got stdout: '\(result.stdout)'\n\nstderr '\(result.stderr)'",
-                    )
-                case .xcode:
-                    // Xcode build system does not emit the build started message.
-                    break
-            }
+            #expect(
+                result.stdout.contains("Building for \(configuration.buildFor)"),
+                "expect log not emitted.  got stdout: '\(result.stdout)'\n\nstderr '\(result.stderr)'",
+            )
         }
     }
 
@@ -1149,7 +1109,7 @@ struct BuildCommandTestCases {
     ) async throws {
         let config = BuildConfiguration.debug
             try await fixture(name: "ValidLayouts/SingleModule/ExecutableNew") { fixturePath in
-                // try await building using XCBuild with default parameters.  This should succeed.  We build verbosely so we get
+                // try await building with default parameters.  This should succeed.  We build verbosely so we get
                 // full command lines.
                     let output: (stdout: String, stderr: String) = try await execute(
                         ["-v"],
@@ -1172,6 +1132,38 @@ struct BuildCommandTestCases {
     }
 
     @Test(
+        .tags(
+            .Feature.CommandLineArguments.BuildSystem,
+        ),
+    )
+    func xcodeBuildSystemIsRejected() async throws {
+        try await fixture(name: "ValidLayouts/SingleModule/ExecutableNew") { fixturePath in
+            await expectThrowsCommandExecutionError(
+                try await SwiftPM.Build.execute(["--build-system", "xcode"], packagePath: fixturePath)
+            ) { error in
+                #expect(
+                    error.stderr.contains("'--build-system xcode' is no longer supported"),
+                    "stderr: \(error.stderr)",
+                )
+            }
+        }
+    }
+
+    @Test
+    func xcbuildFlagsEmitWarning() async throws {
+        try await fixture(name: "ValidLayouts/SingleModule/ExecutableNew") { fixturePath in
+            let (_, stderr) = try await SwiftPM.Build.execute(
+                ["--show-bin-path", "-Xxcbuild", "-foo"],
+                packagePath: fixturePath
+            )
+            #expect(
+                stderr.contains("warning: '-Xxcbuild' is ignored"),
+                "stderr: \(stderr)",
+            )
+        }
+    }
+
+    @Test(
         .disabled("Disabled for now because it is hitting 'IR generation failure: Cannot read legacy layout file' in CI (rdar://88828632)"),
         .tags(
             .Feature.CommandLineArguments.BuildSystem,
@@ -1184,14 +1176,14 @@ struct BuildCommandTestCases {
             .Feature.CommandLineArguments.Xcxx,
             .Feature.CommandLineArguments.Xswiftc,
         ),
-        arguments: [BuildSystemProvider.Kind.swiftbuild, .xcode],
+        arguments: [BuildSystemProvider.Kind.swiftbuild],
     )
-    func xcodeBuildSystemWithAdditionalBuildFlags(
+    func buildSystemWithAdditionalBuildFlags(
         buildSystem: BuildSystemProvider.Kind,
     ) async throws {
         let configuration = BuildConfiguration.debug
         try await fixture(name: "ValidLayouts/SingleModule/ExecutableMixed") { fixturePath in
-            // try await building using XCBuild with additional flags.  This should succeed.  We build verbosely so we get
+            // try await building with additional flags.  This should succeed.  We build verbosely so we get
             // full command lines.
             let defaultOutput = try await execute(
                 [
@@ -1206,7 +1198,7 @@ struct BuildCommandTestCases {
                 buildSystem: buildSystem,
             ).stdout
 
-            // Look for certain things in the output from XCBuild.
+            // Look for certain things in the build output.
             #expect(defaultOutput.contains("/fakerpath"))
             #expect(defaultOutput.contains("-I/cfakepath"))
             #expect(defaultOutput.contains("-I/cxxfakepath"))
@@ -1636,7 +1628,7 @@ struct BuildCommandTestCases {
                 buildSystem: buildSystem,
             ).stdout
             switch buildSystem {
-                case .native, .xcode:
+                case .native:
                     #expect(!output.hasPrefix("digraph PIF {"))
                 case .swiftbuild:
                     #expect(output.hasPrefix("digraph PIF {"))
@@ -2002,8 +1994,6 @@ struct BuildCommandTestCases {
                 case .swiftbuild:
                     // there are no additional check
                     break
-                case .xcode:
-                    Issue.record("Test expectations have not been implemented.")
             }
         }
     }
@@ -2027,7 +2017,7 @@ struct BuildCommandTestCases {
     ) async throws {
         func mainObjectFile(in binPath: AbsolutePath, buildSystem: BuildSystemProvider.Kind) -> AbsolutePath {
             switch buildSystem {
-                case .xcode, .swiftbuild:
+                case .swiftbuild:
                     return binPath.appending("ExecutableNew")
                 case .native:
                     return binPath.appending("ExecutableNew.build")
@@ -2210,7 +2200,7 @@ struct BuildCommandTestCases {
                     #expect(stderr.isEmpty == false)
                     // AND no content in stdout
                     #expect(stdout.isEmpty)
-                case .native, .xcode:
+                case .native:
                     // THEN we should see content in stdout
                     #expect(stdout.isEmpty == false)
                     // AND no output in stderr
@@ -2427,7 +2417,7 @@ struct BuildCommandTestCases {
                 }
                 #expect(!buildDirContents.isEmpty, "Should have supplementary output files (.sil, .ll, .opt.yaml)")
 
-            case .swiftbuild, .xcode:
+            case .swiftbuild:
                 // Swift Build stores intermediates under:
                 // .build/out/Intermediates.noindex/<Target>.build/<Config-platform>/<Variant>.build/Objects-normal/<arch>/
                 // The variant suffix (e.g. "-p" for products) varies by platform, so search recursively.

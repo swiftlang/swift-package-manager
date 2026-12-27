@@ -199,8 +199,6 @@ struct RunCommandTests {
                     #expect(stderr.contains("Linking"))
                 case .swiftbuild:
                     break
-                case .xcode:
-                    Issue.record("Test expectations have not been implemented")
             }
         }
     }
@@ -277,8 +275,6 @@ struct RunCommandTests {
                     #expect(stderr.contains("Linking"))
                 case .swiftbuild:
                     break
-                case .xcode:
-                    Issue.record("Test expectations have not been implemented")
             }
         }
     }

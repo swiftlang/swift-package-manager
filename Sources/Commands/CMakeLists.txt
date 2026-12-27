@@ -90,7 +90,6 @@ target_link_libraries(Commands PUBLIC
   TSCBasic
   TSCUtility
   Workspace
-  XCBuildSupport
   SwiftBuild::SwiftBuild
   SwiftToolsProtocols::BuildServerProtocol
   SwiftToolsProtocols::LanguageServerProtocol

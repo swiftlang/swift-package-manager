@@ -20,4 +20,8 @@ extension Basics.Diagnostic {
     ) -> Self {
         return .error("Command line option '--\(isEnabled ? "enable": "--disable")--experimental-strip-products' is unsupported with build system '\(selectedBuildSystem)'.  Only use with '\(BuildSystemProvider.Kind.swiftbuild)' build system with configuration '\(BuildConfiguration.release)'")
     }
+
+    package static var ignoredXcbuildFlags: Self {
+        .warning("'-Xxcbuild' is ignored because `--build-system xcode` is no longer supported.")
+    }
 }

@@ -21,7 +21,6 @@ public import CoreCommands
 import PackageGraph
 
 import SPMBuildCore
-import XCBuildSupport
 import SwiftBuildSupport
 
 import var TSCBasic.stdoutStream
