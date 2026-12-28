@@ -326,6 +326,7 @@ public class BuildPlan: SPMBuildCore.BuildPlan {
                         destination: destination,
                         configuration: pluginConfiguration,
                         buildParameters: toolsBuildParameters,
+                        targetBuildEnvironment: buildParameters.buildEnvironment,
                         modulesGraph: graph,
                         tools: pluginTools,
                         additionalFileRules: additionalFileRules,
@@ -737,11 +738,15 @@ extension BuildPlan {
     ///
     /// Note that warnings emitted by the the plugin itself will be returned in the `BuildToolPluginInvocationResult`
     /// structures for later showing to the user, and not added directly to the diagnostics engine.
+    ///
+    /// The function calls every plugin that the module uses. It returns only the results of the plugin usages
+    /// whose command conditions match `targetBuildEnvironment`, the environment for which the module is built.
     static func invokeBuildToolPlugins(
         for module: ResolvedModule,
         destination: BuildParameters.Destination,
         configuration: PluginConfiguration,
         buildParameters: BuildParameters,
+        targetBuildEnvironment: BuildEnvironment,
         modulesGraph: ModulesGraph,
         tools: [ResolvedModule.ID: [String: PluginTool]],
         additionalFileRules: [FileRuleDescription],
@@ -759,8 +764,14 @@ extension BuildPlan {
 
         // Apply each build tool plugin used by the target in order,
         // creating a list of results (one for each plugin usage).
-        var buildToolPluginResults: [BuildToolPluginInvocationResult] = []
-        for plugin in module.pluginDependencies(satisfying: buildParameters.buildEnvironment) {
+        //
+        // A later plugin gets only the files of earlier usages that apply to all builds. Thus, it gets
+        // the same files for each build, and its commands never need a file that a build does not make.
+        // Only the results whose conditions match this build are returned.
+        var unconditionalBuildToolPluginResults: [BuildToolPluginInvocationResult] = []
+        var applicableBuildToolPluginResults: [BuildToolPluginInvocationResult] = []
+        for usage in module.buildToolPluginUsages {
+            let plugin = usage.plugin
             let pluginModule = plugin.underlying as! PluginModule
 
             // Determine the tools to which this plugin has access, and create a name-to-path mapping from tool
@@ -802,7 +813,7 @@ extension BuildPlan {
                     toolsVersion: package.manifest.toolsVersion,
                     additionalFileRules: additionalFileRules,
                     buildParameters: buildParameters,
-                    buildToolPluginInvocationResults: buildToolPluginResults,
+                    buildToolPluginInvocationResults: unconditionalBuildToolPluginResults,
                     prebuildCommandResults: [],
                     observabilityScope: observability.topScope
                 )
@@ -859,11 +870,18 @@ extension BuildPlan {
                 }
             }
 
+            try result.validatePrebuildCommands(for: usage, in: module)
+
             // Add a BuildToolPluginInvocationResult to the mapping.
-            buildToolPluginResults.append(result)
+            if !usage.hasConditionalCommands {
+                unconditionalBuildToolPluginResults.append(result)
+            }
+            if usage.commandsApply(to: targetBuildEnvironment) {
+                applicableBuildToolPluginResults.append(result)
+            }
         }
 
-        return buildToolPluginResults
+        return applicableBuildToolPluginResults
     }
 
     /// Runs any commands associated with the given list of plugin invocation results,

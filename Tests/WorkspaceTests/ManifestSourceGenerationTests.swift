@@ -857,6 +857,25 @@ final class ManifestSourceGenerationTests: XCTestCase {
         try await testManifestWritingRoundTrip(manifestContents: contents, toolsVersion: .v5_9)
     }
 
+    func testHostPlatformsCondition() async throws {
+        let manifestContents = """
+            // swift-tools-version: 999.0
+            import PackageDescription
+            let package = Package(
+                name: "MyPackage",
+                targets: [
+                    .target(name: "Bar"),
+                    .target(
+                        name: "Foo",
+                        dependencies: [
+                            .target(name: "Bar", condition: .when(platforms: [.iOS], hostPlatforms: [.macOS, .linux]))
+                        ]),
+                ]
+            )
+            """
+        try await testManifestWritingRoundTrip(manifestContents: manifestContents, toolsVersion: .vNext)
+    }
+
     func testManifestGenerationWithSwiftLanguageMode() async throws {
         let manifest = Manifest.createRootManifest(
             displayName: "pkg",

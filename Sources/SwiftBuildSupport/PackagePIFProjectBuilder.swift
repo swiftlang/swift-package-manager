@@ -172,10 +172,13 @@ struct PackagePIFProjectBuilder {
 
     // MARK: - Handling Resources
 
+    /// - Parameter platformFilters: The platforms for which the target depends on the bundle.
+    ///   An empty set means all platforms.
     mutating func addResourceBundle(
         for module: PackageGraph.ResolvedModule,
         targetKeyPath: WritableKeyPath<ProjectModel.Project, ProjectModel.Target>,
-        generatedResourceFiles: [String]
+        generatedResourceFiles: [String],
+        platformFilters: Set<ProjectModel.PlatformFilter> = []
     ) throws -> (PackagePIFBuilder.EmbedResourcesResult, PackagePIFBuilder.ModuleOrProduct?) {
         if module.resources.isEmpty && generatedResourceFiles.isEmpty {
             return (PackagePIFBuilder.EmbedResourcesResult(
@@ -200,7 +203,7 @@ struct PackagePIFProjectBuilder {
 
         self.project[keyPath: targetKeyPath].common.addDependency(
             on: resourcesTarget.id,
-            platformFilters: [],
+            platformFilters: platformFilters,
             linkProduct: false
         )
         self.log(.debug, indent: 1, "Added dependency on resource target '\(resourcesTarget.id)'")
@@ -295,8 +298,12 @@ struct PackagePIFProjectBuilder {
         let shouldGenerateBundleAccessor = resources.anySatisfy { $0.rule != .embedInCode }
         let shouldGenerateEmbedInCodeAccessor = resources.anySatisfy { $0.rule == .embedInCode }
 
+        // A resource that a plugin build command makes has the platform filters of that command.
+        let generatedFilePlatformFilters = platformFiltersOfPluginGeneratedFiles(for: module)
+
         for resource in resources {
             let resourcePath = resource.path
+            let platformFilters = (try? AbsolutePath(validating: resourcePath)).flatMap { generatedFilePlatformFilters[$0] } ?? []
             // Add a file reference for the resource. We use an absolute path, as for all the other files,
             // but we should be able to optimize this later by making it group-relative.
             let ref = self.project.mainGroup.addFileReference { id in
@@ -311,7 +318,7 @@ struct PackagePIFProjectBuilder {
 
             if isCoreDataFile {
                 self.project[keyPath: sourceModuleTargetKeyPath].addSourceFile { id in
-                    BuildFile(id: id, fileRef: ref)
+                    BuildFile(id: id, fileRef: ref, platformFilters: platformFilters)
                 }
                 self.log(.debug, indent: 2, "Added core data resource as source file '\(resourcePath)'")
             }
@@ -322,7 +329,7 @@ struct PackagePIFProjectBuilder {
 
             if isCoreMLFile {
                 self.project[keyPath: sourceModuleTargetKeyPath].addSourceFile { id in
-                    BuildFile(id: id, fileRef: ref, generatedCodeVisibility: .public)
+                    BuildFile(id: id, fileRef: ref, generatedCodeVisibility: .public, platformFilters: platformFilters)
                 }
                 self.log(.debug, indent: 2, "Added coreml resource as source file '\(resourcePath)'")
             }
@@ -332,7 +339,7 @@ struct PackagePIFProjectBuilder {
 
             if isMetalFile, case .process = resource.rule {
                 self.project[keyPath: targetForResourcesKeyPath].addSourceFile { id in
-                    BuildFile(id: id, fileRef: ref)
+                    BuildFile(id: id, fileRef: ref, platformFilters: platformFilters)
                 }
             } else {
                 let swiftBuildResourceRule: BuildFile.ResourceRule
@@ -348,7 +355,7 @@ struct PackagePIFProjectBuilder {
                     BuildFile(
                         id: id,
                         fileRef: ref,
-                        platformFilters: [],
+                        platformFilters: platformFilters,
                         resourceRule: swiftBuildResourceRule
                     )
                 }
@@ -358,7 +365,7 @@ struct PackagePIFProjectBuilder {
             let isAssetCatalog = resourcePath.pathExtension == "xcassets"
             if isAssetCatalog {
                 self.project[keyPath: sourceModuleTargetKeyPath].addSourceFile { id in
-                    BuildFile(id: id, fileRef: ref)
+                    BuildFile(id: id, fileRef: ref, platformFilters: platformFilters)
                 }
                 self.log(.debug, indent: 2, "Added asset catalog as source file '\(resourcePath)'")
             }
@@ -366,7 +373,7 @@ struct PackagePIFProjectBuilder {
             // String Catalogs can also generate symbols.
             if SwiftBuild.SwiftBuildFileType.xcstrings.fileTypes.contains(resourcePath.pathExtension) {
                 self.project[keyPath: sourceModuleTargetKeyPath].addSourceFile { id in
-                    BuildFile(id: id, fileRef: ref)
+                    BuildFile(id: id, fileRef: ref, platformFilters: platformFilters)
                 }
                 self.log(.debug, indent: 2, "Added string catalog as source file '\(resourcePath)'")
             }
@@ -532,9 +539,57 @@ struct PackagePIFProjectBuilder {
                 inputFilePaths: [command.executable] + command.inputPaths.map(\.pathString),
                 outputFilePaths: command.outputPaths,
                 enableSandboxing: false,
-                preparesForIndexing: true
+                preparesForIndexing: true,
+                alwaysOutOfDate: false,
+                platformFilters: command.platformFilters
             )
         )
+    }
+
+    /// Returns the platform filters of the resource bundle of `module`, or an empty set for all platforms.
+    ///
+    /// The resource bundle applies to only some platforms if all of its resources come from plugin commands
+    /// with platform filters. On other platforms, the target has no resources, the same as in the native build.
+    func resourceBundlePlatformFilters(
+        for module: PackageGraph.ResolvedModule,
+        generatedResourceFiles: [String]
+    ) -> Set<ProjectModel.PlatformFilter> {
+        guard module.resources.isEmpty, !generatedResourceFiles.isEmpty else { return [] }
+        let filtersByPath = platformFiltersOfPluginGeneratedFiles(for: module)
+        var bundleFilters = Set<ProjectModel.PlatformFilter>()
+        for file in generatedResourceFiles {
+            // A resource without filters, or from outside a plugin command, applies to all platforms.
+            guard let path = try? AbsolutePath(validating: file), let filters = filtersByPath[path], !filters.isEmpty else {
+                return []
+            }
+            bundleFilters.formUnion(filters)
+        }
+        return bundleFilters
+    }
+
+    /// Returns the platform filters of each file that a build command from a plugin makes for `module`.
+    ///
+    /// The build system adds a generated file to a configured target only if its filters match.
+    /// A file has no filter if one of the commands that make it has no filter.
+    func platformFiltersOfPluginGeneratedFiles(
+        for module: PackageGraph.ResolvedModule
+    ) -> [AbsolutePath: Set<ProjectModel.PlatformFilter>] {
+        var filtersByPath: [AbsolutePath: Set<ProjectModel.PlatformFilter>] = [:]
+        for pluginResult in pifBuilder.buildToolPluginResultsByTargetName[module.name] ?? [] {
+            for command in pluginResult.buildCommands {
+                for path in command.absoluteOutputPaths {
+                    if let existingFilters = filtersByPath[path] {
+                        // Combine the filters. An empty set matches all platforms, so it stays empty.
+                        filtersByPath[path] = existingFilters.isEmpty || command.platformFilters.isEmpty
+                            ? []
+                            : existingFilters.union(command.platformFilters)
+                    } else {
+                        filtersByPath[path] = command.platformFilters
+                    }
+                }
+            }
+        }
+        return filtersByPath
     }
 
     /// Processes the paths of plugin-generated files for a particular package target,

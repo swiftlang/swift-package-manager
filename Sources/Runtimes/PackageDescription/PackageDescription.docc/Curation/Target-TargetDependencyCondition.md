@@ -8,3 +8,4 @@
 - ``when(traits:)``
 - ``when(platforms:traits:)``
 - ``when(platforms:)-4djh6``
+- ``when(platforms:hostPlatforms:traits:)``

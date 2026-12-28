@@ -291,6 +291,7 @@ extension PackagePIFProjectBuilder {
         let doccCatalogs = mainModule.underlying.doccCatalogPaths
 
         // Add any additional source files emitted by custom build commands.
+        let generatedFilePlatformFilters = platformFiltersOfPluginGeneratedFiles(for: mainModule)
         for path in generatedFiles.sources {
             let sourceFileRef = self.project.mainGroup[keyPath: mainTargetSourceFileGroupKeyPath]
                 .addFileReference { id in
@@ -301,7 +302,7 @@ extension PackagePIFProjectBuilder {
                     )
                 }
             self.project[keyPath: mainModuleTargetKeyPath].addSourceFile { id in
-                BuildFile(id: id, fileRef: sourceFileRef)
+                BuildFile(id: id, fileRef: sourceFileRef, platformFilters: generatedFilePlatformFilters[path] ?? [])
             }
             log(.debug, indent: 2, "Added generated source file '\(path)'")
         }
@@ -319,6 +320,9 @@ extension PackagePIFProjectBuilder {
             return generatedResourceFiles
         }()
 
+        // The platforms for which the resources apply. An empty set means all platforms.
+        let resourceBundleFilters = resourceBundlePlatformFilters(for: mainModule, generatedResourceFiles: generatedResourceFiles)
+
         // Create a separate target to build a resource bundle for any resources files in the product's main target.
         // FIXME: We should extend this to other kinds of products, but the immediate need for Swift Playgrounds Projects is for applications.
         if pifProductType == .application {
@@ -331,38 +335,43 @@ extension PackagePIFProjectBuilder {
             )
 
             if result.shouldGenerateBundleAccessor {
-                settings[.GENERATE_RESOURCE_ACCESSORS] = "YES"
+                settings.set(.GENERATE_RESOURCE_ACCESSORS, to: "YES", onPlatformsMatching: resourceBundleFilters)
 
                 // Do not set `SWIFT_MODULE_RESOURCE_BUNDLE_AVAILABLE` here since it is just going to point to the same bundle as code.
                 // #bundle can use its default implementation for that.
             }
             if result.shouldGenerateEmbedInCodeAccessor {
-                settings[.GENERATE_EMBED_IN_CODE_ACCESSORS] = "YES"
+                settings.set(.GENERATE_EMBED_IN_CODE_ACCESSORS, to: "YES", onPlatformsMatching: resourceBundleFilters)
             }
             // FIXME: We should also adjust the generated module bundle glue so that `Bundle.module` is a synonym for `Bundle.main` in this case.
         } else {
             let (result, resourceBundle) = try addResourceBundle(
                 for: mainModule,
                 targetKeyPath: mainModuleTargetKeyPath,
-                generatedResourceFiles: generatedResourceFiles
+                generatedResourceFiles: generatedResourceFiles,
+                platformFilters: resourceBundleFilters
             )
             if let resourceBundle { self.builtModulesAndProducts.append(resourceBundle) }
 
             if let resourceBundle = result.bundleName {
-                // Associate the resource bundle with the target.
-                settings[.PACKAGE_RESOURCE_BUNDLE_NAME] = resourceBundle
+                // Associate the resource bundle with the target, on the platforms of the bundle.
+                settings.set(.PACKAGE_RESOURCE_BUNDLE_NAME, to: resourceBundle, onPlatformsMatching: resourceBundleFilters)
 
                 if result.shouldGenerateBundleAccessor {
-                    settings[.GENERATE_RESOURCE_ACCESSORS] = "YES"
+                    settings.set(.GENERATE_RESOURCE_ACCESSORS, to: "YES", onPlatformsMatching: resourceBundleFilters)
 
                     if mainModule.usesSwift {
-                        settings[.SWIFT_ACTIVE_COMPILATION_CONDITIONS].lazilyInitializeAndMutate(initialValue: ["$(inherited)"]) { $0.append("SWIFT_MODULE_RESOURCE_BUNDLE_AVAILABLE") }
+                        // If the bundle applies to only some platforms, the other platforms have no resources.
+                        settings.append(["SWIFT_MODULE_RESOURCE_BUNDLE_AVAILABLE"], to: .SWIFT_ACTIVE_COMPILATION_CONDITIONS, onPlatforms: resourceBundleFilters.matchingPlatforms)
+                        if !resourceBundleFilters.isEmpty {
+                            settings.append(["SWIFT_MODULE_RESOURCE_BUNDLE_UNAVAILABLE"], to: .SWIFT_ACTIVE_COMPILATION_CONDITIONS, onPlatforms: resourceBundleFilters.nonMatchingPlatforms)
+                        }
                     }
                 } else if mainModule.usesSwift {
                     settings[.SWIFT_ACTIVE_COMPILATION_CONDITIONS].lazilyInitializeAndMutate(initialValue: ["$(inherited)"]) { $0.append("SWIFT_MODULE_RESOURCE_BUNDLE_UNAVAILABLE") }
                 }
                 if result.shouldGenerateEmbedInCodeAccessor {
-                    settings[.GENERATE_EMBED_IN_CODE_ACCESSORS] = "YES"
+                    settings.set(.GENERATE_EMBED_IN_CODE_ACCESSORS, to: "YES", onPlatformsMatching: resourceBundleFilters)
                 }
 
                 // If it's a kind of product that can contain resources, we also add a use of it.
@@ -370,11 +379,11 @@ extension PackagePIFProjectBuilder {
                     FileReference(id: id, path: "$(CONFIGURATION_BUILD_DIR)/\(resourceBundle).bundle")
                 }
                 if pifProductType == .bundle || pifProductType == .unitTest {
-                    settings[.COREML_CODEGEN_LANGUAGE] = mainModule.usesSwift ? "Swift" : "Objective-C"
-                    settings[.COREML_COMPILER_CONTAINER] = "swift-package"
+                    settings.set(.COREML_CODEGEN_LANGUAGE, to: mainModule.usesSwift ? "Swift" : "Objective-C", onPlatformsMatching: resourceBundleFilters)
+                    settings.set(.COREML_COMPILER_CONTAINER, to: "swift-package", onPlatformsMatching: resourceBundleFilters)
 
                     self.project[keyPath: mainModuleTargetKeyPath].addResourceFile { id in
-                        BuildFile(id: id, fileRef: resourceBundleRef)
+                        BuildFile(id: id, fileRef: resourceBundleRef, platformFilters: resourceBundleFilters)
                     }
                     log(.debug, indent: 2, "Added use of resource bundle '\(resourceBundleRef.path)'")
                 } else {

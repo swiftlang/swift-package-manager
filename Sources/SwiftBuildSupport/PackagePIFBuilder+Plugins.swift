@@ -18,7 +18,7 @@ public import enum Basics.Sandbox
 public import struct Basics.AbsolutePath
 public import struct Basics.SourceControlURL
 
-import enum SwiftBuild.ProjectModel
+public import enum SwiftBuild.ProjectModel
 
 extension PackagePIFBuilder {
     /// Contains all of the information resulting from applying a build tool plugin to a package target thats affect how
@@ -72,6 +72,11 @@ extension PackagePIFBuilder {
 
         public var sandboxProfile: SandboxProfile? = nil
 
+        /// The platforms for which the command runs. An empty set matches all platforms.
+        ///
+        /// The filters come from the `platforms` conditions of the plugin usage.
+        public var platformFilters: Set<ProjectModel.PlatformFilter> = []
+
         public init(
             displayName: String?,
             executable: String,
@@ -81,7 +86,8 @@ extension PackagePIFBuilder {
             inputPaths: [AbsolutePath],
             outputPaths: [String],
             pluginOutputDir: AbsolutePath,
-            sandboxProfile: SandboxProfile?
+            sandboxProfile: SandboxProfile?,
+            platformFilters: Set<ProjectModel.PlatformFilter> = []
         ) {
             self.displayName = displayName
             self.executable = executable
@@ -92,6 +98,7 @@ extension PackagePIFBuilder {
             self.outputPaths = outputPaths
             self.pluginOutputDir = pluginOutputDir
             self.sandboxProfile = sandboxProfile
+            self.platformFilters = platformFilters
         }
     }
 

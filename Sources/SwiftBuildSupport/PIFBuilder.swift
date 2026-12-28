@@ -274,9 +274,7 @@ public final class PIFBuilder {
         )
         let treatWarningsAsErrors = WarningControlFlags.containsWarningsAsErrors(warningControlFlags)
 
-        let pluginsPerModule = graph.pluginsPerModule(
-            satisfying: buildParameters.buildEnvironment // .buildEnvironment(for: .host)
-        )
+        let pluginsPerModule = graph.pluginsPerModule()
 
         let availablePluginTools = try await availableBuildPluginTools(
             graph: graph,
@@ -297,10 +295,14 @@ public final class PIFBuilder {
                 // Apply each build tool plugin used by the target in order,
                 // creating a list of results (one for each plugin usage).
                 var buildToolPluginResults: [BuildToolPluginInvocationResult] = []
+                // A later plugin gets only the files of earlier usages that apply to all builds.
+                // Thus, a command from a later plugin never needs a file that a build does not make.
+                var unconditionalBuildToolPluginResults: [BuildToolPluginInvocationResult] = []
                 var buildCommands: [PackagePIFBuilder.CustomBuildCommand] = []
                 var prebuildCommands: [BuildToolPluginInvocationResult.PrebuildCommand] = []
 
-                for plugin in module.pluginDependencies(satisfying: buildParameters.buildEnvironment) {
+                for usage in module.buildToolPluginUsages {
+                    let plugin = usage.plugin
                     let pluginModule = plugin.underlying as! PluginModule
 
                     // Determine the tools to which this plugin has access, and create a name-to-path mapping from tool
@@ -336,13 +338,13 @@ public final class PIFBuilder {
                         // Set up dummy observability because we don't want to emit diagnostics for this before the actual
                         // build.
                         let observability = ObservabilitySystem { _, _ in }
-                        // Compute the generated files based on all results we have computed so far.
+                        // Compute the generated files based on the results we have computed so far.
                         let pluginGeneratedFiles = ModulesGraph.computePluginGeneratedFiles(
                             target: module,
                             toolsVersion: package.manifest.toolsVersion,
                             additionalFileRules: self.parameters.additionalFileRules,
                             buildParameters: buildParameters,
-                            buildToolPluginInvocationResults: buildToolPluginResults,
+                            buildToolPluginInvocationResults: unconditionalBuildToolPluginResults,
                             prebuildCommandResults: [],
                             observabilityScope: observability.topScope
                         )
@@ -382,6 +384,9 @@ public final class PIFBuilder {
                     )
 
                     buildToolPluginResults.append(result)
+                    if !usage.hasConditionalCommands {
+                        unconditionalBuildToolPluginResults.append(result)
+                    }
 
                     let diagnosticsEmitter = observabilityScope.makeDiagnosticsEmitter {
                         var metadata = ObservabilityMetadata()
@@ -403,9 +408,27 @@ public final class PIFBuilder {
                         throw Diagnostics.fatalError
                     }
 
+                    do {
+                        try result.validatePrebuildCommands(for: usage, in: module)
+                    } catch {
+                        diagnosticsEmitter.emit(error)
+                        throw Diagnostics.fatalError
+                    }
+
+                    // The PIF serves builds for all target platforms. Thus, the command conditions
+                    // of the plugin usage become platform filters on the commands from the plugin.
+                    let commandPlatformFilters = Set(usage.commandConditions.flatMap {
+                        $0.toPlatformFilter(toolsVersion: package.manifest.toolsVersion)
+                    })
+                    // An empty set of filters matches all platforms. Thus, if the PIF knows none of the
+                    // platforms of a conditional usage, its commands apply to no build, as in the native build.
+                    let applicableBuildCommands = usage.hasConditionalCommands && commandPlatformFilters.isEmpty
+                        ? []
+                        : result.buildCommands
+
                     prebuildCommands.append(contentsOf: result.prebuildCommands)
 
-                    buildCommands.append(contentsOf: result.buildCommands.map( { buildCommand in
+                    buildCommands.append(contentsOf: applicableBuildCommands.map( { buildCommand in
                         var newEnv: Environment = buildCommand.configuration.environment
 
                         // FIXME: This is largely a workaround for improper rpath setup on Linux. It should be
@@ -445,7 +468,8 @@ public final class PIFBuilder {
                                         strictness: .writableTemporaryDirectory,
                                         writableDirectories: writableDirectories,
                                         readOnlyDirectories: buildCommand.inputFiles
-                                    )
+                                    ),
+                            platformFilters: commandPlatformFilters
                         )
                     }))
                 }

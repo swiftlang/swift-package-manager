@@ -256,6 +256,29 @@ private func checkAllDependenciesAreUsed(
             }
         })
 
+        // List the products of declarations that a host or trait filter removes from the package graph.
+        // The package still declares these products, so their packages are not unused.
+        let filteredProductDeclarations = Set(package.manifest.targets.flatMap { target in
+            target.dependencies.compactMap { dependency -> String? in
+                guard dependency.condition?.hostPlatformNames.isEmpty == false else {
+                    return nil
+                }
+                switch dependency {
+                case .product(let name, _, _, _), .byName(let name, _):
+                    return name
+                case .target:
+                    return nil
+                }
+            } + (target.pluginUsages ?? []).compactMap { usage -> String? in
+                guard case .plugin(let name, .some, let condition?) = usage,
+                      !condition.hostPlatformNames.isEmpty || condition.traits?.isEmpty == false
+                else {
+                    return nil
+                }
+                return name
+            }
+        })
+
         // List all dependencies of modules that are guarded by a trait.
         let traitGuardedProductDependencies = Set(package.underlying.modules.flatMap { module in
             module.dependencies.compactMap { moduleDependency in
@@ -318,12 +341,14 @@ private func checkAllDependenciesAreUsed(
                 let usedByPackage = productDependencies.contains { $0.name == product.name }
                 // We check if any of the products of this dependency is guarded by a trait.
                 let traitGuarded = traitGuardedProductDependencies.contains(product.name)
+                // A declaration that a host or trait filter removes still uses the product.
+                let filtered = filteredProductDeclarations.contains(product.name)
                 // Consider prebuilts as used
                 let prebuilt = prebuilts[dependency.identity]?.contains(where: {
                     $0.products.contains(product.name)
                 }) ?? false
 
-                return usedByPackage || traitGuarded || prebuilt
+                return usedByPackage || traitGuarded || filtered || prebuilt
             }
 
             if !dependencyIsUsed && !observabilityScope.errorsReportedInAnyScope {

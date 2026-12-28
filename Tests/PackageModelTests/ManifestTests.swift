@@ -13,6 +13,7 @@
 import _InternalTestSupport
 import PackageModel
 import XCTest
+import Foundation
 
 class ManifestTests: XCTestCase {
     func testRequiredTargets() throws {
@@ -1301,5 +1302,44 @@ class ManifestTests: XCTestCase {
                 XCTAssertEqual(dependency.name, "Boo")
             }
         }
+    }
+
+    func testPluginUsageDecodesDataWithoutCondition() throws {
+        // Data from before plugin usage conditions has two elements.
+        let json = #"{"plugin":["Gen",null]}"#
+        let usage = try JSONDecoder().decode(TargetDescription.PluginUsage.self, from: Data(json.utf8))
+        XCTAssertEqual(usage, .plugin(name: "Gen", package: nil))
+
+        // A usage without a condition encodes to the same data as before.
+        XCTAssertEqual(String(decoding: try JSONEncoder().encode(usage), as: UTF8.self), json)
+    }
+
+    func testPluginUsageConditionRoundTrip() throws {
+        let usage = TargetDescription.PluginUsage.plugin(
+            name: "Gen",
+            package: "gen-package",
+            condition: .init(platformNames: ["ios"], hostPlatformNames: ["macos"], traits: ["Lint"])
+        )
+        let decoded = try JSONDecoder().decode(TargetDescription.PluginUsage.self, from: JSONEncoder().encode(usage))
+        XCTAssertEqual(decoded, usage)
+    }
+
+    func testConditionDecodesDataWithoutHostPlatforms() throws {
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = .sortedKeys
+
+        // Data from before host filters has no `hostPlatformNames` key.
+        let json = #"{"platformNames":["ios"]}"#
+        let condition = try JSONDecoder().decode(PackageConditionDescription.self, from: Data(json.utf8))
+        XCTAssertEqual(condition, PackageConditionDescription(platformNames: ["ios"]))
+
+        // A condition without a host filter encodes to the same data as before.
+        XCTAssertEqual(String(decoding: try encoder.encode(condition), as: UTF8.self), json)
+
+        let hostCondition = PackageConditionDescription(hostPlatformNames: ["macos"])
+        XCTAssertEqual(
+            String(decoding: try encoder.encode(hostCondition), as: UTF8.self),
+            #"{"hostPlatformNames":["macos"],"platformNames":[]}"#
+        )
     }
 }

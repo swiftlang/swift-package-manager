@@ -1593,3 +1593,61 @@ extension UserDefaults {
     }
 }
 
+extension Set<ProjectModel.PlatformFilter> {
+    /// The platforms of the PIF that these filters match, or `nil` if the set is empty and matches all platforms.
+    ///
+    /// The plugin commands get their filters from `ProjectModel.BuildSettings.Platform.toPlatformFilter()`.
+    /// Thus, a platform matches if all of its filters are in the set. A platform whose filters are part of
+    /// the filters of another matching platform is not in the result, for example `_iOSDevice` when `iOS` matches.
+    var matchingPlatforms: [ProjectModel.BuildSettings.Platform]? {
+        guard !self.isEmpty else { return nil }
+        let matchingPlatforms = ProjectModel.BuildSettings.Platform.allCases.compactMap { platform in
+            let platformFilters = Set(platform.toPlatformFilter())
+            return !platformFilters.isEmpty && platformFilters.isSubset(of: self) ? (platform, platformFilters) : nil
+        }
+        return matchingPlatforms.filter { platform, platformFilters in
+            !matchingPlatforms.contains { $0.0 != platform && platformFilters.isStrictSubset(of: $0.1) }
+        }.map(\.0)
+    }
+
+    /// The platforms of the PIF that none of these filters match. The result is empty if the set is empty.
+    var nonMatchingPlatforms: [ProjectModel.BuildSettings.Platform] {
+        guard !self.isEmpty else { return [] }
+        return ProjectModel.BuildSettings.Platform.allCases.filter { Set($0.toPlatformFilter()).isDisjoint(with: self) }
+    }
+}
+
+extension ProjectModel.BuildSettings {
+    /// Sets `value` for the platforms that `filters` match, or for all platforms if `filters` is empty.
+    mutating func set(
+        _ setting: SingleValueSetting,
+        to value: String,
+        onPlatformsMatching filters: Set<ProjectModel.PlatformFilter>
+    ) {
+        if let platforms = filters.matchingPlatforms {
+            for platform in platforms {
+                self[setting, platform] = value
+            }
+        } else {
+            self[setting] = value
+        }
+    }
+
+    /// Adds `values` after `$(inherited)` for the given platforms, or for all platforms if `platforms` is `nil`.
+    ///
+    /// A platform-specific value replaces the value for all platforms, but its `$(inherited)` includes that value.
+    mutating func append(
+        _ values: [String],
+        to setting: MultipleValueSetting,
+        onPlatforms platforms: [ProjectModel.BuildSettings.Platform]?
+    ) {
+        if let platforms {
+            for platform in platforms {
+                self[setting, platform] = ["$(inherited)"] + values
+            }
+        } else {
+            self[setting].lazilyInitializeAndMutate(initialValue: ["$(inherited)"]) { $0.append(contentsOf: values) }
+        }
+    }
+}
+

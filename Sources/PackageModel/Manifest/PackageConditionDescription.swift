@@ -13,19 +13,39 @@
 /// Represents a manifest condition.
 public struct PackageConditionDescription: Codable, Hashable, Sendable {
     public let platformNames: [String]
+    /// The names of the host platforms. The host is the machine that runs the build.
+    public let hostPlatformNames: [String]
     public let config: String?
     public let traits: Set<String>?
 
-    public init(platformNames: [String] = [], config: String? = nil, traits: Set<String>? = nil) {
-        assert(!(platformNames.isEmpty && config == nil && traits == nil))
+    public init(platformNames: [String] = [], hostPlatformNames: [String] = [], config: String? = nil, traits: Set<String>? = nil) {
+        assert(!(platformNames.isEmpty && hostPlatformNames.isEmpty && config == nil && traits == nil))
         self.platformNames = platformNames
+        self.hostPlatformNames = hostPlatformNames
         self.config = config
         self.traits = traits
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case platformNames, hostPlatformNames, config, traits
+    }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        self.platformNames = try container.decode([String].self, forKey: .platformNames)
+        // The key is optional, so that data from before host filters still decodes.
+        self.hostPlatformNames = try container.decodeIfPresent([String].self, forKey: .hostPlatformNames) ?? []
+        self.config = try container.decodeIfPresent(String.self, forKey: .config)
+        self.traits = try container.decodeIfPresent(Set<String>.self, forKey: .traits)
     }
 
     public func encode(to encoder: Encoder) throws {
         var container = encoder.container(keyedBy: CodingKeys.self)
         try container.encode(platformNames, forKey: .platformNames)
+        // Encode the host filter only when it is set, so that existing encodings do not change.
+        if !hostPlatformNames.isEmpty {
+            try container.encode(hostPlatformNames, forKey: .hostPlatformNames)
+        }
         try container.encodeIfPresent(config, forKey: .config)
         try container.encodeIfPresent(traits?.sorted(), forKey: .traits)
     }

@@ -18,7 +18,7 @@ import PackageLoading
 import PackageModel
 import SPMBuildCore
 import SwiftBuild
-import SwiftBuildSupport
+@testable import SwiftBuildSupport
 import _InternalTestSupport
 import Workspace
 
@@ -3727,5 +3727,290 @@ struct PromotedExecutableProductPIFTests {
             testableVariantSettings[.SWIFT_INSTALL_MODULE] != "NO",
             "A genuine executable's testable variant must still install its Swift module"
         )
+    }
+}
+
+@Suite
+struct ConditionalPluginUsagePIFTests {
+    /// Builds the PIF project for a package whose target `Foo` gets the given plugin build commands.
+    private func buildProject(
+        commands: [PackagePIFBuilder.CustomBuildCommand],
+        sourceFiles: [String] = ["/Pkg/Sources/Foo/foo.swift"],
+        toolsVersion: ToolsVersion = .vNext
+    ) throws -> ProjectModel.Project {
+        let observability = ObservabilitySystem.makeForTesting()
+        let fs = InMemoryFileSystem(emptyFiles: sourceFiles)
+        let graph = try loadModulesGraph(
+            fileSystem: fs,
+            manifests: [
+                Manifest.createRootManifest(
+                    displayName: "Pkg",
+                    path: "/Pkg",
+                    toolsVersion: toolsVersion,
+                    targets: [TargetDescription(name: "Foo")]
+                ),
+            ],
+            observabilityScope: observability.topScope
+        )
+        #expect(observability.diagnostics.isEmpty, "Unexpected diagnostics: \(observability.diagnostics)")
+        let rootPackage = try #require(graph.rootPackages.first)
+
+        let delegate = PromotingBuildDelegate(package: rootPackage, promotedProductType: nil)
+        let builder = PackagePIFBuilder(
+            modulesGraph: graph,
+            resolvedPackage: rootPackage,
+            packageManifest: rootPackage.manifest,
+            delegate: delegate,
+            buildToolPluginResultsByTargetName: [
+                "Foo": PackagePIFBuilder.BuildToolPluginInvocationResult(prebuildCommandOutputPaths: [], buildCommands: commands),
+            ],
+            packageDisplayVersion: rootPackage.manifest.displayName,
+            pkgConfigDirectories: [],
+            fileSystem: fs,
+            observabilityScope: observability.topScope
+        )
+        _ = try builder.build()
+        #expect(!observability.hasErrorDiagnostics, "Unexpected errors: \(observability.errors)")
+        withExtendedLifetime(delegate) {}
+        return builder.pifProject
+    }
+
+    private func command(
+        _ name: String,
+        outputs: [String],
+        platformFilters: Set<ProjectModel.PlatformFilter> = []
+    ) -> PackagePIFBuilder.CustomBuildCommand {
+        PackagePIFBuilder.CustomBuildCommand(
+            displayName: name,
+            executable: "/usr/bin/touch",
+            arguments: outputs,
+            environment: [:],
+            workingDir: nil,
+            inputPaths: [],
+            outputPaths: outputs,
+            pluginOutputDir: "/Pkg/.build/plugins/outputs",
+            sandboxProfile: nil,
+            platformFilters: platformFilters
+        )
+    }
+
+    /// Returns the platform filters of each source file of the target.
+    private func sourcePlatformFilters(
+        of target: ProjectModel.BaseTarget,
+        in project: ProjectModel.Project
+    ) throws -> [Basics.AbsolutePath: Set<ProjectModel.PlatformFilter>] {
+        var filters: [Basics.AbsolutePath: Set<ProjectModel.PlatformFilter>] = [:]
+        for case .sources(let phase) in target.common.buildPhases {
+            for file in phase.files {
+                guard case .reference(id: let refId) = file.ref,
+                      let path = try project.mainGroup.findSource(ref: refId) else { continue }
+                filters[path] = file.platformFilters
+            }
+        }
+        return filters
+    }
+
+    @Test func buildCommandsAndOutputsGetPlatformFilters() throws {
+        let iOSFilters = Set(ProjectModel.BuildSettings.Platform.iOS.toPlatformFilter())
+        let linuxFilters = Set(ProjectModel.BuildSettings.Platform.linux.toPlatformFilter())
+        let project = try buildProject(commands: [
+            command("Generate iOS", outputs: ["/Pkg/.build/plugins/outputs/IOS.swift"], platformFilters: iOSFilters),
+            command("Generate shared", outputs: ["/Pkg/.build/plugins/outputs/Shared.swift"]),
+            // Two commands make the same file. The file gets the filters of both.
+            command("Generate both for iOS", outputs: ["/Pkg/.build/plugins/outputs/Both.swift"], platformFilters: iOSFilters),
+            command("Generate both for Linux", outputs: ["/Pkg/.build/plugins/outputs/Both.swift"], platformFilters: linuxFilters),
+            // A file from a command without a filter has no filter.
+            command("Generate any for iOS", outputs: ["/Pkg/.build/plugins/outputs/Any.swift"], platformFilters: iOSFilters),
+            command("Generate any", outputs: ["/Pkg/.build/plugins/outputs/Any.swift"]),
+            command("Generate iOS resource", outputs: ["/Pkg/.build/plugins/outputs/IOS.json"], platformFilters: iOSFilters),
+        ])
+
+        let foo = try #require(project.targets.first { $0.common.name == "Foo" })
+
+        let taskFilters = Dictionary(uniqueKeysWithValues: foo.common.customTasks.map { ($0.executionDescription, $0.platformFilters) })
+        #expect(taskFilters["Generate iOS"] == iOSFilters)
+        #expect(taskFilters["Generate shared"] == [])
+        #expect(taskFilters["Generate both for Linux"] == linuxFilters)
+
+        let fileFilters = try sourcePlatformFilters(of: foo, in: project)
+        #expect(fileFilters["/Pkg/Sources/Foo/foo.swift"] == [])
+        #expect(fileFilters["/Pkg/.build/plugins/outputs/IOS.swift"] == iOSFilters)
+        #expect(fileFilters["/Pkg/.build/plugins/outputs/Shared.swift"] == [])
+        #expect(fileFilters["/Pkg/.build/plugins/outputs/Both.swift"] == iOSFilters.union(linuxFilters))
+        #expect(fileFilters["/Pkg/.build/plugins/outputs/Any.swift"] == [])
+
+        // A generated resource gets the filters of its command too.
+        let resourceFilters = try resourcePlatformFilters(in: project)
+        #expect(resourceFilters["/Pkg/.build/plugins/outputs/IOS.json"] == iOSFilters)
+    }
+
+    /// Returns the platform filters of each resource file in all targets of the project.
+    private func resourcePlatformFilters(
+        in project: ProjectModel.Project
+    ) throws -> [Basics.AbsolutePath: Set<ProjectModel.PlatformFilter>] {
+        var filters: [Basics.AbsolutePath: Set<ProjectModel.PlatformFilter>] = [:]
+        for target in project.targets {
+            for case .copyBundleResources(let phase) in target.common.buildPhases {
+                for file in phase.files {
+                    guard case .reference(id: let refId) = file.ref,
+                          let path = try project.mainGroup.findSource(ref: refId) else { continue }
+                    filters[path] = file.platformFilters
+                }
+            }
+        }
+        return filters
+    }
+
+    /// Calls the plugins of `package` and builds the PIF of the package.
+    private func constructPIF(
+        for package: ConditionalPluginPackage,
+        temporaryDirectory: Basics.AbsolutePath,
+        observability: TestingObservability
+    ) async throws -> SwiftBuildSupport.PIF.Project {
+        let graph = try loadModulesGraph(
+            fileSystem: localFileSystem,
+            manifests: [package.manifest],
+            observabilityScope: observability.topScope
+        )
+        let pifBuilder = PIFBuilder(
+            graph: graph,
+            parameters: try PIFBuilderParameters.constructDefaultParametersForTesting(
+                temporaryDirectory: temporaryDirectory,
+                addLocalRpaths: .always
+            ),
+            fileSystem: localFileSystem,
+            observabilityScope: observability.topScope
+        )
+        let (pif, _) = try await pifBuilder.constructPIF(
+            buildParameters: mockBuildParameters(destination: .host, buildSystemKind: .swiftbuild)
+        )
+        return try pif.workspace.project(named: "mypkg")
+    }
+
+    @Test func generatedModuleMapAppliesOnlyToFilteredPlatforms() throws {
+        let iOSFilters = Set(ProjectModel.BuildSettings.Platform.iOS.toPlatformFilter())
+        let moduleMap = "/Pkg/.build/plugins/outputs/module.modulemap"
+        let project = try buildProject(
+            commands: [command("Generate C module", outputs: [moduleMap, "/Pkg/.build/plugins/outputs/gen.c"], platformFilters: iOSFilters)],
+            sourceFiles: ["/Pkg/Sources/Foo/foo.c", "/Pkg/Sources/Foo/include/foo.h"],
+            // Plugins can generate module maps only with the experimental C generation feature.
+            toolsVersion: try #require(ToolsVersion(string: "6.5.0", experimentalFeatures: [.experimentalCGen]))
+        )
+
+        // On iOS, the plugin module map replaces the module map of the target.
+        // On other platforms, the command does not run, and the target uses its own module map.
+        let ownModuleMap = "$(GENERATED_MODULEMAP_DIR)/Foo.modulemap"
+        let config = try #require(project.targets.first { $0.common.name == "Foo" }).buildConfig(named: .debug)
+        #expect(config.settings[.MODULEMAP_PATH] == ownModuleMap)
+        #expect(config.settings[.MODULEMAP_PATH, .iOS] == moduleMap)
+        #expect(config.settings[.MODULEMAP_FILE_CONTENTS, .iOS] == "")
+        #expect(config.settings[.MODULEMAP_PATH, .macOS] == nil)
+
+        // A platform-specific value inherits the value for all platforms. Thus, the value for all platforms
+        // has no module map flag, and each platform gets the flag of exactly one module map.
+        let imparted = config.impartedBuildProperties.settings
+        for setting in [ProjectModel.BuildSettings.MultipleValueSetting.OTHER_CFLAGS, .OTHER_SWIFT_FLAGS] {
+            #expect(imparted[setting]?.contains { $0.contains("-fmodule-map-file") } != true)
+            #expect(imparted[setting, .iOS]?.contains("-fmodule-map-file=\(moduleMap)") == true)
+            #expect(imparted[setting, .iOS]?.contains("-fmodule-map-file=\(ownModuleMap)") != true)
+            #expect(imparted[setting, .macOS]?.contains("-fmodule-map-file=\(ownModuleMap)") == true)
+            #expect(imparted[setting, .linux]?.contains("-fmodule-map-file=\(ownModuleMap)") == true)
+            // `_iOSDevice` overlaps the iOS filters, so it gets no value of its own.
+            #expect(imparted[setting, ._iOSDevice] == nil)
+        }
+    }
+
+    @Test func conditionalResourcesMakeConditionalBundle() throws {
+        let iOSFilters = Set(ProjectModel.BuildSettings.Platform.iOS.toPlatformFilter())
+        let project = try buildProject(commands: [
+            command("Generate iOS resource", outputs: ["/Pkg/.build/plugins/outputs/IOS.json"], platformFilters: iOSFilters),
+        ])
+
+        // All resources come from a command with the iOS filter. Thus, on other platforms, the target has no
+        // resources, no bundle, and no bundle accessor, the same as in the native build.
+        let foo = try #require(project.targets.first { $0.common.name == "Foo" })
+        let bundleDependency = try #require(foo.common.dependencies.first { $0.targetId.value == "PACKAGE-RESOURCE:Foo" })
+        #expect(bundleDependency.platformFilters == iOSFilters)
+
+        let settings = try foo.buildConfig(named: .debug).settings
+        #expect(settings[.PACKAGE_RESOURCE_BUNDLE_NAME] == nil)
+        #expect(settings[.PACKAGE_RESOURCE_BUNDLE_NAME, .iOS] == "Pkg_Foo")
+        #expect(settings[.GENERATE_RESOURCE_ACCESSORS] == nil)
+        #expect(settings[.GENERATE_RESOURCE_ACCESSORS, .iOS] == "YES")
+
+        let conditions = ProjectModel.BuildSettings.MultipleValueSetting.SWIFT_ACTIVE_COMPILATION_CONDITIONS
+        #expect(settings[conditions]?.contains { $0.hasPrefix("SWIFT_MODULE_RESOURCE_BUNDLE_") } != true)
+        #expect(settings[conditions, .iOS]?.contains("SWIFT_MODULE_RESOURCE_BUNDLE_AVAILABLE") == true)
+        #expect(settings[conditions, .macOS]?.contains("SWIFT_MODULE_RESOURCE_BUNDLE_UNAVAILABLE") == true)
+        #expect(settings[conditions, .macOS]?.contains("SWIFT_MODULE_RESOURCE_BUNDLE_AVAILABLE") != true)
+    }
+
+    @Test func unconditionalResourceMakesUnconditionalBundle() throws {
+        let iOSFilters = Set(ProjectModel.BuildSettings.Platform.iOS.toPlatformFilter())
+        let project = try buildProject(commands: [
+            command("Generate iOS resource", outputs: ["/Pkg/.build/plugins/outputs/IOS.json"], platformFilters: iOSFilters),
+            command("Generate shared resource", outputs: ["/Pkg/.build/plugins/outputs/Shared.json"]),
+        ])
+
+        // One resource applies to all platforms, so the bundle applies to all platforms.
+        let foo = try #require(project.targets.first { $0.common.name == "Foo" })
+        let bundleDependency = try #require(foo.common.dependencies.first { $0.targetId.value == "PACKAGE-RESOURCE:Foo" })
+        #expect(bundleDependency.platformFilters.isEmpty)
+        let settings = try foo.buildConfig(named: .debug).settings
+        #expect(settings[.PACKAGE_RESOURCE_BUNDLE_NAME] == "Pkg_Foo")
+        #expect(settings[.GENERATE_RESOURCE_ACCESSORS] == "YES")
+    }
+
+    @Test func platformsMatchingFilters() {
+        let iOSFilters = Set(ProjectModel.BuildSettings.Platform.iOS.toPlatformFilter())
+        let linuxFilters = Set(ProjectModel.BuildSettings.Platform.linux.toPlatformFilter())
+        #expect(Set<ProjectModel.PlatformFilter>().matchingPlatforms == nil)
+        #expect(iOSFilters.matchingPlatforms == [.iOS])
+        #expect(Set(iOSFilters.union(linuxFilters).matchingPlatforms ?? []) == [.iOS, .linux])
+        // `_iOSDevice` overlaps the iOS filters, so it is not a non-matching platform.
+        #expect(Set<ProjectModel.PlatformFilter>().nonMatchingPlatforms.isEmpty)
+        #expect(!iOSFilters.nonMatchingPlatforms.contains(.iOS))
+        #expect(!iOSFilters.nonMatchingPlatforms.contains(._iOSDevice))
+        #expect(iOSFilters.nonMatchingPlatforms.contains(.macOS))
+    }
+
+    @Test func pluginUsageConditionBecomesCommandPlatformFilters() async throws {
+        try await testWithTemporaryDirectory { tmpPath in
+            let package = try ConditionalPluginPackage(in: tmpPath)
+            let observability = ObservabilitySystem.makeForTesting()
+            let project = try await constructPIF(for: package, temporaryDirectory: tmpPath, observability: observability)
+            #expect(!observability.hasErrorDiagnostics, "Unexpected errors: \(observability.errors)")
+
+            // The package manager calls both plugins. The condition of the usage becomes platform filters.
+            let myLib = try project.target(named: "MyLib")
+            let taskFilters = Dictionary(uniqueKeysWithValues: myLib.common.customTasks.map { ($0.executionDescription, $0.platformFilters) })
+            #expect(taskFilters["IOSGen"] == Set(ProjectModel.BuildSettings.Platform.iOS.toPlatformFilter()))
+            #expect(taskFilters["AllGen"] == [])
+        }
+    }
+
+    @Test func laterPluginGetsOnlyUnconditionalOutputs() async throws {
+        try await testWithTemporaryDirectory { tmpPath in
+            let package = try ConditionalPluginPackage(in: tmpPath, usesListingPlugin: true)
+            let observability = ObservabilitySystem.makeForTesting()
+            let project = try await constructPIF(for: package, temporaryDirectory: tmpPath, observability: observability)
+            #expect(!observability.hasErrorDiagnostics, "Unexpected errors: \(observability.errors)")
+
+            // The output of `IOSGen` does not exist for every build, so `Lister` does not get it.
+            let myLib = try project.target(named: "MyLib")
+            #expect(myLib.common.customTasks.map(\.executionDescription).contains("Lister: AllGen.swift"))
+        }
+    }
+
+    @Test func prebuildCommandWithPlatformConditionIsAnError() async throws {
+        try await testWithTemporaryDirectory { tmpPath in
+            let package = try ConditionalPluginPackage(in: tmpPath, prebuildPluginCondition: .init(platformNames: ["macos"]))
+            let observability = ObservabilitySystem.makeForTesting()
+            await #expect(throws: (any Error).self) {
+                _ = try await constructPIF(for: package, temporaryDirectory: tmpPath, observability: observability)
+            }
+            let expectedError = BuildToolPluginUsageError.conditionalPrebuildCommand(plugin: "PrebuildGen", target: "MyLib")
+            #expect(observability.errors.contains { $0.message == expectedError.description })
+        }
     }
 }

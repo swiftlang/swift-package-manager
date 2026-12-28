@@ -1970,6 +1970,70 @@ struct ModulesGraphTests {
     }
 
     @Test
+    func dependencyRemovedByHostFilterIsNotUnused() throws {
+        let fs = InMemoryFileSystem(
+            emptyFiles:
+                "/Foo/Sources/Foo/foo.swift",
+            "/Bar/Sources/Bar/bar.swift",
+            "/Lint/Plugins/LintPlugin/plugin.swift"
+        )
+        // No real host is WASI, so the host filters never match.
+        let otherHost = PackageConditionDescription(hostPlatformNames: ["wasi"])
+
+        let observability = ObservabilitySystem.makeForTesting()
+        let graph = try loadModulesGraph(
+            fileSystem: fs,
+            manifests: [
+                Manifest.createRootManifest(
+                    displayName: "Foo",
+                    path: "/Foo",
+                    toolsVersion: .v6_0,
+                    dependencies: [
+                        .localSourceControl(path: "/Bar", requirement: .upToNextMajor(from: "1.0.0")),
+                        .localSourceControl(path: "/Lint", requirement: .upToNextMajor(from: "1.0.0")),
+                    ],
+                    targets: [
+                        TargetDescription(
+                            name: "Foo",
+                            dependencies: [.product(name: "BarLibrary", package: "Bar", condition: otherHost)],
+                            pluginUsages: [.plugin(name: "LintPlugin", package: "Lint", condition: otherHost)]
+                        ),
+                    ]
+                ),
+                Manifest.createFileSystemManifest(
+                    displayName: "Bar",
+                    path: "/Bar",
+                    toolsVersion: .v5_9,
+                    products: [
+                        ProductDescription(name: "BarLibrary", type: .library(.automatic), targets: ["Bar"]),
+                    ],
+                    targets: [
+                        TargetDescription(name: "Bar"),
+                    ]
+                ),
+                Manifest.createFileSystemManifest(
+                    displayName: "Lint",
+                    path: "/Lint",
+                    toolsVersion: .v5_9,
+                    products: [
+                        ProductDescription(name: "LintPlugin", type: .plugin, targets: ["LintPlugin"]),
+                    ],
+                    targets: [
+                        TargetDescription(name: "LintPlugin", type: .plugin, pluginCapability: .buildTool),
+                    ]
+                ),
+            ],
+            observabilityScope: observability.topScope
+        )
+
+        // The host filters remove both declarations from the package graph,
+        // but the packages are still declared and used. Thus, there is no unused dependency warning.
+        try expectDiagnostics(observability.diagnostics) { _ in }
+        let foo = try #require(graph.module(for: "Foo"))
+        #expect(foo.dependencies.isEmpty)
+    }
+
+    @Test
     func unusedDependency2() throws {
         let fs = InMemoryFileSystem(
             emptyFiles:

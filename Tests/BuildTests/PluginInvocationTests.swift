@@ -1511,6 +1511,134 @@ final class PluginInvocationTests: XCTestCase {
         }
     }
 
+    /// Loads the package graph and invokes the build tool plugins for a build with `targetBuildEnvironment`.
+    ///
+    /// - Returns: The results of the plugins whose commands apply to the build.
+    private func invokeConditionalPlugins(
+        package: ConditionalPluginPackage,
+        tmpPath: AbsolutePath,
+        targetBuildEnvironment: BuildEnvironment
+    ) async throws -> [BuildToolPluginInvocationResult] {
+        let observability = ObservabilitySystem.makeForTesting()
+        let packageGraph = try loadModulesGraph(
+            fileSystem: localFileSystem,
+            manifests: [package.manifest],
+            observabilityScope: observability.topScope
+        )
+        XCTAssertNoDiagnostics(observability.diagnostics)
+
+        let pluginScriptRunner = DefaultPluginScriptRunner(
+            fileSystem: localFileSystem,
+            cacheDir: tmpPath.appending("plugin-cache"),
+            toolchain: try UserToolchain.default
+        )
+        let result = try await invokeBuildToolPlugins(
+            graph: packageGraph,
+            buildParameters: mockBuildParameters(
+                destination: .host,
+                environment: BuildEnvironment(platform: .macOS, configuration: .debug),
+                buildSystem: .native,
+            ),
+            targetBuildEnvironment: targetBuildEnvironment,
+            fileSystem: localFileSystem,
+            outputDir: package.packageDirectory.appending(".build"),
+            pluginScriptRunner: pluginScriptRunner,
+            observabilityScope: observability.topScope
+        )
+        return result.values.flatMap(\.results)
+    }
+
+    func testBuildToolPluginWithPlatformCondition() async throws {
+        // Only run the test if the environment in which we're running actually supports Swift concurrency (which the plugin APIs require).
+        try XCTSkipIf(!UserToolchain.default.supportsSwiftConcurrency(), "skipping because test environment doesn't support concurrency")
+
+        try await testWithTemporaryDirectory { tmpPath in
+            let package = try ConditionalPluginPackage(in: tmpPath)
+
+            // The commands of a plugin usage apply only to builds whose target platform matches.
+            let iOSResults = try await invokeConditionalPlugins(
+                package: package,
+                tmpPath: tmpPath,
+                targetBuildEnvironment: BuildEnvironment(platform: .iOS, configuration: .debug)
+            )
+            XCTAssertEqual(iOSResults.map(\.plugin.name).sorted(), ["AllGen", "IOSGen"])
+
+            let macOSResults = try await invokeConditionalPlugins(
+                package: package,
+                tmpPath: tmpPath,
+                targetBuildEnvironment: BuildEnvironment(platform: .macOS, configuration: .debug)
+            )
+            XCTAssertEqual(macOSResults.map(\.plugin.name).sorted(), ["AllGen"])
+        }
+    }
+
+    func testPrebuildCommandWithPlatformConditionIsAnError() async throws {
+        // Only run the test if the environment in which we're running actually supports Swift concurrency (which the plugin APIs require).
+        try XCTSkipIf(!UserToolchain.default.supportsSwiftConcurrency(), "skipping because test environment doesn't support concurrency")
+
+        try await testWithTemporaryDirectory { tmpPath in
+            let package = try ConditionalPluginPackage(
+                in: tmpPath,
+                prebuildPluginCondition: .init(platformNames: ["macos"])
+            )
+
+            // The error does not depend on the target platform of the build.
+            for platform in [PackageModel.Platform.macOS, .iOS] {
+                await XCTAssertAsyncThrowsError(
+                    try await invokeConditionalPlugins(
+                        package: package,
+                        tmpPath: tmpPath,
+                        targetBuildEnvironment: BuildEnvironment(platform: platform, configuration: .debug)
+                    )
+                ) { error in
+                    XCTAssertEqual(
+                        error as? BuildToolPluginUsageError,
+                        .conditionalPrebuildCommand(plugin: "PrebuildGen", target: "MyLib")
+                    )
+                }
+            }
+        }
+    }
+
+    func testPrebuildCommandWithHostConditionIsValid() async throws {
+        // Only run the test if the environment in which we're running actually supports Swift concurrency (which the plugin APIs require).
+        try XCTSkipIf(!UserToolchain.default.supportsSwiftConcurrency(), "skipping because test environment doesn't support concurrency")
+
+        try await testWithTemporaryDirectory { tmpPath in
+            // The host filter applies before the package manager calls the plugin.
+            let package = try ConditionalPluginPackage(
+                in: tmpPath,
+                prebuildPluginCondition: .init(hostPlatformNames: [PackageModel.Platform.host.name])
+            )
+            let results = try await invokeConditionalPlugins(
+                package: package,
+                tmpPath: tmpPath,
+                targetBuildEnvironment: BuildEnvironment(platform: .macOS, configuration: .debug)
+            )
+            XCTAssertEqual(results.map(\.plugin.name).sorted(), ["AllGen", "PrebuildGen"])
+        }
+    }
+
+    func testLaterPluginGetsOnlyUnconditionalOutputs() async throws {
+        // Only run the test if the environment in which we're running actually supports Swift concurrency (which the plugin APIs require).
+        try XCTSkipIf(!UserToolchain.default.supportsSwiftConcurrency(), "skipping because test environment doesn't support concurrency")
+
+        try await testWithTemporaryDirectory { tmpPath in
+            let package = try ConditionalPluginPackage(in: tmpPath, usesListingPlugin: true)
+
+            // A later plugin gets the same files for each build: only the files of usages without a condition.
+            for platform in [PackageModel.Platform.iOS, .macOS] {
+                let results = try await invokeConditionalPlugins(
+                    package: package,
+                    tmpPath: tmpPath,
+                    targetBuildEnvironment: BuildEnvironment(platform: platform, configuration: .debug)
+                )
+                let lister = try XCTUnwrap(results.first { $0.plugin.name == "Lister" })
+                XCTAssertEqual(lister.buildCommands.map(\.configuration.displayName), ["Lister: AllGen.swift"])
+            }
+        }
+    }
+
     func testScanImportsInPluginTargets() async throws {
         // Only run the test if the environment in which we're running actually supports Swift concurrency (which the plugin APIs require).
         try XCTSkipIf(!UserToolchain.default.supportsSwiftConcurrency(), "skipping because test environment doesn't support concurrency")
@@ -1907,14 +2035,13 @@ final class PluginInvocationTests: XCTestCase {
     private func invokeBuildToolPlugins(
         graph: ModulesGraph,
         buildParameters: BuildParameters,
+        targetBuildEnvironment: BuildEnvironment? = nil,
         fileSystem: any FileSystem,
         outputDir: AbsolutePath,
         pluginScriptRunner: PluginScriptRunner,
         observabilityScope: ObservabilityScope
     ) async throws -> [ResolvedModule.ID: (target: ResolvedModule, results: [BuildToolPluginInvocationResult])] {
-        let pluginsPerModule = graph.pluginsPerModule(
-            satisfying: buildParameters.buildEnvironment
-        )
+        let pluginsPerModule = graph.pluginsPerModule()
 
         let plugins = pluginsPerModule.values.reduce(into: IdentifiableSet<ResolvedModule>()) { result, plugins in
             plugins.forEach { result.insert($0) }
@@ -1939,6 +2066,7 @@ final class PluginInvocationTests: XCTestCase {
                 destination: .target,
                 configuration: pluginConfiguration,
                 buildParameters: buildParameters,
+                targetBuildEnvironment: targetBuildEnvironment ?? buildParameters.buildEnvironment,
                 modulesGraph: graph,
                 tools: mockPluginTools(
                     plugins: plugins,
