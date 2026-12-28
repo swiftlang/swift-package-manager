@@ -1087,6 +1087,12 @@ public final class SwiftBuildSystem: SPMBuildCore.BuildSystem {
             settings["ONLY_ACTIVE_ARCH"] = "YES"
         }
 
+        // 32-bit iOS ends with iOS 10, which is older than the oldest deployment target recent SDKs list,
+        // so don't fail the build over a deployment target below the SDK's range.
+        if buildParameters.triple.os == .ios, buildParameters.triple.arch?.is32Bit == true {
+            settings["__DIAGNOSE_INVALID_DEPLOYMENT_TARGET_AS_ERROR"] = "NO"
+        }
+
         // When building with the CLI for macOS, test bundles should generate entrypoints for compatibility with swiftpm-testing-helper.
         if buildParameters.triple.isMacOSX {
             settings["GENERATE_TEST_ENTRYPOINTS_FOR_BUNDLES"] = "YES"

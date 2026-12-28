@@ -168,6 +168,10 @@ public final class PackagePIFBuilder {
 
         /// Validates the specified macro fingerprint. Each remote package has a fingerprint.
         func validateMacroFingerprint(for macroModule: ResolvedModule) -> Bool
+
+        /// Whether the build is for 32-bit iOS, which ends with iOS 10 and so needs a deployment target
+        /// older than the oldest version otherwise supported.
+        var isBuildingFor32BitIOS: Bool { get }
     }
 
     /// Records the results of applying build tool plugins to modules in the package.
@@ -868,4 +872,8 @@ extension PackagePIFBuilder.LinkedPackageBinary {
             self.init(module: moduleDependency)
         }
     }
+}
+
+extension PackagePIFBuilder.BuildDelegate {
+    public var isBuildingFor32BitIOS: Bool { false }
 }

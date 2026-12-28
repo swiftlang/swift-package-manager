@@ -4037,6 +4037,72 @@ class BuildPlanTestCase: BuildSystemProviderTestCase {
         ])
     }
 
+    func testPlatforms32BitIOSUsesDeclaredVersion() async throws {
+        let fileSystem = InMemoryFileSystem(
+            emptyFiles:
+            "/A/Sources/ATarget/foo.swift",
+            "/B/Sources/BTarget/foo.swift"
+        )
+
+        let observability = ObservabilitySystem.makeForTesting()
+        let graph = try loadModulesGraph(
+            fileSystem: fileSystem,
+            manifests: [
+                Manifest.createRootManifest(
+                    displayName: "A",
+                    path: "/A",
+                    platforms: [
+                        PlatformDescription(name: "ios", version: "10.0"),
+                    ],
+                    toolsVersion: .v5,
+                    dependencies: [
+                        .localSourceControl(path: "/B", requirement: .upToNextMajor(from: "1.0.0")),
+                    ],
+                    targets: [
+                        TargetDescription(name: "ATarget", dependencies: ["BLibrary"]),
+                    ]
+                ),
+                Manifest.createFileSystemManifest(
+                    displayName: "B",
+                    path: "/B",
+                    toolsVersion: .v5,
+                    products: [
+                        ProductDescription(name: "BLibrary", type: .library(.automatic), targets: ["BTarget"]),
+                    ],
+                    targets: [
+                        TargetDescription(name: "BTarget", dependencies: []),
+                    ]
+                ),
+            ],
+            observabilityScope: observability.topScope
+        )
+        XCTAssertNoDiagnostics(observability.diagnostics)
+
+        let targetTriple = try Triple("armv7-apple-ios")
+        let result = try await BuildPlanResult(plan: mockBuildPlan(
+            triple: targetTriple,
+            graph: graph,
+            fileSystem: fileSystem,
+            observabilityScope: observability.topScope
+        ))
+
+        // The declared version is used as is, instead of being raised to the oldest supported one.
+        let aTarget = try result.moduleBuildDescription(for: "ATarget").swift().compileArguments()
+        XCTAssertMatch(aTarget, [
+            .equal("-target"),
+            .equal(targetTriple.tripleString(forPlatformVersion: "10.0")),
+            .anySequence,
+        ])
+
+        // A package that declares no iOS version gets the oldest 32-bit one.
+        let bTarget = try result.moduleBuildDescription(for: "BTarget").swift().compileArguments()
+        XCTAssertMatch(bTarget, [
+            .equal("-target"),
+            .equal(targetTriple.tripleString(forPlatformVersion: "9.0")),
+            .anySequence,
+        ])
+    }
+
     func testPlatformsValidationComparesSpecifiedDarwinTriple() async throws {
         let fileSystem = InMemoryFileSystem(
             emptyFiles:

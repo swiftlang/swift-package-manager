@@ -638,6 +638,30 @@ struct PIFBuilderTests {
         }
     }
 
+    @Test func deploymentTargetFor32BitIOS() async throws {
+        // A package that declares no iOS version gets the oldest supported one.
+        try await withGeneratedPIF(fromFixture: "PIFBuilder/Simple") { pif, observabilitySystem, _ in
+            #expect(!observabilitySystem.diagnostics.contains { $0.severity == .error })
+
+            let projectConfig = try pif.workspace.project(named: "Simple").buildConfig(named: .debug)
+            #expect(projectConfig.settings[.IPHONEOS_DEPLOYMENT_TARGET] == Platform.iOS.oldestSupportedVersion.versionString)
+        }
+
+        // 32-bit iOS ends with iOS 10, so it gets a deployment target the compiler accepts.
+        let buildParameters = mockBuildParameters(
+            destination: .target,
+            buildSystemKind: .swiftbuild,
+            triple: try Triple("armv7-apple-ios")
+        )
+        try await withGeneratedPIF(fromFixture: "PIFBuilder/Simple", buildParameters: buildParameters) { pif, observabilitySystem, _ in
+            #expect(!observabilitySystem.diagnostics.contains { $0.severity == .error })
+
+            let projectConfig = try pif.workspace.project(named: "Simple").buildConfig(named: .debug)
+            #expect(projectConfig.settings[.IPHONEOS_DEPLOYMENT_TARGET] == "9.0")
+            #expect(projectConfig.settings[.MACOSX_DEPLOYMENT_TARGET] == Platform.macOS.oldestSupportedVersion.versionString)
+        }
+    }
+
     @Test func anyAppleOSPlatformGroup() async throws {
         try await withGeneratedPIF(fromFixture: "PIFBuilder/AnyAppleOS") { pif, observabilitySystem, fixturePath in
             #expect(!observabilitySystem.diagnostics.contains { $0.severity == .error })
