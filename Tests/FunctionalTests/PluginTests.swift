@@ -778,7 +778,7 @@ struct PluginTests {
                         observabilityScope: observability.topScope,
                         callbackQueue: delegateQueue,
                         delegate: delegate
-                    )
+                    ) == 0
                     if expectFailure {
                         #expect(!success, "expected command to fail, but it succeeded")
                     }

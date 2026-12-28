@@ -45,6 +45,40 @@ extension PluginContextError: CustomStringConvertible {
     }
 }
 
+/// An error type that only includes an exit code.
+///
+/// Throw this error from ``CommandPlugin/performCommand(context:arguments:)`` to specify the exit
+/// code of `swift package` without presenting an error to the user. If the exit code represents a
+/// failure, use ``Diagnostics`` to describe it before throwing.
+///
+/// Except on Windows, a code outside of the range from `0` through `255` results in exit code `255`.
+@available(_PackageDescription, introduced: 6.5)
+public struct ExitCode: Error, RawRepresentable, Hashable {
+    /// The exit code represented by this instance.
+    public var rawValue: Int32
+
+    /// Creates a new `ExitCode` with the given code.
+    public init(_ code: Int32) {
+        self.rawValue = code
+    }
+
+    public init(rawValue: Int32) {
+        self.init(rawValue)
+    }
+
+    /// An exit code that indicates successful completion of a command.
+    public static let success = ExitCode(0)
+
+    /// An exit code that indicates that the command failed.
+    public static let failure = ExitCode(1)
+
+    /// A Boolean value indicating whether this exit code represents the
+    /// successful completion of a command.
+    public var isSuccess: Bool {
+        self == Self.success
+    }
+}
+
 /// Errors thrown while loading a plugin.
 public enum PluginDeserializationError: Error {
     /// The input JSON is malformed in some way; the message provides more details.

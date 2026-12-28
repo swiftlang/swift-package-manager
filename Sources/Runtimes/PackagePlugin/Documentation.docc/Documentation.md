@@ -72,5 +72,6 @@ Read [Writing a build tool plugin](https://docs.swift.org/latest/documentation/p
 ### Plugin Diagnostics and Errors
 
 - ``Diagnostics``
+- ``ExitCode``
 - ``PluginContextError``
 - ``PluginDeserializationError``

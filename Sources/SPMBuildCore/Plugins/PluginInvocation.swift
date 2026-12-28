@@ -82,7 +82,7 @@ extension PluginModule {
     ///   - pkgConfigDirectory: A directory for searching `pkg-config` `.pc` files in it.
     ///   - fileSystem: The file system to which all of the paths refers.
     ///
-    /// - Returns: A PluginInvocationResult that contains the results of invoking the plugin.
+    /// - Returns: The exit code of the plugin, which is nonzero if the invocation failed.
     public func invoke(
         action: PluginAction,
         buildEnvironment: BuildEnvironment,
@@ -102,7 +102,7 @@ extension PluginModule {
         observabilityScope: ObservabilityScope,
         callbackQueue: DispatchQueue,
         delegate: PluginInvocationDelegate
-    ) async throws -> Bool {
+    ) async throws -> Int32 {
         // Create the plugin's output directory if needed (but don't do anything with it if it already exists).
         do {
             try fileSystem.createDirectory(outputDirectory, recursive: true)
@@ -231,6 +231,9 @@ extension PluginModule {
             /// Whether at least one error has been reported; this is used to make sure there is at least one error if the plugin fails.
             var hasReportedError = false
 
+            /// Whether the plugin chose its exit code, in which case a failure isn't reported on its behalf.
+            var hasSpecifiedExitCode = false
+
             /// If this is true, we exited early with an error.
             var exitEarly = false
 
@@ -292,6 +295,12 @@ extension PluginModule {
                 case .emitProgress(let message):
                     callbackQueue.sync {
                         self.invocationDelegate.pluginEmittedProgress(message)
+                    }
+                    return nil
+
+                case .exitCodeSpecified:
+                    callbackQueue.sync {
+                        hasSpecifiedExitCode = true
                     }
                     return nil
 
@@ -383,12 +392,13 @@ extension PluginModule {
         // Return a result based on the exit code or the `exitEarly` parameter. If the plugin
         // exits with an error but hasn't already emitted an error, we do so for it.
         let exitedCleanly = (exitCode == 0) && !runnerDelegate.exitEarly
-        if !exitedCleanly && !runnerDelegate.hasReportedError {
+        if !exitedCleanly && !runnerDelegate.hasReportedError && !runnerDelegate.hasSpecifiedExitCode {
             delegate.pluginEmittedDiagnostic(
                 .error("Plugin ended with exit code \(exitCode)")
             )
         }
-        return exitedCleanly
+        // A plugin that was stopped early can still have exited with a zero exit code.
+        return exitedCleanly || exitCode != 0 ? exitCode : 1
     }
 
     /// This is a convenient way to get results of the plugin invocation without having
@@ -458,7 +468,7 @@ extension PluginModule {
                 observabilityScope: observabilityScope,
                 callbackQueue: delegateQueue,
                 delegate: delegate
-            )
+            ) == 0
             invocationError = nil
         } catch {
             success = false

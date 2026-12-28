@@ -6790,6 +6790,94 @@ struct PackageCommandTests {
             ),
             arguments: SupportedBuildSystemOnAllPlatforms,
         )
+        func commandPluginExitCodeIsPropagated(
+            buildSystem: BuildSystemProvider.Kind,
+        ) async throws {
+            try await testWithTemporaryDirectory { tmpPath in
+                let packageDir = tmpPath.appending(components: "MyPackage")
+                try localFileSystem.writeFileContents(
+                    packageDir.appending(components: "Package.swift"),
+                    string:
+                        """
+                        // swift-tools-version: 6.5
+                        import PackageDescription
+                        let package = Package(
+                            name: "MyPackage",
+                            targets: [
+                                .plugin(name: "MyPlugin", capability: .command(intent: .custom(verb: "mycmd", description: "Help description"))),
+                            ]
+                        )
+                        """
+                )
+                try localFileSystem.writeFileContents(
+                    packageDir.appending(components: "Plugins", "MyPlugin", "plugin.swift"),
+                    string:
+                        """
+                        import Foundation
+                        import PackagePlugin
+
+                        struct PlainError: Error {}
+
+                        @main
+                        struct MyCommandPlugin: CommandPlugin {
+                            func performCommand(context: PluginContext, arguments: [String]) throws {
+                                switch arguments[0] {
+                                case "throw": throw ExitCode(Int32(arguments[1])!)
+                                case "report":
+                                    Diagnostics.error("reported by the plugin")
+                                    throw ExitCode(Int32(arguments[1])!)
+                                case "exit": exit(Int32(arguments[1])!)
+                                case "plain": throw PlainError()
+                                default: break
+                                }
+                            }
+                        }
+                        """
+                )
+
+                func expectExitCode(
+                    _ expected: Int32,
+                    for arguments: [String],
+                    checkingStderr check: (String) -> Void
+                ) async {
+                    await expectThrowsCommandExecutionError(
+                        try await execute(
+                            ["plugin", "mycmd"] + arguments,
+                            packagePath: packageDir,
+                            configuration: .debug,
+                            buildSystem: buildSystem,
+                        )
+                    ) { error in
+                        #expect(error.terminationStatus == .exited(.init(expected)), "arguments: \(arguments)")
+                        check(error.stderr)
+                    }
+                }
+
+                for arguments in [["succeed"], ["throw", "0"]] {
+                    try await execute(
+                        ["plugin", "mycmd"] + arguments,
+                        packagePath: packageDir,
+                        configuration: .debug,
+                        buildSystem: buildSystem,
+                    )
+                }
+                await expectExitCode(4, for: ["throw", "4"]) { #expect(!$0.contains("error:")) }
+                #if !os(Windows)
+                await expectExitCode(255, for: ["throw", "256"]) { #expect(!$0.contains("error:")) }
+                #endif
+                await expectExitCode(5, for: ["report", "5"]) { #expect($0.contains("error: reported by the plugin")) }
+                await expectExitCode(1, for: ["report", "0"]) { #expect($0.contains("error: reported by the plugin")) }
+                await expectExitCode(3, for: ["exit", "3"]) { #expect($0.contains("Plugin ended with exit code 3")) }
+                await expectExitCode(1, for: ["plain"]) { #expect($0.contains("PlainError")) }
+            }
+        }
+
+        @Test(
+            .tags(
+                .Feature.Command.Package.CommandPlugin,
+            ),
+            arguments: SupportedBuildSystemOnAllPlatforms,
+        )
         func commandPluginOutputWithoutTrailingNewlineIsPrinted(
             buildSystem: BuildSystemProvider.Kind,
         ) async throws {

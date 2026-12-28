@@ -132,6 +132,11 @@ extension Plugin {
             do {
                 try await handleMessage(message)
             }
+            catch let exitCode as ExitCode where message.isCommandAction {
+                // The host would otherwise report an error for a nonzero exit code.
+                try? pluginHostConnection.sendMessage(.exitCodeSpecified)
+                exit(exitCode.exitStatus)
+            }
             catch {
                 // Emit a diagnostic and indicate failure to the plugin host,
                 // and exit with an error code.
@@ -641,5 +646,26 @@ fileprivate struct LibraryHandle: @unchecked Sendable {
     @usableFromInline
     internal init(rawValue: PlatformHandle) {
         self.rawValue = rawValue
+    }
+}
+
+extension ExitCode {
+    /// The status to exit with, which is `255` for a code that doesn't fit into an exit status.
+    fileprivate var exitStatus: Int32 {
+        #if os(Windows)
+        return self.rawValue
+        #else
+        // Only the low 8 bits reach the parent process, so a failure such as 256 would look like a success.
+        return (0...255).contains(self.rawValue) ? self.rawValue : 255
+        #endif
+    }
+}
+
+extension HostToPluginMessage {
+    fileprivate var isCommandAction: Bool {
+        switch self {
+        case .performCommand, .performXcodeProjectCommand: true
+        default: false
+        }
     }
 }
