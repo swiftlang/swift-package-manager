@@ -51,6 +51,9 @@ extension PluginContextError: CustomStringConvertible {
 /// code of `swift package` without presenting an error to the user. If the exit code represents a
 /// failure, use ``Diagnostics`` to describe it before throwing.
 ///
+/// Prefer codes from `2` through `63` for outcomes that a script needs to tell apart. SwiftPM uses `1` and
+/// `64` for its own failures, and shells use `126` and above for commands that can't run or that a signal ends.
+///
 /// Except on Windows, a code outside of the range from `0` through `255` results in exit code `255`.
 @available(_PackageDescription, introduced: 6.5)
 public struct ExitCode: Error, RawRepresentable, Hashable {
