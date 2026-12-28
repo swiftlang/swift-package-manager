@@ -376,6 +376,26 @@ extension Manifest {
         }
     }
 
+    /// Determines whether a plugin usage is enabled given a set of enabled traits for this manifest.
+    ///
+    /// A plugin usage without a trait filter is always enabled. A plugin usage with a trait filter
+    /// is enabled if one of its traits is enabled.
+    public func isPluginUsageEnabled(
+        _ usage: TargetDescription.PluginUsage,
+        enabledTraits: EnabledTraits
+    ) throws -> Bool {
+        guard self.supportsTraits else { return true }
+        return try self.isEnabled(guardedBy: usage.condition?.traits ?? [], enabledTraits: enabledTraits)
+    }
+
+    /// Returns whether a declaration that `traits` guard is enabled.
+    ///
+    /// A declaration without guarding traits is always enabled. Otherwise, it is enabled
+    /// if one of its guarding traits is enabled.
+    private func isEnabled(guardedBy traits: Set<String>, enabledTraits: EnabledTraits) throws -> Bool {
+        try traits.isEmpty || traits.contains { try self.isTraitEnabled(.init(stringLiteral: $0), enabledTraits) }
+    }
+
     /// Determines whether a target dependency is enabled given a set of enabled traits for this manifest.
     public func isTargetDependencyEnabled(
         target: String,
@@ -395,12 +415,7 @@ extension Manifest {
         // Check if any of the traits guarding this dependency is enabled;
         // if so, the condition is met and the target dependency is considered
         // to be in an enabled state.
-        let isEnabled = try traitsToEnable.contains(where: { try self.isTraitEnabled(
-            .init(stringLiteral: $0),
-            enabledTraits,
-        ) })
-
-        return traitsToEnable.isEmpty || isEnabled
+        return try self.isEnabled(guardedBy: traitsToEnable, enabledTraits: enabledTraits)
     }
 
     /// Determines whether a given package dependency is used by this manifest given a set of enabled traits.

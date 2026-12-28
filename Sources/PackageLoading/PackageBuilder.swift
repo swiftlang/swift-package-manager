@@ -351,6 +351,9 @@ public final class PackageBuilder {
     /// The enabled traits of this package.
     private let enabledTraits: EnabledTraits
 
+    /// The platform of the machine that runs the build, for the `hostPlatforms` filter of conditions.
+    private let hostPlatform: PackageModel.Platform
+
     /// Create a builder for the given manifest and package `path`.
     ///
     /// - Parameters:
@@ -374,7 +377,8 @@ public final class PackageBuilder {
         createREPLProduct: Bool = false,
         fileSystem: FileSystem,
         observabilityScope: ObservabilityScope,
-        enabledTraits: EnabledTraits
+        enabledTraits: EnabledTraits,
+        hostPlatform: PackageModel.Platform = .host
     ) {
         self.identity = identity
         self.manifest = manifest
@@ -392,6 +396,7 @@ public final class PackageBuilder {
         )
         self.fileSystem = fileSystem
         self.enabledTraits = enabledTraits
+        self.hostPlatform = hostPlatform
     }
 
     /// Build a new package following the conventions.
@@ -699,8 +704,12 @@ public final class PackageBuilder {
             // No reference of this target in manifest, i.e. it has no dependencies.
             guard let target = self.manifest.targetMap[$0.name] else { return [] }
             // Collect the successors from declared dependencies.
+            // Use the same host and trait rules as the package graph below. Thus, an excluded edge
+            // cannot cause a cycle error.
             var successors: [PotentialModule] = try target.dependencies.compactMap { dep in
-                guard try self.manifest.isTargetDependencyEnabled(target: target.name, dep, enabledTraits: self.enabledTraits) else {
+                guard try self.manifest.isTargetDependencyEnabled(target: target.name, dep, enabledTraits: self.enabledTraits),
+                      self.hostMatches(dep.condition)
+                else {
                     return nil
                 }
                 switch dep {
@@ -718,11 +727,16 @@ public final class PackageBuilder {
             }
             // If there are plugin usages, consider them to be dependencies too.
             if let pluginUsages = target.pluginUsages {
-                successors += pluginUsages.compactMap {
-                    switch $0 {
-                    case .plugin(_, .some(_)):
+                successors += try pluginUsages.compactMap { usage -> PotentialModule? in
+                    guard self.hostMatches(usage.condition),
+                          try self.manifest.isPluginUsageEnabled(usage, enabledTraits: self.enabledTraits)
+                    else {
+                        return nil
+                    }
+                    return switch usage {
+                    case .plugin(_, .some(_), _):
                         nil
-                    case .plugin(let name, nil):
+                    case .plugin(let name, nil, _):
                         if let potentialModule = potentialModuleMap[name] {
                             potentialModule
                         } else if let targetName = pluginTargetName(for: name),
@@ -764,6 +778,11 @@ public final class PackageBuilder {
                     guard try self.manifest.isTargetDependencyEnabled(target: target.name, dependency, enabledTraits: self.enabledTraits) else {
                         return nil
                     }
+                    // The host does not change between builds. Thus, a dependency whose host filter
+                    // does not match is not part of the package graph.
+                    guard self.hostMatches(dependency.condition) else {
+                        return nil
+                    }
                     switch dependency {
                     case .target(let name, let condition):
                         // We don't create an object for targets which have no sources.
@@ -795,17 +814,26 @@ public final class PackageBuilder {
             } ?? []
 
             // Get dependencies from the plugin usages of this target.
-            let pluginUsages: [Module.PluginUsage] = manifestTarget?.pluginUsages.map {
-                $0.compactMap { usage in
+            let pluginUsages: [Module.PluginUsage] = try manifestTarget?.pluginUsages.map {
+                try $0.compactMap { usage in
+                    // The host and the traits do not change between builds. Thus, a plugin usage whose
+                    // host or trait filter does not match is not part of the package graph.
+                    guard self.hostMatches(usage.condition),
+                          try self.manifest.isPluginUsageEnabled(usage, enabledTraits: self.enabledTraits)
+                    else {
+                        return nil
+                    }
+                    // The remaining filters depend on the build environment. They apply to the commands from the plugin.
+                    let conditions = buildConditions(from: usage.condition)
                     switch usage {
-                    case .plugin(let name, let package):
+                    case .plugin(let name, let package, _):
                         if let package {
-                            return .product(Module.ProductReference(name: name, package: package), conditions: [])
+                            return .product(Module.ProductReference(name: name, package: package), conditions: conditions)
                         } else {
                             if let target = targets[name] {
-                                return .module(target, conditions: [])
+                                return .module(target, conditions: conditions)
                             } else if let targetName = pluginTargetName(for: name), let target = targets[targetName] {
-                                return .module(target, conditions: [])
+                                return .module(target, conditions: conditions)
                             } else {
                                 self.observabilityScope.emit(.pluginNotFound(name: name))
                                 return nil
@@ -1495,6 +1523,17 @@ public final class PackageBuilder {
         }
 
         return table
+    }
+
+    /// Returns whether the host filter of `condition` matches the host.
+    ///
+    /// A condition without a host filter matches all hosts.
+    private func hostMatches(_ condition: PackageConditionDescription?) -> Bool {
+        guard let hostPlatformNames = condition?.hostPlatformNames, !hostPlatformNames.isEmpty else {
+            return true
+        }
+        let hostPlatforms = hostPlatformNames.flatMap { platformRegistry.platforms(named: $0) }
+        return hostPlatforms.contains(self.hostPlatform)
     }
 
     func buildConditions(from condition: PackageConditionDescription?) -> [PackageCondition] {

@@ -11,6 +11,8 @@
 //===----------------------------------------------------------------------===//
 
 import struct TSCUtility.Version
+import Basics
+import class Foundation.ProcessInfo
 
 /// Represents a platform.
 public struct Platform: Equatable, Hashable, Codable, Sendable {
@@ -50,6 +52,22 @@ public struct Platform: Equatable, Hashable, Codable, Sendable {
     public static let wasi: Platform = Platform(name: "wasi", oldestSupportedVersion: .unknown)
     public static let openbsd: Platform = Platform(name: "openbsd", oldestSupportedVersion: .unknown)
     public static let freebsd: Platform = Platform(name: "freebsd", oldestSupportedVersion: .unknown)
+
+    /// The platform of the machine that runs the package manager.
+    ///
+    /// Build tool plugins run on this machine. Thus, the package manager tests
+    /// the `hostPlatforms` filter of a condition against this platform.
+    public static var host: Platform {
+        switch ProcessInfo.hostOperatingSystem {
+        case .macOS: .macOS
+        case .linux: .linux
+        case .windows: .windows
+        case .android: .android
+        case .freebsd: .freebsd
+        case .openbsd: .openbsd
+        case .unknown: .custom(name: "unknown", oldestSupportedVersion: .unknown)
+        }
+    }
 
     /// The current host if it supports prebuilts.
     public static var prebuiltsHost: Platform? {

@@ -3942,6 +3942,233 @@ struct PackageBuilderTests {
             }
         }
     }
+
+    /// Creates a package with a target that uses plugins with host, trait, and platform filters.
+    private func conditionalPluginUsagePackage() throws -> (Manifest, InMemoryFileSystem) {
+        let fs = InMemoryFileSystem(emptyFiles:
+            "/Sources/Foo/foo.swift",
+            "/Plugins/MacPlugin/plugin.swift",
+            "/Plugins/LinuxPlugin/plugin.swift",
+            "/Plugins/LintPlugin/plugin.swift",
+            "/Plugins/IOSPlugin/plugin.swift"
+        )
+        let manifest = Manifest.createRootManifest(
+            displayName: "pkg",
+            toolsVersion: .vNext,
+            targets: [
+                try TargetDescription(
+                    name: "Foo",
+                    pluginUsages: [
+                        .plugin(name: "MacPlugin", package: nil, condition: .init(hostPlatformNames: ["macos"])),
+                        .plugin(name: "LinuxPlugin", package: nil, condition: .init(hostPlatformNames: ["linux"])),
+                        .plugin(name: "LintPlugin", package: nil, condition: .init(traits: ["Lint"])),
+                        .plugin(name: "IOSPlugin", package: nil, condition: .init(platformNames: ["ios"])),
+                    ]
+                ),
+                try TargetDescription(name: "MacPlugin", type: .plugin, pluginCapability: .buildTool),
+                try TargetDescription(name: "LinuxPlugin", type: .plugin, pluginCapability: .buildTool),
+                try TargetDescription(name: "LintPlugin", type: .plugin, pluginCapability: .buildTool),
+                try TargetDescription(name: "IOSPlugin", type: .plugin, pluginCapability: .buildTool),
+            ],
+            traits: ["Lint"]
+        )
+        return (manifest, fs)
+    }
+
+    @Test
+    func conditionalPluginUsageHostAndTraitFilters() throws {
+        let (manifest, fs) = try conditionalPluginUsagePackage()
+
+        // A plugin usage whose host or trait filter does not match is not part of the package graph.
+        try PackageBuilderTester(manifest, hostPlatform: .linux, in: fs) { package, _ in
+            try package.checkModule("Foo") { module in
+                module.check(targetDependencies: ["LinuxPlugin", "IOSPlugin"])
+            }
+            for plugin in ["MacPlugin", "LinuxPlugin", "LintPlugin", "IOSPlugin"] {
+                try package.checkModule(plugin)
+            }
+        }
+
+        try PackageBuilderTester(manifest, enabledTraits: ["Lint"], hostPlatform: .macOS, in: fs) { package, _ in
+            try package.checkModule("Foo") { module in
+                module.check(targetDependencies: ["MacPlugin", "LintPlugin", "IOSPlugin"])
+            }
+            for plugin in ["MacPlugin", "LinuxPlugin", "LintPlugin", "IOSPlugin"] {
+                try package.checkModule(plugin)
+            }
+        }
+    }
+
+    @Test
+    func conditionalPluginUsageDefaultTraits() throws {
+        // `[]` disables all traits. `.defaults` enables the default traits, and the traits that they enable.
+        let fs = InMemoryFileSystem(emptyFiles:
+            "/Sources/Foo/foo.swift",
+            "/Plugins/LintPlugin/plugin.swift"
+        )
+        let manifest = Manifest.createRootManifest(
+            displayName: "pkg",
+            toolsVersion: .vNext,
+            targets: [
+                try TargetDescription(
+                    name: "Foo",
+                    pluginUsages: [
+                        .plugin(name: "LintPlugin", package: nil, condition: .init(traits: ["Lint"])),
+                    ]
+                ),
+                try TargetDescription(name: "LintPlugin", type: .plugin, pluginCapability: .buildTool),
+            ],
+            traits: [.init(name: "default", enabledTraits: ["Lint"]), "Lint"]
+        )
+
+        try PackageBuilderTester(manifest, enabledTraits: .defaults, in: fs) { package, _ in
+            try package.checkModule("Foo") { module in
+                module.check(targetDependencies: ["LintPlugin"])
+            }
+            try package.checkModule("LintPlugin")
+        }
+
+        try PackageBuilderTester(manifest, enabledTraits: [], in: fs) { package, _ in
+            try package.checkModule("Foo") { module in
+                module.check(targetDependencies: [])
+            }
+            try package.checkModule("LintPlugin")
+        }
+    }
+
+    @Test
+    func hostFilterOnTargetDependencies() throws {
+        let fs = InMemoryFileSystem(emptyFiles:
+            "/Sources/Foo/foo.swift",
+            "/Sources/MacOnly/mac.swift",
+            "/Sources/LinuxOnly/linux.swift",
+            "/Sources/Shared/shared.swift"
+        )
+        let manifest = Manifest.createRootManifest(
+            displayName: "pkg",
+            toolsVersion: .vNext,
+            targets: [
+                try TargetDescription(
+                    name: "Foo",
+                    dependencies: [
+                        .target(name: "MacOnly", condition: .init(hostPlatformNames: ["macos"])),
+                        .byName(name: "LinuxOnly", condition: .init(hostPlatformNames: ["linux"])),
+                        .target(name: "Shared", condition: .init(platformNames: ["ios"], hostPlatformNames: ["macos", "linux"])),
+                    ]
+                ),
+                try TargetDescription(name: "MacOnly"),
+                try TargetDescription(name: "LinuxOnly"),
+                try TargetDescription(name: "Shared"),
+            ]
+        )
+
+        // A dependency whose host filter does not match is not part of the package graph.
+        try PackageBuilderTester(manifest, hostPlatform: .linux, in: fs) { package, _ in
+            try package.checkModule("Foo") { module in
+                module.check(targetDependencies: ["LinuxOnly", "Shared"])
+                // The platform filter stays on the dependency, because it applies for each build.
+                module.checkDependency("Shared") { dependency in
+                    dependency.checkConditions(satisfy: .init(platform: .iOS))
+                    dependency.checkConditions(dontSatisfy: .init(platform: .linux))
+                }
+            }
+            for module in ["MacOnly", "LinuxOnly", "Shared"] {
+                try package.checkModule(module)
+            }
+        }
+
+        try PackageBuilderTester(manifest, hostPlatform: .windows, in: fs) { package, _ in
+            try package.checkModule("Foo") { module in
+                module.check(targetDependencies: [])
+            }
+            for module in ["MacOnly", "LinuxOnly", "Shared"] {
+                try package.checkModule(module)
+            }
+        }
+    }
+
+    @Test
+    func excludedEdgesDoNotCauseCycles() throws {
+        let fs = InMemoryFileSystem(emptyFiles:
+            "/Sources/A/a.swift",
+            "/Sources/B/b.swift",
+            "/Plugins/P/plugin.swift"
+        )
+        // Each edge from A is excluded on a Windows host: B by the host filter, and P by the host filter.
+        // B and P depend back on A, so the edges would make cycles on a macOS host.
+        let manifest = Manifest.createRootManifest(
+            displayName: "pkg",
+            toolsVersion: .vNext,
+            targets: [
+                try TargetDescription(
+                    name: "A",
+                    dependencies: [.target(name: "B", condition: .init(hostPlatformNames: ["macos"]))],
+                    pluginUsages: [.plugin(name: "P", package: nil, condition: .init(hostPlatformNames: ["macos"]))]
+                ),
+                try TargetDescription(name: "B", dependencies: ["A"]),
+                try TargetDescription(name: "P", dependencies: ["A"], type: .plugin, pluginCapability: .buildTool),
+            ]
+        )
+
+        // The excluded edges are not part of the package graph, so there is no cycle.
+        try PackageBuilderTester(manifest, hostPlatform: .windows, in: fs) { package, _ in
+            try package.checkModule("A") { module in
+                module.check(targetDependencies: [])
+            }
+            try package.checkModule("B")
+            try package.checkModule("P")
+        }
+
+        // On a matching host, the edges exist, and the cycle is an error.
+        try PackageBuilderTester(manifest, hostPlatform: .macOS, in: fs) { _, diagnostics in
+            diagnostics.check(diagnostic: .contains("cyclic dependency declaration found"), severity: .error)
+        }
+    }
+
+    @Test
+    func excludedTraitPluginUsageDoesNotCauseCycle() throws {
+        let fs = InMemoryFileSystem(emptyFiles: "/Sources/A/a.swift", "/Plugins/P/plugin.swift")
+        let manifest = Manifest.createRootManifest(
+            displayName: "pkg",
+            toolsVersion: .vNext,
+            targets: [
+                try TargetDescription(name: "A", pluginUsages: [.plugin(name: "P", package: nil, condition: .init(traits: ["Lint"]))]),
+                try TargetDescription(name: "P", dependencies: ["A"], type: .plugin, pluginCapability: .buildTool),
+            ],
+            traits: ["Lint"]
+        )
+
+        // The trait is off, so the plugin usage is not part of the package graph.
+        try PackageBuilderTester(manifest, enabledTraits: [], in: fs) { package, _ in
+            try package.checkModule("A") { module in
+                module.check(targetDependencies: [])
+            }
+            try package.checkModule("P")
+        }
+    }
+
+    @Test
+    func conditionalPluginUsagePlatformFilter() throws {
+        let (manifest, fs) = try conditionalPluginUsagePackage()
+
+        // A platform filter stays on the dependency, because it applies for each build.
+        try PackageBuilderTester(manifest, hostPlatform: .macOS, in: fs) { package, _ in
+            try package.checkModule("Foo") { module in
+                module.checkDependency("IOSPlugin") { dependency in
+                    dependency.checkConditions(satisfy: .init(platform: .iOS))
+                    dependency.checkConditions(dontSatisfy: .init(platform: .macOS))
+                }
+                module.checkDependency("MacPlugin") { dependency in
+                    // The host filter is not a condition on the dependency.
+                    dependency.checkConditions(satisfy: .init(platform: .iOS))
+                    dependency.checkConditions(satisfy: .init(platform: .linux))
+                }
+            }
+            for plugin in ["MacPlugin", "LinuxPlugin", "LintPlugin", "IOSPlugin"] {
+                try package.checkModule(plugin)
+            }
+        }
+    }
 }
 
 final class PackageBuilderTester {
@@ -3970,6 +4197,8 @@ final class PackageBuilderTester {
         shouldCreateMultipleTestProducts: Bool = false,
         createREPLProduct: Bool = false,
         supportXCBuildTypes: Bool = false,
+        enabledTraits: EnabledTraits = [],
+        hostPlatform: PackageModel.Platform = .host,
         in fs: FileSystem,
         sourceLocation: SourceLocation = #_sourceLocation,
         _ body: (PackageBuilderTester, DiagnosticsTestResult) throws -> Void
@@ -3990,7 +4219,8 @@ final class PackageBuilderTester {
                 createREPLProduct: createREPLProduct,
                 fileSystem: fs,
                 observabilityScope: observability.topScope,
-                enabledTraits: []
+                enabledTraits: enabledTraits,
+                hostPlatform: hostPlatform
             )
             let loadedPackage = try builder.construct()
             self.result = .package(loadedPackage)

@@ -105,23 +105,42 @@ public struct ResolvedModule {
         }
     }
 
-    /// Collect all of the plugins that the current target depends on.
-    package func pluginDependencies(satisfying environment: BuildEnvironment) -> [ResolvedModule] {
-        var plugins = IdentifiableSet<ResolvedModule>()
-        for dependency in self.dependencies(satisfying: environment) {
+    /// The build tool plugins that the module uses, in the order of their first usage.
+    ///
+    /// The package graph contains only the plugin usages whose host and trait filters match.
+    /// The package manager calls each of these plugins. The build environment conditions
+    /// of a usage apply to the commands that the plugin returns.
+    ///
+    /// - Complexity: O(*n*), where *n* is the number of dependencies of the module.
+    package var buildToolPluginUsages: [BuildToolPluginUsage] {
+        var plugins: [ResolvedModule] = []
+        var conditionsByPluginID: [ResolvedModule.ID: [[PackageCondition]]] = [:]
+
+        // A module can use the same plugin more than once. The package manager calls the plugin
+        // one time, and its commands apply if the conditions of one of the usages match.
+        func add(_ plugin: ResolvedModule, conditions: [PackageCondition]) {
+            if conditionsByPluginID[plugin.id] == nil {
+                plugins.append(plugin)
+            }
+            conditionsByPluginID[plugin.id, default: []].append(conditions)
+        }
+
+        for dependency in self.dependencies {
             switch dependency {
-            case .module(let module, _):
+            case .module(let module, let conditions):
                 if let plugin = module.underlying as? PluginModule {
                     assert(plugin.capability == .buildTool)
-                    plugins.insert(module)
+                    add(module, conditions: conditions)
                 }
-            case .product(let product, _):
-                for plugin in product.modules.filter({ $0.underlying is PluginModule }) {
-                    plugins.insert(plugin)
+            case .product(let product, let conditions):
+                for plugin in product.modules where plugin.underlying is PluginModule {
+                    add(plugin, conditions: conditions)
                 }
             }
         }
-        return Array(plugins)
+        return plugins.map { plugin in
+            BuildToolPluginUsage(plugin: plugin, usageConditions: conditionsByPluginID[plugin.id] ?? [])
+        }
     }
 
     /// The language-level module name.
@@ -303,3 +322,64 @@ extension ResolvedModule: Identifiable {
 
 @available(*, unavailable, message: "Use `Identifiable` conformance or `IdentifiableSet` instead")
 extension ResolvedModule: Hashable {}
+
+/// A build tool plugin that a module uses, with the conditions of all its usages by the module.
+package struct BuildToolPluginUsage {
+    /// The plugin module.
+    package let plugin: ResolvedModule
+
+    /// The conditions that apply to the commands from the plugin.
+    ///
+    /// Each element contains the conditions of one usage of the plugin. A command applies to
+    /// a build if all conditions of one element match. The array is empty if the commands
+    /// apply to all builds.
+    ///
+    /// These conditions depend on the build environment, for example the target platform.
+    /// The package graph already contains only the usages whose host and trait filters match.
+    package let commandConditions: [[PackageCondition]]
+
+    /// Creates a plugin usage.
+    ///
+    /// - Parameters:
+    ///   - plugin: The plugin module.
+    ///   - usageConditions: The conditions of each usage of the plugin by the module.
+    package init(plugin: ResolvedModule, usageConditions: [[PackageCondition]]) {
+        self.plugin = plugin
+        let commandConditions = usageConditions.map { $0.filter(\.dependsOnBuildEnvironment) }
+        // If one usage has no condition, the commands apply to all builds.
+        self.commandConditions = commandConditions.contains(where: \.isEmpty) ? [] : commandConditions
+    }
+
+    /// Whether the commands from the plugin apply to only some builds.
+    ///
+    /// The plugin cannot return prebuild commands for such a usage.
+    package var hasConditionalCommands: Bool {
+        !self.commandConditions.isEmpty
+    }
+
+    /// Returns whether the commands from the plugin apply to a build of the module.
+    ///
+    /// - Parameter buildEnvironment: The environment of the build: the platform that the module
+    ///   is built for, and the build configuration. The host is not part of it, because the
+    ///   package graph already contains only the usages whose host filter matches.
+    package func commandsApply(to buildEnvironment: BuildEnvironment) -> Bool {
+        !self.hasConditionalCommands || self.commandConditions.contains { conditions in
+            conditions.allSatisfy { $0.satisfies(buildEnvironment) }
+        }
+    }
+}
+
+extension PackageCondition {
+    /// Whether the package manager evaluates the condition against the build environment.
+    ///
+    /// The target platform and the build configuration can be different for each build.
+    /// The package graph resolves the other conditions.
+    fileprivate var dependsOnBuildEnvironment: Bool {
+        switch self {
+        case .platforms, .configuration:
+            true
+        case .traits, .prebuilts:
+            false
+        }
+    }
+}

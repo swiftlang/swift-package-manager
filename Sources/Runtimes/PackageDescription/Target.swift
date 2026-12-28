@@ -227,6 +227,18 @@ public final class Target {
         ///   - name: The name of the plug-in target.
         ///   - package: The name of the package that defines the plug-in target.
         case plugin(name: String, package: String?)
+
+        /// Specifies the conditional use of a plug-in target or product.
+        ///
+        /// Use ``Target/PluginUsage/plugin(name:package:condition:)`` to create this value.
+        ///
+        /// - Parameters:
+        ///   - name: The name of the plug-in target.
+        ///   - package: The name of the package that defines the plug-in target.
+        ///   - condition: The condition for this plug-in usage.
+        @_spi(PackageDescriptionInternal)
+        @available(_PackageDescription, introduced: 999.0)
+        case pluginItem(name: String, package: String?, condition: TargetDependencyCondition)
     }
 
     /// Construct a target.
@@ -1413,10 +1425,12 @@ extension Target.Dependency {
 /// A condition that limits the application of a target's dependency.
 public struct TargetDependencyCondition: Sendable {
     let platforms: [Platform]?
+    let hostPlatforms: [Platform]?
     let traits: Set<String>?
 
-    private init(platforms: [Platform]?, traits: Set<String>?) {
+    private init(platforms: [Platform]?, hostPlatforms: [Platform]? = nil, traits: Set<String>?) {
         self.platforms = platforms
+        self.hostPlatforms = hostPlatforms
         self.traits = traits
     }
 
@@ -1463,6 +1477,31 @@ public struct TargetDependencyCondition: Sendable {
         traits: Set<String>
     ) -> TargetDependencyCondition? {
         return TargetDependencyCondition(platforms: nil, traits: traits)
+    }
+
+    /// Creates a condition for a target dependency or a plug-in usage.
+    ///
+    /// All specified filters must match. A `nil` value does not add a filter.
+    /// The method returns `nil` if all arguments are `nil` or empty.
+    ///
+    /// - Parameters:
+    ///   - platforms: The applicable target platforms.
+    ///   - hostPlatforms: The applicable host platforms. The host is the machine that runs the build.
+    ///   - traits: The applicable traits.
+    @available(_PackageDescription, introduced: 999.0)
+    public static func when(
+        platforms: [Platform]? = nil,
+        hostPlatforms: [Platform],
+        traits: Set<String>? = nil
+    ) -> TargetDependencyCondition? {
+        // Treat an empty collection as no filter.
+        let platforms = platforms.flatMap { $0.isEmpty ? nil : $0 }
+        let hostPlatforms = hostPlatforms.isEmpty ? nil : hostPlatforms
+        let traits = traits.flatMap { $0.isEmpty ? nil : $0 }
+        guard platforms != nil || hostPlatforms != nil || traits != nil else {
+            return nil
+        }
+        return TargetDependencyCondition(platforms: platforms, hostPlatforms: hostPlatforms, traits: traits)
     }
 }
 
@@ -1587,6 +1626,31 @@ extension Target.PluginUsage {
     @available(_PackageDescription, introduced: 5.5)
     public static func plugin(name: String) -> Target.PluginUsage {
         return .plugin(name: name, package: nil)
+    }
+
+    /// Specifies the use of a plug-in with an optional condition.
+    ///
+    /// The package manager tests the `hostPlatforms` and `traits` filters before it calls
+    /// the plug-in. It tests the `platforms` filter for each build, on the build commands
+    /// of the plug-in. A plug-in usage with a `platforms` filter cannot return prebuild commands.
+    ///
+    /// - Parameters:
+    ///   - name: The name of the plug-in target.
+    ///   - package: The name of the package that provides the plug-in, or `nil`
+    ///     if the plug-in is in the same package.
+    ///   - condition: The condition for this plug-in usage.
+    /// - Returns: A `PluginUsage` instance.
+    @_disfavoredOverload
+    @available(_PackageDescription, introduced: 999.0)
+    public static func plugin(
+        name: String,
+        package: String? = nil,
+        condition: TargetDependencyCondition? = nil
+    ) -> Target.PluginUsage {
+        guard let condition else {
+            return .plugin(name: name, package: package)
+        }
+        return .pluginItem(name: name, package: package, condition: condition)
     }
 }
 

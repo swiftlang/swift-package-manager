@@ -15,6 +15,7 @@ import PackageLoading
 import PackageModel
 import _InternalTestSupport
 import XCTest
+import Testing
 
 final class PackageDescriptionNextLoadingTests: PackageDescriptionLoadingTests {
     override var toolsVersion: ToolsVersion {
@@ -154,5 +155,105 @@ final class PackageDescriptionNextLoadingTests: PackageDescriptionLoadingTests {
         XCTAssertNoDiagnostics(validationDiagnostics)
 
         XCTAssertEqual(manifest.targets[0].settings[0].condition, PackageConditionDescription(platformNames: ["anyappleos"]))
+    }
+
+    func testConditionalPluginUsage() async throws {
+        let content = """
+            import PackageDescription
+            let package = Package(
+               name: "Foo",
+               traits: ["Lint"],
+               dependencies: [
+                   .package(url: "https://example.com/swiftlint-plugins.git", from: "1.0.0"),
+               ],
+               targets: [
+                   .plugin(name: "Generator", capability: .buildTool()),
+                   .target(
+                       name: "Foo",
+                       plugins: [
+                           .plugin(
+                               name: "SwiftLintBuildToolPlugin",
+                               package: "swiftlint-plugins",
+                               condition: .when(hostPlatforms: [.macOS], traits: ["Lint"])
+                           ),
+                           .plugin(name: "Generator", condition: .when(platforms: [.iOS, .linux])),
+                           .plugin(name: "Generator", condition: .when(platforms: [.android], hostPlatforms: [.linux])),
+                           .plugin(name: "Generator", condition: nil),
+                           .plugin(name: "Generator", condition: .when(hostPlatforms: [])),
+                       ]
+                   ),
+               ]
+            )
+            """
+
+        let observability = ObservabilitySystem.makeForTesting()
+        let (manifest, validationDiagnostics) = try await loadAndValidateManifest(content, observabilityScope: observability.topScope)
+        XCTAssertNoDiagnostics(observability.diagnostics)
+        XCTAssertNoDiagnostics(validationDiagnostics)
+
+        let foo = try XCTUnwrap(manifest.targetMap["Foo"])
+        XCTAssertEqual(foo.pluginUsages, [
+            .plugin(
+                name: "SwiftLintBuildToolPlugin",
+                package: "swiftlint-plugins",
+                condition: .init(hostPlatformNames: ["macos"], traits: ["Lint"])
+            ),
+            .plugin(name: "Generator", package: nil, condition: .init(platformNames: ["ios", "linux"])),
+            .plugin(name: "Generator", package: nil, condition: .init(platformNames: ["android"], hostPlatformNames: ["linux"])),
+            // A nil condition, and a condition with only empty filters, are the same as no condition.
+            .plugin(name: "Generator", package: nil),
+            .plugin(name: "Generator", package: nil),
+        ])
+    }
+
+    func testHostPlatformsConditionOnTargetDependency() async throws {
+        let content = """
+            import PackageDescription
+            let package = Package(
+               name: "Foo",
+               targets: [
+                   .target(name: "Bar"),
+                   .target(
+                       name: "Foo",
+                       dependencies: [
+                           .target(name: "Bar", condition: .when(hostPlatforms: [.macOS])),
+                       ]
+                   ),
+               ]
+            )
+            """
+
+        let observability = ObservabilitySystem.makeForTesting()
+        let (manifest, validationDiagnostics) = try await loadAndValidateManifest(content, observabilityScope: observability.topScope)
+        XCTAssertNoDiagnostics(observability.diagnostics)
+        XCTAssertNoDiagnostics(validationDiagnostics)
+
+        let foo = try XCTUnwrap(manifest.targetMap["Foo"])
+        XCTAssertEqual(foo.dependencies, [.target(name: "Bar", condition: .init(hostPlatformNames: ["macos"]))])
+    }
+
+    func testConditionalPluginUsageNeedsNewToolsVersion() async throws {
+        let content = """
+            import PackageDescription
+            let package = Package(
+               name: "Foo",
+               targets: [
+                   .plugin(name: "Generator", capability: .buildTool()),
+                   .target(name: "Foo", plugins: [.plugin(name: "Generator", condition: .when(hostPlatforms: [.macOS]))]),
+               ]
+            )
+            """
+
+        let observability = ObservabilitySystem.makeForTesting()
+        await XCTAssertAsyncThrowsError(
+            try await loadAndValidateManifest(content, toolsVersion: .v6_5, observabilityScope: observability.topScope),
+            "expected error"
+        ) { error in
+            if case ManifestParseError.invalidManifestFormat(let message, _, _) = error {
+                XCTAssertMatch(message, .contains("is unavailable"))
+            } else {
+                XCTFail("unexpected error: \(error)")
+            }
+        }
     }
 }

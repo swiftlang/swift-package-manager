@@ -497,7 +497,8 @@ fileprivate extension SourceCodeFragment {
     /// Instantiates a SourceCodeFragment to represent a single package condition.
     init(from condition: PackageConditionDescription) {
         var params: [SourceCodeFragment] = []
-        let platformNodes: [SourceCodeFragment] = condition.platformNames.map { platformName in
+        // Maps a platform name to its spelling in the PackageDescription API.
+        func platformNode(_ platformName: String) -> SourceCodeFragment {
             switch platformName {
             case "macos": return SourceCodeFragment(enum: "macOS")
             case "maccatalyst": return SourceCodeFragment(enum: "macCatalyst")
@@ -519,8 +520,13 @@ fileprivate extension SourceCodeFragment {
                 )
             }
         }
+        let platformNodes = condition.platformNames.map(platformNode)
         if !platformNodes.isEmpty {
             params.append(SourceCodeFragment(key: "platforms", subnodes: platformNodes, multiline: false))
+        }
+        let hostPlatformNodes = condition.hostPlatformNames.map(platformNode)
+        if !hostPlatformNodes.isEmpty {
+            params.append(SourceCodeFragment(key: "hostPlatforms", subnodes: hostPlatformNodes, multiline: false))
         }
         if let configName = condition.config {
             params.append(SourceCodeFragment(key: "configuration", enum: configName))

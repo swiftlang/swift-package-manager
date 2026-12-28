@@ -499,14 +499,14 @@ fileprivate extension PluginToHostMessage {
 }
 
 extension ModulesGraph {
-    public func pluginsPerModule(
-        satisfying buildEnvironment: BuildEnvironment
-    ) -> [ResolvedModule.ID: [ResolvedModule]] {
+    /// Returns the build tool plugins that each module uses.
+    ///
+    /// The package manager calls each of these plugins, so it builds the tools of each of them.
+    /// The build environment conditions of a plugin usage apply to the commands from the plugin, not to the plugin.
+    public func pluginsPerModule() -> [ResolvedModule.ID: [ResolvedModule]] {
         var pluginsPerModule = [ResolvedModule.ID: [ResolvedModule]]()
         for module in self.allModules.sorted(by: { $0.name < $1.name }) {
-            let pluginDependencies = module.pluginDependencies(
-                satisfying: buildEnvironment
-            )
+            let pluginDependencies = module.buildToolPluginUsages.map(\.plugin)
             if !pluginDependencies.isEmpty {
                 pluginsPerModule[module.id] = pluginDependencies
             }
@@ -1217,5 +1217,40 @@ extension ObservabilityMetadata {
 
     enum PluginNameKey: Key {
         typealias Value = String
+    }
+}
+
+extension BuildToolPluginInvocationResult {
+    /// Validates that the plugin does not return prebuild commands for a usage with conditional commands.
+    ///
+    /// Prebuild commands run before the package manager plans a build, and some build systems use
+    /// one plan for builds with different target platforms. Thus, the package manager cannot skip
+    /// a prebuild command for only some builds. It reports an error with all build systems,
+    /// so that a package has the same behavior with each of them.
+    ///
+    /// - Parameters:
+    ///   - usage: The plugin usage that produced this result.
+    ///   - module: The module that uses the plugin.
+    package func validatePrebuildCommands(for usage: BuildToolPluginUsage, in module: ResolvedModule) throws {
+        guard usage.hasConditionalCommands, !self.prebuildCommands.isEmpty else {
+            return
+        }
+        throw BuildToolPluginUsageError.conditionalPrebuildCommand(
+            plugin: self.plugin.name,
+            target: module.name
+        )
+    }
+}
+
+/// An error in the use of a build tool plugin.
+package enum BuildToolPluginUsageError: Error, Equatable, CustomStringConvertible {
+    /// A plugin returned a prebuild command for a usage whose commands apply to only some builds.
+    case conditionalPrebuildCommand(plugin: String, target: String)
+
+    package var description: String {
+        switch self {
+        case .conditionalPrebuildCommand(let plugin, let target):
+            "plugin '\(plugin)' returned a prebuild command, but its usage in target '\(target)' has a 'platforms' condition; prebuild commands do not support 'platforms' conditions"
+        }
     }
 }

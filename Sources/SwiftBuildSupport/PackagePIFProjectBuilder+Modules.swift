@@ -430,6 +430,13 @@ extension PackagePIFProjectBuilder {
             targetKeyPath: sourceModuleTargetKeyPath,
             addBuildToolPluginCommands: false
         )
+        let generatedFilePlatformFilters = platformFiltersOfPluginGeneratedFiles(for: sourceModule)
+
+        // The platforms for which the resource bundle applies. An empty set means all platforms.
+        let resourceBundleFilters = resourceBundlePlatformFilters(
+            for: sourceModule,
+            generatedResourceFiles: generatedFiles.sortedResourcePaths.map(\.pathString)
+        )
 
         // Either create or reuse the resource bundle.
         var resourceBundleName = inputResourceBundleName
@@ -442,7 +449,8 @@ extension PackagePIFProjectBuilder {
             let (result, resourceBundle) = try addResourceBundle(
                 for: sourceModule,
                 targetKeyPath: sourceModuleTargetKeyPath,
-                generatedResourceFiles: generatedFiles.sortedResourcePaths.map(\.pathString)
+                generatedResourceFiles: generatedFiles.sortedResourcePaths.map(\.pathString),
+                platformFilters: resourceBundleFilters
             )
             if let resourceBundle { self.builtModulesAndProducts.append(resourceBundle) }
 
@@ -462,7 +470,7 @@ extension PackagePIFProjectBuilder {
                 let resourceTargetID = pifTargetIdForResourceBundle(sourceModule.name)
                 self.project[keyPath: sourceModuleTargetKeyPath].common.addDependency(
                     on: resourceTargetID,
-                    platformFilters: [],
+                    platformFilters: resourceBundleFilters,
                     linkProduct: false
                 )
             }
@@ -493,16 +501,20 @@ extension PackagePIFProjectBuilder {
         // Ensure the intermediates for this target don't clash with the intermediates of a target representing a package product with the same name
         settings[.TARGET_TEMP_DIR_SUFFIX] = "-t"
 
+        // The accessors exist only on the platforms of the resource bundle, if there is one.
+        let accessorFilters = resourceBundleName != nil ? resourceBundleFilters : []
         if shouldGenerateBundleAccessor {
-            settings[.GENERATE_RESOURCE_ACCESSORS] = "YES"
+            settings.set(.GENERATE_RESOURCE_ACCESSORS, to: "YES", onPlatformsMatching: accessorFilters)
         }
         if shouldGenerateEmbedInCodeAccessor {
-            settings[.GENERATE_EMBED_IN_CODE_ACCESSORS] = "YES"
+            settings.set(.GENERATE_EMBED_IN_CODE_ACCESSORS, to: "YES", onPlatformsMatching: accessorFilters)
         }
 
         // Generate a module map file, if needed.
         let moduleMapFileContents: String?
         let moduleMapPath: String?
+        // A module map from a plugin command with platform filters, and the platforms for which it applies.
+        var pluginModuleMapOverride: (path: String, platforms: [ProjectModel.BuildSettings.Platform])? = nil
 
         if sourceModule.usesSwift {
             (moduleMapFileContents, moduleMapPath) = try self.configureSwiftTargetModuleMap(
@@ -513,21 +525,34 @@ extension PackagePIFProjectBuilder {
             )
         } else {
             // Otherwise, this is a C library module and we generate a modulemap if one is already not provided.
-            if let pluginGeneratedModuleMapPath = generatedFiles.moduleMaps.first {
-                // Warn about ignored generated module maps if more than one
-                if generatedFiles.moduleMaps.count > 1 {
-                    let ignoredFiles = generatedFiles.moduleMaps.filter({ $0 != pluginGeneratedModuleMapPath })
-                    pifBuilder.observabilityScope.emit(
-                        severity: .warning,
-                        message: "Plugins generated multiple module maps. Selected \(pluginGeneratedModuleMapPath) and ignored \(ignoredFiles.map(\.pathString).joined(separator: " "))"
-                    )
-                }
+            let pluginGeneratedModuleMapPath = generatedFiles.moduleMaps.first
+            // Warn about ignored generated module maps if more than one
+            if let pluginGeneratedModuleMapPath, generatedFiles.moduleMaps.count > 1 {
+                let ignoredFiles = generatedFiles.moduleMaps.filter({ $0 != pluginGeneratedModuleMapPath })
+                pifBuilder.observabilityScope.emit(
+                    severity: .warning,
+                    message: "Plugins generated multiple module maps. Selected \(pluginGeneratedModuleMapPath) and ignored \(ignoredFiles.map(\.pathString).joined(separator: " "))"
+                )
+            }
+            // The platforms for which the plugin module map applies, or `nil` for all platforms.
+            let pluginModuleMapPlatforms = pluginGeneratedModuleMapPath.flatMap {
+                (generatedFilePlatformFilters[$0] ?? []).matchingPlatforms
+            }
+            if let pluginGeneratedModuleMapPath, pluginModuleMapPlatforms == nil {
                 // The modulemap was already generated, we should explicitly impart it on dependents,
                 impartedSettings[.OTHER_CFLAGS] = ["-fmodule-map-file=\(pluginGeneratedModuleMapPath)", "$(inherited)"]
                 impartedSettings[.OTHER_SWIFT_FLAGS] = ["-Xcc", "-fmodule-map-file=\(pluginGeneratedModuleMapPath)", "$(inherited)"]
                 moduleMapFileContents = nil
                 moduleMapPath = pluginGeneratedModuleMapPath.pathString
             } else {
+                // The imparted flags before the module map of the target, for a plugin module map below.
+                let impartedFlagsBeforeModuleMap = [
+                    ProjectModel.BuildSettings.MultipleValueSetting.OTHER_CFLAGS: impartedSettings[.OTHER_CFLAGS],
+                    .OTHER_SWIFT_FLAGS: impartedSettings[.OTHER_SWIFT_FLAGS],
+                ]
+
+                // The module map of the target without a plugin module map. If a plugin module map applies to
+                // only some platforms, the target uses this module map on the other platforms.
                 switch sourceModule.moduleMapType {
                 case nil, .some(.none):
                     // No modulemap, no action required.
@@ -567,6 +592,29 @@ extension PackagePIFProjectBuilder {
                     // Pass the path of the module map up to all direct and indirect clients.
                     impartedSettings[.OTHER_CFLAGS] = ["-fmodule-map-file=\(generatedModuleMapPath)", "$(inherited)"]
                     impartedSettings[.OTHER_SWIFT_FLAGS] = ["-Xcc", "-fmodule-map-file=\(generatedModuleMapPath)", "$(inherited)"]
+                }
+
+                if let pluginGeneratedModuleMapPath, let pluginModuleMapPlatforms {
+                    // On the platforms of the plugin command, its module map replaces the module map above.
+                    // The `$(inherited)` of a platform-specific value includes the value for all platforms.
+                    // Thus, the flags of the module map above move from the value for all platforms
+                    // to the platforms that the plugin filters do not match.
+                    let otherPlatforms = (generatedFilePlatformFilters[pluginGeneratedModuleMapPath] ?? []).nonMatchingPlatforms
+                    let pluginFlags: [ProjectModel.BuildSettings.MultipleValueSetting: [String]] = [
+                        .OTHER_CFLAGS: ["-fmodule-map-file=\(pluginGeneratedModuleMapPath)", "$(inherited)"],
+                        .OTHER_SWIFT_FLAGS: ["-Xcc", "-fmodule-map-file=\(pluginGeneratedModuleMapPath)", "$(inherited)"],
+                    ]
+                    for (setting, flagsBeforeModuleMap) in impartedFlagsBeforeModuleMap {
+                        let moduleMapFlags = impartedSettings[setting]
+                        impartedSettings[setting] = flagsBeforeModuleMap
+                        for platform in otherPlatforms {
+                            impartedSettings[setting, platform] = moduleMapFlags
+                        }
+                        for platform in pluginModuleMapPlatforms {
+                            impartedSettings[setting, platform] = pluginFlags[setting]
+                        }
+                    }
+                    pluginModuleMapOverride = (pluginGeneratedModuleMapPath.pathString, pluginModuleMapPlatforms)
                 }
             }
         }
@@ -672,6 +720,13 @@ extension PackagePIFProjectBuilder {
         }
         if let moduleMapPath {
             settings[.MODULEMAP_PATH] = moduleMapPath
+        }
+        if let pluginModuleMapOverride {
+            for platform in pluginModuleMapOverride.platforms {
+                settings[.MODULEMAP_PATH, platform] = pluginModuleMapOverride.path
+                // An empty value means that Swift Build does not generate a module map.
+                settings[.MODULEMAP_FILE_CONTENTS, platform] = ""
+            }
         }
         settings[.DEFINES_MODULE] = "YES"
 
@@ -818,7 +873,7 @@ extension PackagePIFProjectBuilder {
                 FileReference(id: id, path: path.pathString, pathBase: .absolute)
             }
             moduleTargetForSources.addSourceFile { id in
-                BuildFile(id: id, fileRef: sourceFileRef)
+                BuildFile(id: id, fileRef: sourceFileRef, platformFilters: generatedFilePlatformFilters[path] ?? [])
             }
             log(.debug, indent: 2, "Added generated source file '\(path)'")
         }
@@ -826,10 +881,14 @@ extension PackagePIFProjectBuilder {
         self.project[keyPath: sourceModuleTargetKeyPath] = moduleTargetForSources
 
         if let resourceBundle = resourceBundleName {
-            impartedSettings[.EMBED_PACKAGE_RESOURCE_BUNDLE_NAMES] = ["$(inherited)", resourceBundle]
-            settings[.PACKAGE_RESOURCE_BUNDLE_NAME] = resourceBundle
-            settings[.COREML_CODEGEN_LANGUAGE] = sourceModule.usesSwift ? "Swift" : "Objective-C"
-            settings[.COREML_COMPILER_CONTAINER] = "swift-package"
+            if let platforms = resourceBundleFilters.matchingPlatforms {
+                impartedSettings.append([resourceBundle], to: .EMBED_PACKAGE_RESOURCE_BUNDLE_NAMES, onPlatforms: platforms)
+            } else {
+                impartedSettings[.EMBED_PACKAGE_RESOURCE_BUNDLE_NAMES] = ["$(inherited)", resourceBundle]
+            }
+            settings.set(.PACKAGE_RESOURCE_BUNDLE_NAME, to: resourceBundle, onPlatformsMatching: resourceBundleFilters)
+            settings.set(.COREML_CODEGEN_LANGUAGE, to: sourceModule.usesSwift ? "Swift" : "Objective-C", onPlatformsMatching: resourceBundleFilters)
+            settings.set(.COREML_COMPILER_CONTAINER, to: "swift-package", onPlatformsMatching: resourceBundleFilters)
         }
 
         if sourceModule.usesSwift {
@@ -842,7 +901,11 @@ extension PackagePIFProjectBuilder {
             } else if !(resourceBundleName?.isEmpty ?? true) {
                 // We have an explicit resource bundle via Bundle.module.
                 // #bundle should call into that.
-                settings[.SWIFT_ACTIVE_COMPILATION_CONDITIONS].lazilyInitializeAndMutate(initialValue: ["$(inherited)"]) { $0.append("SWIFT_MODULE_RESOURCE_BUNDLE_AVAILABLE") }
+                // If the bundle applies to only some platforms, the other platforms have no resources.
+                settings.append(["SWIFT_MODULE_RESOURCE_BUNDLE_AVAILABLE"], to: .SWIFT_ACTIVE_COMPILATION_CONDITIONS, onPlatforms: resourceBundleFilters.matchingPlatforms)
+                if !resourceBundleFilters.isEmpty {
+                    settings.append(["SWIFT_MODULE_RESOURCE_BUNDLE_UNAVAILABLE"], to: .SWIFT_ACTIVE_COMPILATION_CONDITIONS, onPlatforms: resourceBundleFilters.nonMatchingPlatforms)
+                }
             } // else we won't set either of those and just let #bundle point to the same bundle as the source code.
         }
 

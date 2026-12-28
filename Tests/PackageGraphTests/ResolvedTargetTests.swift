@@ -12,7 +12,9 @@
 
 import XCTest
 
-import PackageGraph
+import Basics
+@_spi(DontAdoptOutsideOfSwiftPMExposedForBenchmarksAndTestsOnly)
+@testable import PackageGraph
 @testable import PackageModel
 import _InternalTestSupport
 
@@ -132,5 +134,72 @@ final class ResolvedModuleDependencyTests: XCTestCase {
         // which currently breaks this test, and it shouldn't
         XCTAssertEqual(t2.dependencies, t2NoConditions.dependencies)
         XCTAssertEqual(t2.dependencies, t2WithConditions.dependencies)
+    }
+}
+
+final class BuildToolPluginUsageTests: XCTestCase {
+    func testConditionsOfPluginUsages() throws {
+        let fs = InMemoryFileSystem(emptyFiles:
+            "/Pkg/Sources/Foo/foo.swift",
+            "/Pkg/Plugins/Gen/plugin.swift",
+            "/Pkg/Plugins/Other/plugin.swift",
+            "/Pkg/Plugins/Third/plugin.swift"
+        )
+        let observability = ObservabilitySystem.makeForTesting()
+        let graph = try loadModulesGraph(
+            fileSystem: fs,
+            manifests: [
+                Manifest.createRootManifest(
+                    displayName: "Pkg",
+                    path: "/Pkg",
+                    toolsVersion: .vNext,
+                    targets: [
+                        TargetDescription(
+                            name: "Foo",
+                            pluginUsages: [
+                                .plugin(name: "Gen", package: nil, condition: .init(platformNames: ["ios"])),
+                                .plugin(name: "Other", package: nil),
+                                .plugin(name: "Gen", package: nil, condition: .init(platformNames: ["linux"])),
+                                .plugin(name: "Third", package: nil, condition: .init(platformNames: ["macos"])),
+                                .plugin(name: "Third", package: nil),
+                            ]
+                        ),
+                        TargetDescription(name: "Gen", type: .plugin, pluginCapability: .buildTool),
+                        TargetDescription(name: "Other", type: .plugin, pluginCapability: .buildTool),
+                        TargetDescription(name: "Third", type: .plugin, pluginCapability: .buildTool),
+                    ]
+                ),
+            ],
+            observabilityScope: observability.topScope
+        )
+        // The package manager warns about the duplicate usages, but it keeps both of them.
+        XCTAssertEqual(observability.diagnostics.map(\.message).sorted(), [
+            "invalid duplicate target dependency declaration 'Gen' in target 'Foo' from package 'pkg'",
+            "invalid duplicate target dependency declaration 'Third' in target 'Foo' from package 'pkg'",
+        ])
+
+        let foo = try XCTUnwrap(graph.allModules.first { $0.name == "Foo" })
+        let usages = foo.buildToolPluginUsages
+        // The package manager calls each plugin one time, in the order of its first usage.
+        XCTAssertEqual(usages.map(\.plugin.name), ["Gen", "Other", "Third"])
+
+        // The commands of a plugin apply if the conditions of one of its usages match.
+        let gen = usages[0]
+        XCTAssertTrue(gen.commandsApply(to: .init(platform: .iOS)))
+        XCTAssertTrue(gen.commandsApply(to: .init(platform: .linux)))
+        XCTAssertFalse(gen.commandsApply(to: .init(platform: .macOS)))
+        XCTAssertTrue(gen.hasConditionalCommands)
+        XCTAssertEqual(gen.commandConditions, [[.init(platforms: [.iOS])], [.init(platforms: [.linux])]])
+
+        let other = usages[1]
+        XCTAssertTrue(other.commandsApply(to: .init(platform: .macOS)))
+        XCTAssertFalse(other.hasConditionalCommands)
+        XCTAssertEqual(other.commandConditions, [])
+
+        // One usage without a condition makes the commands apply to all builds.
+        let third = usages[2]
+        XCTAssertTrue(third.commandsApply(to: .init(platform: .linux)))
+        XCTAssertFalse(third.hasConditionalCommands)
+        XCTAssertEqual(third.commandConditions, [])
     }
 }
