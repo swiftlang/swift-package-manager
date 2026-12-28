@@ -74,6 +74,9 @@ extension BuildParameters {
         return []
     }
 
+    /// The oldest iOS version used as the deployment target of a 32-bit build.
+    private static let oldest32BitIOSVersion: PlatformVersion = "9.0"
+
     /// Computes the target triple arguments for a given resolved target.
     public func tripleArgs(for target: ResolvedModule) throws -> [String] {
         // confusingly enough this is the triple argument, not the target argument
@@ -83,7 +86,16 @@ extension BuildParameters {
         if self.triple.isDarwin() {
             let platform = self.buildEnvironment.platform
             let supportedPlatform = target.getSupportedPlatform(for: platform, usingXCTest: target.type == .test)
-            args += [self.triple.tripleString(forPlatformVersion: supportedPlatform.version.versionString)]
+            var version = supportedPlatform.version
+
+            // 32-bit iOS ends with iOS 10, which is older than the oldest version otherwise supported, so use
+            // the version the package declares instead of the raised one.
+            if self.triple.os == .ios, self.triple.arch?.is32Bit == true {
+                let declared = target.supportedPlatforms.first(where: { $0.platform == platform })?.version
+                version = min(version, max(declared ?? Self.oldest32BitIOSVersion, Self.oldest32BitIOSVersion))
+            }
+
+            args += [self.triple.tripleString(forPlatformVersion: version.versionString)]
         } else {
             args += [self.triple.tripleString]
         }
