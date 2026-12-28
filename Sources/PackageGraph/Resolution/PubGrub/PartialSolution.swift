@@ -11,9 +11,10 @@
 //===----------------------------------------------------------------------===//
 
 import Basics
-import OrderedCollections
+public import OrderedCollections
 
-import struct TSCUtility.Version
+public import struct TSCUtility.Version
+public import struct PackageModel.PackageIdentity
 
 /// The partial solution is a constantly updated solution used throughout the
 /// dependency resolution process, tracking known assignments.
@@ -70,6 +71,11 @@ public struct PartialSolution {
         self.register(decision)
     }
 
+    /// Returns the decisions made for a given package identity.
+    public func decisions(for packageIdentity: PackageIdentity) -> [DependencyResolutionNode] {
+        self.decisions.keys.filter({ $0.package.identity == packageIdentity })
+    }
+
     /// Populates the _positive and _negative properties with the assignment.
     private mutating func register(_ assignment: Assignment) {
         let term = assignment.term
@@ -119,7 +125,6 @@ public struct PartialSolution {
                 toBeRemoved.append((idx, assignment))
             }
         }
-
         for (idx, remove) in toBeRemoved.reversed() {
             let assignment = self.assignments.remove(at: idx)
             if assignment.isDecision {

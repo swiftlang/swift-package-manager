@@ -174,69 +174,54 @@ final class PluginInvocationTests: XCTestCase {
                 fileSystem: FileSystem,
                 observabilityScope: ObservabilityScope,
                 callbackQueue: DispatchQueue,
-                delegate: PluginScriptCompilerDelegate & PluginScriptRunnerDelegate,
-                completion: @escaping (Result<Int32, Error>) -> Void
-            ) {
+                delegate: PluginScriptCompilerDelegate & PluginScriptRunnerDelegate
+            ) async throws -> Int32 {
                 // Check that we were given the right sources.
                 XCTAssertEqual(sourceFiles, ["/Foo/Plugins/FooPlugin/source.swift"])
 
-                do {
-                    // Pretend the plugin emitted some output.
-                    callbackQueue.sync {
-                        delegate.handleOutput(data: Data("Hello Plugin!".utf8))
-                    }
-
-                    // Pretend it emitted a warning.
-                    try callbackQueue.sync {
-                        let message = Data("""
-                        {   "emitDiagnostic": {
-                                "severity": "warning",
-                                "message": "A warning",
-                                "file": "/Foo/Sources/Foo/SomeFile.abc",
-                                "line": 42
-                            }
-                        }
-                        """.utf8)
-                        try delegate.handleMessage(data: message, responder: { _ in })
-                    }
-
-                    // Pretend it defined a build command.
-                    try callbackQueue.sync {
-                        let message = Data("""
-                        {   "defineBuildCommand": {
-                                "configuration": {
-                                    "version": 2,
-                                    "displayName": "Do something",
-                                    "executable": "file:///bin/FooTool",
-                                    "arguments": [
-                                        "-c", "/Foo/Sources/Foo/SomeFile.abc"
-                                    ],
-                                    "workingDirectory": "file:///Foo/Sources/Foo",
-                                    "environment": {
-                                        "X": "Y"
-                                    },
-                                },
-                                "inputFiles": [
-                                ],
-                                "outputFiles": [
-                                ]
-                            }
-                        }
-                        """.utf8)
-                        try delegate.handleMessage(data: message, responder: { _ in })
-                    }
-                }
-                catch {
-                    callbackQueue.sync {
-                        completion(.failure(error))
-                    }
-                    return
-                }
-
-                // If we get this far we succeeded, so invoke the completion handler.
+                // Pretend the plugin emitted some output.
                 callbackQueue.sync {
-                    completion(.success(0))
+                    delegate.handleOutput(data: Data("Hello Plugin!".utf8))
                 }
+
+                // Pretend it emitted a warning.
+                let warning = Data("""
+                    {   "emitDiagnostic": {
+                            "severity": "warning",
+                            "message": "A warning",
+                            "file": "/Foo/Sources/Foo/SomeFile.abc",
+                            "line": 42
+                        }
+                    }
+                    """.utf8)
+                _ = try await delegate.handleMessage(data: warning)
+
+                // Pretend it defined a build command.
+                let buildCommand = Data("""
+                    {   "defineBuildCommand": {
+                            "configuration": {
+                                "version": 2,
+                                "displayName": "Do something",
+                                "executable": "file:///bin/FooTool",
+                                "arguments": [
+                                    "-c", "/Foo/Sources/Foo/SomeFile.abc"
+                                ],
+                                "workingDirectory": "file:///Foo/Sources/Foo",
+                                "environment": {
+                                    "X": "Y"
+                                },
+                            },
+                            "inputFiles": [
+                            ],
+                            "outputFiles": [
+                            ]
+                        }
+                    }
+                    """.utf8)
+                _ = try await delegate.handleMessage(data: buildCommand)
+
+                // If we get this far we succeeded.
+                return 0
             }
         }
 
@@ -285,6 +270,388 @@ final class PluginInvocationTests: XCTestCase {
         XCTAssertEqual(evalFirstDiagnostic.metadata?.fileLocation, FileLocation("/Foo/Sources/Foo/SomeFile.abc", line: 42))
 
         XCTAssertEqual(evalFirstResult.textOutput, "Hello Plugin!")
+    }
+
+    /// Constructs the same canned package graph used by `testBasics`: a library `Foo` that uses a
+    /// build tool plugin `FooPlugin`, which depends on an executable `FooTool`.
+    private func makeFooPluginGraph(
+        observabilityScope: ObservabilityScope
+    ) throws -> (fileSystem: InMemoryFileSystem, graph: ModulesGraph) {
+        let fileSystem = InMemoryFileSystem(emptyFiles:
+            "/Foo/Plugins/FooPlugin/source.swift",
+            "/Foo/Sources/FooTool/source.swift",
+            "/Foo/Sources/FooToolLib/source.swift",
+            "/Foo/Sources/Foo/source.swift",
+            "/Foo/Sources/Foo/SomeFile.abc"
+        )
+        let graph = try loadModulesGraph(
+            fileSystem: fileSystem,
+            manifests: [
+                Manifest.createRootManifest(
+                    displayName: "Foo",
+                    path: "/Foo",
+                    products: [
+                        ProductDescription(name: "Foo", type: .library(.dynamic), targets: ["Foo"]),
+                    ],
+                    targets: [
+                        TargetDescription(
+                            name: "Foo",
+                            type: .regular,
+                            pluginUsages: [.plugin(name: "FooPlugin", package: nil)]
+                        ),
+                        TargetDescription(
+                            name: "FooPlugin",
+                            dependencies: ["FooTool"],
+                            type: .plugin,
+                            pluginCapability: .buildTool
+                        ),
+                        TargetDescription(name: "FooTool", dependencies: ["FooToolLib"], type: .executable),
+                        TargetDescription(name: "FooToolLib", dependencies: [], type: .regular),
+                    ]
+                ),
+            ],
+            observabilityScope: observabilityScope
+        )
+        return (fileSystem, graph)
+    }
+
+    /// Verifies that a `definePrebuildCommand` message is handled and surfaced as a prebuild command.
+    ///
+    /// This exercises the `callbackQueue.sync` hop in `ScriptRunnerDelegate.handleMessage` that must run
+    /// on the invocation delegate's queue to satisfy its `dispatchPrecondition(.onQueue(delegateQueue))` —
+    /// `testBasics` only covers that hop for `emitDiagnostic`/`defineBuildCommand`, not the prebuild path.
+    func testPrebuildCommand() async throws {
+        struct MockPluginScriptRunner: PluginScriptRunner {
+            var hostTriple: Triple {
+                get throws { try UserToolchain.default.targetTriple }
+            }
+
+            func compilePluginScript(
+                sourceFiles: [AbsolutePath],
+                pluginName: String,
+                toolsVersion: ToolsVersion,
+                workers: UInt32,
+                observabilityScope: ObservabilityScope,
+                callbackQueue: DispatchQueue,
+                delegate: PluginScriptCompilerDelegate,
+                completion: @escaping (Result<PluginCompilationResult, Error>) -> Void
+            ) {
+                callbackQueue.sync { completion(.failure(StringError("unimplemented"))) }
+            }
+
+            func buildCommandLine(
+                sourceFiles: [AbsolutePath],
+                pluginName: String,
+                toolsVersion: ToolsVersion,
+                workers: UInt32,
+                observabilityScope: ObservabilityScope?
+            ) -> (commandLine: [String], execName: String, execFilePath: Basics.AbsolutePath, diagFilePath: Basics.AbsolutePath) {
+                fatalError("Not implemented")
+            }
+
+            func runPluginScript(
+                sourceFiles: [AbsolutePath],
+                pluginName: String,
+                initialMessage: Data,
+                toolsVersion: ToolsVersion,
+                workingDirectory: AbsolutePath,
+                writableDirectories: [AbsolutePath],
+                readOnlyDirectories: [AbsolutePath],
+                allowNetworkConnections: [SandboxNetworkPermission],
+                workers: UInt32,
+                fileSystem: FileSystem,
+                observabilityScope: ObservabilityScope,
+                callbackQueue: DispatchQueue,
+                delegate: PluginScriptCompilerDelegate & PluginScriptRunnerDelegate
+            ) async throws -> Int32 {
+                let message = PluginToHostMessage.definePrebuildCommand(
+                    configuration: .init(
+                        displayName: "Generate Code",
+                        executable: URL(fileURLWithPath: "/bin/FooTool"),
+                        arguments: ["-o", "out"],
+                        environment: [:],
+                        workingDirectory: nil
+                    ),
+                    outputFilesDirectory: URL(fileURLWithPath: "/Foo/.build/prebuild-outputs")
+                )
+                _ = try await delegate.handleMessage(data: JSONEncoder.makeWithDefaults().encode(message))
+                return 0
+            }
+        }
+
+        let observability = ObservabilitySystem.makeForTesting()
+        let (fileSystem, graph) = try makeFooPluginGraph(observabilityScope: observability.topScope)
+        let buildParameters = mockBuildParameters(
+            destination: .host,
+            environment: BuildEnvironment(platform: .macOS, configuration: .debug),
+            buildSystem: .native
+        )
+
+        let results = try await invokeBuildToolPlugins(
+            graph: graph,
+            buildParameters: buildParameters,
+            fileSystem: fileSystem,
+            outputDir: AbsolutePath("/Foo/.build"),
+            pluginScriptRunner: MockPluginScriptRunner(),
+            observabilityScope: observability.topScope
+        )
+
+        XCTAssertNoDiagnostics(observability.diagnostics)
+        let (_, (_, evalResults)) = try XCTUnwrap(results.first)
+        let evalFirstResult = try XCTUnwrap(evalResults.first)
+        XCTAssertTrue(evalFirstResult.succeeded)
+        XCTAssertEqual(evalFirstResult.buildCommands.count, 0)
+        XCTAssertEqual(evalFirstResult.prebuildCommands.count, 1)
+        XCTAssertEqual(evalFirstResult.prebuildCommands.first?.configuration.displayName, "Generate Code")
+    }
+
+    /// Verifies the request/response path: when the plugin sends a `buildOperationRequest` that the host
+    /// delegate cannot service, `handleMessage` returns a well-formed `errorResponse` reply rather than
+    /// throwing. The reply bytes are captured and decoded inside the mock runner.
+    func testPluginRequestErrorResponse() async throws {
+        struct MockPluginScriptRunner: PluginScriptRunner {
+            var hostTriple: Triple {
+                get throws { try UserToolchain.default.targetTriple }
+            }
+
+            func compilePluginScript(
+                sourceFiles: [AbsolutePath],
+                pluginName: String,
+                toolsVersion: ToolsVersion,
+                workers: UInt32,
+                observabilityScope: ObservabilityScope,
+                callbackQueue: DispatchQueue,
+                delegate: PluginScriptCompilerDelegate,
+                completion: @escaping (Result<PluginCompilationResult, Error>) -> Void
+            ) {
+                callbackQueue.sync { completion(.failure(StringError("unimplemented"))) }
+            }
+
+            func buildCommandLine(
+                sourceFiles: [AbsolutePath],
+                pluginName: String,
+                toolsVersion: ToolsVersion,
+                workers: UInt32,
+                observabilityScope: ObservabilityScope?
+            ) -> (commandLine: [String], execName: String, execFilePath: Basics.AbsolutePath, diagFilePath: Basics.AbsolutePath) {
+                fatalError("Not implemented")
+            }
+
+            func runPluginScript(
+                sourceFiles: [AbsolutePath],
+                pluginName: String,
+                initialMessage: Data,
+                toolsVersion: ToolsVersion,
+                workingDirectory: AbsolutePath,
+                writableDirectories: [AbsolutePath],
+                readOnlyDirectories: [AbsolutePath],
+                allowNetworkConnections: [SandboxNetworkPermission],
+                workers: UInt32,
+                fileSystem: FileSystem,
+                observabilityScope: ObservabilityScope,
+                callbackQueue: DispatchQueue,
+                delegate: PluginScriptCompilerDelegate & PluginScriptRunnerDelegate
+            ) async throws -> Int32 {
+                // The default `PluginInvocationDelegate.pluginRequestedBuildOperation` throws, so the
+                // host should answer with an `errorResponse` reply (not propagate the error).
+                let request = PluginToHostMessage.buildOperationRequest(
+                    subset: .all(includingTests: false),
+                    parameters: .init(
+                        configuration: .debug,
+                        logging: .concise,
+                        echoLogs: false,
+                        otherCFlags: [],
+                        otherCxxFlags: [],
+                        otherSwiftcFlags: [],
+                        otherLinkerFlags: []
+                    )
+                )
+                let reply = try await delegate.handleMessage(data: JSONEncoder.makeWithDefaults().encode(request))
+                let replyData = try XCTUnwrap(reply, "expected a reply to buildOperationRequest")
+                let decoded = try JSONDecoder.makeWithDefaults().decode(HostToPluginMessage.self, from: replyData)
+                guard case .errorResponse = decoded else {
+                    XCTFail("expected an errorResponse reply, got \(decoded)")
+                    return 0
+                }
+                return 0
+            }
+        }
+
+        let observability = ObservabilitySystem.makeForTesting()
+        let (fileSystem, graph) = try makeFooPluginGraph(observabilityScope: observability.topScope)
+        let buildParameters = mockBuildParameters(
+            destination: .host,
+            environment: BuildEnvironment(platform: .macOS, configuration: .debug),
+            buildSystem: .native
+        )
+
+        _ = try await invokeBuildToolPlugins(
+            graph: graph,
+            buildParameters: buildParameters,
+            fileSystem: fileSystem,
+            outputDir: AbsolutePath("/Foo/.build"),
+            pluginScriptRunner: MockPluginScriptRunner(),
+            observabilityScope: observability.topScope
+        )
+    }
+
+    /// Regression test for a crash where a package-level dependency cycle -- legal since
+    /// tools-version >= 6.0 as long as there's no module cycle -- sent
+    /// `PluginContextSerializer.serialize(package:)` into unbounded recursion while building the
+    /// plugin's input context, because its visited-cache is only populated once a package's
+    /// dependencies finish serializing, so a package still mid-construction is never recognized as
+    /// already in progress. Verifies a descriptive failure is produced instead of recursing forever.
+    func testBuildToolPluginWithDependencyCycleFailsGracefully() async throws {
+        // RootPkg (root) depends on PackageA. PackageA's target LibA uses a build-tool plugin
+        // vended by PluginPackageB. PluginPackageB's library target LibB depends on the product
+        // "LibA", which creates the back edge PluginPackageB -> PackageA: the package graph is
+        // cyclic (PackageA <-> PluginPackageB) even though RootPkg isn't part of the cycle and
+        // there's no module-level cycle (LibB -> LibA only; LibA doesn't depend on LibB).
+        let fileSystem = InMemoryFileSystem(emptyFiles:
+            "/RootPkg/Sources/RootLib/source.swift",
+            "/PackageA/Sources/LibA/source.swift",
+            "/PluginPackageB/Plugins/MyPlugin/source.swift",
+            "/PluginPackageB/Sources/LibB/source.swift"
+        )
+
+        let observability = ObservabilitySystem.makeForTesting()
+        let graph = try loadModulesGraph(
+            fileSystem: fileSystem,
+            manifests: [
+                Manifest.createRootManifest(
+                    displayName: "RootPkg",
+                    path: "/RootPkg",
+                    toolsVersion: .v6_0,
+                    dependencies: [
+                        .localSourceControl(path: "/PackageA", requirement: .upToNextMajor(from: "1.0.0")),
+                    ],
+                    targets: [
+                        TargetDescription(name: "RootLib", dependencies: [
+                            .product(name: "LibA", package: "PackageA", condition: nil),
+                        ]),
+                    ]
+                ),
+                Manifest.createFileSystemManifest(
+                    displayName: "PackageA",
+                    path: "/PackageA",
+                    toolsVersion: .v6_0,
+                    dependencies: [
+                        .localSourceControl(path: "/PluginPackageB", requirement: .upToNextMajor(from: "1.0.0")),
+                    ],
+                    products: [
+                        ProductDescription(name: "LibA", type: .library(.automatic), targets: ["LibA"]),
+                    ],
+                    targets: [
+                        TargetDescription(
+                            name: "LibA",
+                            pluginUsages: [.plugin(name: "MyPlugin", package: "PluginPackageB")]
+                        ),
+                    ]
+                ),
+                Manifest.createFileSystemManifest(
+                    displayName: "PluginPackageB",
+                    path: "/PluginPackageB",
+                    toolsVersion: .v6_0,
+                    dependencies: [
+                        .localSourceControl(path: "/PackageA", requirement: .upToNextMajor(from: "1.0.0")),
+                    ],
+                    products: [
+                        ProductDescription(name: "MyPlugin", type: .plugin, targets: ["MyPlugin"]),
+                        ProductDescription(name: "LibB", type: .library(.automatic), targets: ["LibB"]),
+                    ],
+                    targets: [
+                        TargetDescription(name: "MyPlugin", type: .plugin, pluginCapability: .buildTool),
+                        TargetDescription(name: "LibB", dependencies: [
+                            .product(name: "LibA", package: "PackageA", condition: nil),
+                        ]),
+                    ]
+                ),
+            ],
+            observabilityScope: observability.topScope
+        )
+
+        // The cycle is legal at graph-load time under tools-version 6.0: confirms this test
+        // exercises the same graph shape SwiftPM permits, not one the loader itself rejects.
+        XCTAssertNoDiagnostics(observability.diagnostics)
+
+        // A script runner that would only ever be reached if the cycle went unnoticed and the
+        // serializer actually finished building a (bogus) plugin input.
+        struct UnreachablePluginScriptRunner: PluginScriptRunner {
+            var hostTriple: Triple {
+                get throws { try UserToolchain.default.targetTriple }
+            }
+
+            func compilePluginScript(
+                sourceFiles: [AbsolutePath],
+                pluginName: String,
+                toolsVersion: ToolsVersion,
+                workers: UInt32,
+                observabilityScope: ObservabilityScope,
+                callbackQueue: DispatchQueue,
+                delegate: PluginScriptCompilerDelegate,
+                completion: @escaping (Result<PluginCompilationResult, Error>) -> Void
+            ) {
+                callbackQueue.async {
+                    completion(.failure(StringError("plugin script should never be compiled for a cyclic package graph")))
+                }
+            }
+
+            func buildCommandLine(
+                sourceFiles: [AbsolutePath],
+                pluginName: String,
+                toolsVersion: ToolsVersion,
+                workers: UInt32,
+                observabilityScope: ObservabilityScope?
+            ) -> (commandLine: [String], execName: String, execFilePath: Basics.AbsolutePath, diagFilePath: Basics.AbsolutePath) {
+                fatalError("plugin script should never be compiled for a cyclic package graph")
+            }
+
+            func runPluginScript(
+                sourceFiles: [AbsolutePath],
+                pluginName: String,
+                initialMessage: Data,
+                toolsVersion: ToolsVersion,
+                workingDirectory: AbsolutePath,
+                writableDirectories: [AbsolutePath],
+                readOnlyDirectories: [AbsolutePath],
+                allowNetworkConnections: [SandboxNetworkPermission],
+                workers: UInt32,
+                fileSystem: FileSystem,
+                observabilityScope: ObservabilityScope,
+                callbackQueue: DispatchQueue,
+                delegate: PluginScriptCompilerDelegate & PluginScriptRunnerDelegate
+            ) async throws -> Int32 {
+                throw StringError("plugin script should never run for a cyclic package graph")
+            }
+        }
+
+        let buildParameters = mockBuildParameters(
+            destination: .host,
+            environment: BuildEnvironment(platform: .macOS, configuration: .debug),
+            buildSystem: .native
+        )
+
+        let results = try await invokeBuildToolPlugins(
+            graph: graph,
+            buildParameters: buildParameters,
+            fileSystem: fileSystem,
+            outputDir: AbsolutePath("/RootPkg/.build"),
+            pluginScriptRunner: UnreachablePluginScriptRunner(),
+            observabilityScope: observability.topScope
+        )
+
+        let (_, (_, evalResults)) = try XCTUnwrap(results.first)
+        let evalFirstResult = try XCTUnwrap(evalResults.first)
+
+        // The cycle must be caught while serializing the plugin's input context -- surfaced as a
+        // failed, diagnosed invocation -- rather than recursing until the stack is exhausted.
+        XCTAssertFalse(evalFirstResult.succeeded)
+        XCTAssertEqual(evalFirstResult.diagnostics.count, 1)
+        let diagnostic = try XCTUnwrap(evalFirstResult.diagnostics.first)
+        XCTAssertTrue(
+            diagnostic.message.contains("cyclic dependency between packages involving 'packagea'"),
+            "unexpected diagnostic message: \(diagnostic.message)"
+        )
     }
 
     func testCompilationDiagnostics() async throws {

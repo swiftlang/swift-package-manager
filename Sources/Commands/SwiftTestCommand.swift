@@ -2,7 +2,7 @@
 //
 // This source file is part of the Swift open source project
 //
-// Copyright (c) 2015-2024 Apple Inc. and the Swift project authors
+// Copyright (c) 2015-2026 Apple Inc. and the Swift project authors
 // Licensed under Apache License v2.0 with Runtime Library Exception
 //
 // See http://swift.org/LICENSE.txt for license information
@@ -10,37 +10,44 @@
 //
 //===----------------------------------------------------------------------===//
 
-import ArgumentParser
+import RegexBuilder
+public import ArgumentParser
 
 @_spi(SwiftPMInternal)
-import Basics
-import struct Basics.Triple
+package import Basics
+package import struct Basics.Triple
 
 import _Concurrency
 
 @_spi(SwiftPMInternal)
-import CoreCommands
+public import CoreCommands
 
 import Dispatch
-import Foundation
+public import Foundation
 import PackageGraph
 
 @_spi(SwiftPMInternal)
 import PackageModel
 
-import SPMBuildCore
+public import SPMBuildCore
 import TSCUtility
 
 import func TSCLibc.exit
 import Workspace
 
-import class Basics.AsyncProcess
+import Subprocess
+#if canImport(System)
+import System
+#else
+import SystemPackage
+#endif
 import struct TSCBasic.ByteString
 import struct TSCBasic.FileSystemError
 import enum TSCBasic.JSON
 import var TSCBasic.stdoutStream
 import class TSCBasic.SynchronizedQueue
 import class TSCBasic.Thread
+import func TSCBasic.withTemporaryDirectory
 
 #if os(Windows)
 import WinSDK // for ERROR_NOT_FOUND
@@ -185,14 +192,9 @@ struct TestCommandOptions: ParsableArguments {
           help: "List test methods in specifier format.")
     var _deprecated_shouldListTests: Bool = false
 
-    /// If the path of the exported code coverage JSON should be printed.
-    @Flag(name: [.customLong("show-codecov-path"), .customLong("show-code-coverage-path"), .customLong("show-coverage-path")],
-          help: "Print the path of the exported code coverage JSON file.")
-    var shouldPrintCodeCovPath: Bool = false
-
-    var testCaseSpecifier: TestCaseSpecifier {
+    var xctestFilterSpecifier: XCTestCaseSpecifier {
         if !filter.isEmpty {
-            return .regex(filter)
+            return .regex(filter).normalizedForXCTest()
         }
 
         return _testCaseSpecifier.map { .specific($0) } ?? .none
@@ -229,11 +231,10 @@ struct TestCommandOptions: ParsableArguments {
     @Flag(name: .customLong("testable-imports"), inversion: .prefixedEnableDisable, help: "Determines whether test modules use @testable imports.")
     var enableTestableImports: Bool = true
 
-    /// Whether to enable code coverage.
-    @Flag(name: .customLong("code-coverage"),
-          inversion: .prefixedEnableDisable,
-          help: "Determines whether testing measures code coverage.")
-    var enableCodeCoverage: Bool = false
+    @OptionGroup(
+        title: "Coverage Options",
+    )
+    var coverageOptions: CoverageOptions
 
     /// Launch tests inside an LLDB debugging session.
     @Flag(name: .customLong("debugger"),
@@ -250,7 +251,7 @@ struct TestCommandOptions: ParsableArguments {
 }
 
 /// Tests filtering the specifier, which is used to filter tests to run.
-public enum TestCaseSpecifier {
+public enum XCTestCaseSpecifier: Equatable {
     /// No filtering.
     case none
 
@@ -295,7 +296,6 @@ public struct SwiftTestCommand: AsyncSwiftCommand {
 
     @OptionGroup()
     var options: TestCommandOptions
-
 
     package struct TestProductResult {
         var productName: String
@@ -357,46 +357,41 @@ public struct SwiftTestCommand: AsyncSwiftCommand {
 
             if !self.options.shouldRunInParallel {
                 let (xctestArgs, testCount) = try await xctestArgs(for: testProducts, swiftCommandState: swiftCommandState, buildSystem: buildSystem)
-                let productResults = try await runTestProducts(
-                    testProducts,
-                    additionalArguments: xctestArgs,
-                    productsBuildParameters: buildParameters,
-                    swiftCommandState: swiftCommandState,
-                    library: .xctest,
-                    buildSystem: buildSystem
-                )
-                if productResults.map(\.result).reduce() == .success, testCount == 0 {
-                    results.append(contentsOf: productResults.map {
-                        TestProductResult(productName: $0.productName, library: $0.library, result: .noMatchingTests)
-                    })
+                if testCount == 0 {
+                    // Record no-matching-tests for each test product.
+                    results += testProducts.lazy
+                        .map { TestProductResult(productName: $0.productName, library: .xctest, result: .noMatchingTests) }
                 } else {
+                    let productResults = try await runTestProducts(
+                        testProducts,
+                        additionalArguments: xctestArgs,
+                        productsBuildParameters: buildParameters,
+                        swiftCommandState: swiftCommandState,
+                        library: .xctest,
+                        buildSystem: buildSystem
+                    )
                     results.append(contentsOf: productResults)
                 }
             } else {
                 let testSuites = try await TestingSupport.getTestSuites(
                     in: testProducts,
                     swiftCommandState: swiftCommandState,
-                    enableCodeCoverage: options.enableCodeCoverage,
+                    enableCodeCoverage: options.coverageOptions.isEnabled,
                     shouldSkipBuilding: options.sharedOptions.shouldSkipBuilding,
                     experimentalTestOutput: options.enableExperimentalTestOutput,
                     sanitizers: globalOptions.build.sanitizers,
                     buildSystem: buildSystem
                 )
                 let tests = try testSuites
-                    .filteredTests(specifier: options.testCaseSpecifier)
-                    .skippedTests(specifier: options.skippedTests(fileSystem: swiftCommandState.fileSystem))
+                    .filteredTests(specifier: options.xctestFilterSpecifier)
+                    .skippedTests(specifier: options.xctestSkippedSpecifier(fileSystem: swiftCommandState.fileSystem))
 
                 let testResults: [ParallelTestRunner.TestResult]
                 if tests.isEmpty {
                     testResults = []
                     // Record no-matching-tests for each test product.
-                    for product in testProducts {
-                        results.append(TestProductResult(
-                            productName: product.productName,
-                            library: .xctest,
-                            result: .noMatchingTests
-                        ))
-                    }
+                    results += testProducts.lazy
+                        .map { TestProductResult(productName: $0.productName, library: .xctest, result: .noMatchingTests) }
                 } else {
                     // Run the tests using the parallel runner.
                     let toolsVersion = try await swiftCommandState.getToolsVersion()
@@ -475,9 +470,9 @@ public struct SwiftTestCommand: AsyncSwiftCommand {
     }
 
     private func xctestArgs(for testProducts: [BuiltTestProduct], swiftCommandState: SwiftCommandState, buildSystem: any BuildSystem) async throws -> (arguments: [String], testCount: Int?) {
-        switch options.testCaseSpecifier {
+        switch options.xctestFilterSpecifier {
         case .none:
-            if case .skip = options.skippedTests(fileSystem: swiftCommandState.fileSystem) {
+            if case .skip = options.xctestSkippedSpecifier(fileSystem: swiftCommandState.fileSystem) {
                 fallthrough
             } else {
                 return ([], nil)
@@ -485,7 +480,7 @@ public struct SwiftTestCommand: AsyncSwiftCommand {
 
         case .regex, .specific, .skip:
             // If the previous specifier `-s` option was used, emit the deprecation notice.
-            if case .specific = options.testCaseSpecifier {
+            if case .specific = options.xctestFilterSpecifier {
                 swiftCommandState.observabilityScope.emit(warning: "'--specifier' option is deprecated; use '--filter' instead")
             }
 
@@ -493,15 +488,15 @@ public struct SwiftTestCommand: AsyncSwiftCommand {
             let testSuites = try await TestingSupport.getTestSuites(
                 in: testProducts,
                 swiftCommandState: swiftCommandState,
-                enableCodeCoverage: options.enableCodeCoverage,
+                enableCodeCoverage: options.coverageOptions.isEnabled,
                 shouldSkipBuilding: options.sharedOptions.shouldSkipBuilding,
                 experimentalTestOutput: options.enableExperimentalTestOutput,
                 sanitizers: globalOptions.build.sanitizers,
                 buildSystem: buildSystem
             )
             let tests = try testSuites
-                .filteredTests(specifier: options.testCaseSpecifier)
-                .skippedTests(specifier: options.skippedTests(fileSystem: swiftCommandState.fileSystem))
+                .filteredTests(specifier: options.xctestFilterSpecifier)
+                .skippedTests(specifier: options.xctestSkippedSpecifier(fileSystem: swiftCommandState.fileSystem))
 
             return (TestRunner.xctestArguments(forTestSpecifiers: tests.map(\.specifier)), tests.count)
         }
@@ -529,6 +524,16 @@ public struct SwiftTestCommand: AsyncSwiftCommand {
     // MARK: - Common implementation
 
     public func run(_ swiftCommandState: SwiftCommandState) async throws {
+        let uniqueCoverageFormats = Array(Set(self.options.coverageOptions.formats)).sorted( by: <)
+
+        if self.options.coverageOptions._isEnabledDeprecated != nil {
+            swiftCommandState.observabilityScope.emit(.deprecatedEnableDisableCoverage)
+        }
+
+        if self.options.coverageOptions._printPathModeDeprecated {
+            swiftCommandState.observabilityScope.emit(.deprecatedShowCodeCoveragePath)
+        }
+
         do {
             // Validate commands arguments.
             try self.validateArguments(swiftCommandState: swiftCommandState)
@@ -537,8 +542,12 @@ public struct SwiftTestCommand: AsyncSwiftCommand {
             throw ExitCode.failure
         }
 
-        if self.options.shouldPrintCodeCovPath {
-            try await printCodeCovPath(swiftCommandState)
+        if let printMode = self.options.coverageOptions.printPathMode {
+            try await printCodeCovPath(
+                swiftCommandState,
+                formats: uniqueCoverageFormats,
+                printMode: printMode,
+            )
         } else if self.options._deprecated_shouldListTests {
             // Backward compatibility 6/2022 for deprecation of a flag into a subcommand.
             let command = try List.parse()
@@ -549,7 +558,7 @@ public struct SwiftTestCommand: AsyncSwiftCommand {
 
             // Clean out the code coverage directory that may contain stale
             // profraw files from a previous run of the code coverage tool.
-            if self.options.enableCodeCoverage {
+            if self.options.coverageOptions.isEnabled {
                 try swiftCommandState.fileSystem.removeFileTree(try await buildSystem.codeCovPath(for: productsBuildParameters))
             }
 
@@ -557,8 +566,14 @@ public struct SwiftTestCommand: AsyncSwiftCommand {
 
             // Process code coverage if requested. Don't process if the test run failed.
             // See https://github.com/swiftlang/swift-package-manager/pull/6894 for more info.
-            if self.options.enableCodeCoverage, swiftCommandState.executionStatus != .failure {
-                try await processCodeCoverage(testProducts, swiftCommandState: swiftCommandState, buildSystem: buildSystem)
+            if self.options.coverageOptions.isEnabled, swiftCommandState.executionStatus != .failure {
+                try await processCodeCoverage(
+                    testProducts,
+                    swiftCommandState: swiftCommandState,
+                    buildSystem: buildSystem,
+                    formats: uniqueCoverageFormats,
+                    xcovArguments: self.options.coverageOptions.xcovArguments,
+                )
             }
         }
     }
@@ -583,21 +598,21 @@ public struct SwiftTestCommand: AsyncSwiftCommand {
                                  (options.testLibraryOptions.isExplicitlyEnabled(.swiftTesting, swiftCommandState: swiftCommandState) ||
                                   testEntryPointPath == nil)
 
-        let skipSpecifier = options.skippedTests(fileSystem: swiftCommandState.fileSystem)
+        let skipSpecifier = options.xctestSkippedSpecifier(fileSystem: swiftCommandState.fileSystem)
 
         var productsWithXCTests = Set<AbsolutePath>()
         if xctestEnabled {
             let xctestSuites = try await TestingSupport.getTestSuites(
                 in: testProducts,
                 swiftCommandState: swiftCommandState,
-                enableCodeCoverage: options.enableCodeCoverage,
+                enableCodeCoverage: options.coverageOptions.isEnabled,
                 shouldSkipBuilding: options.sharedOptions.shouldSkipBuilding,
                 experimentalTestOutput: options.enableExperimentalTestOutput,
                 sanitizers: globalOptions.build.sanitizers,
                 buildSystem: buildSystem
             )
             let matchingTests = try xctestSuites
-                .filteredTests(specifier: options.testCaseSpecifier)
+                .filteredTests(specifier: options.xctestFilterSpecifier)
                 .skippedTests(specifier: skipSpecifier)
             productsWithXCTests = Set(matchingTests.map(\.testProduct.bundlePath))
         }
@@ -670,6 +685,14 @@ public struct SwiftTestCommand: AsyncSwiftCommand {
             let commandLineArguments = CommandLine.arguments.dropFirst()
             var swiftTestingArgs = ["--testing-library", "swift-testing", "--enable-swift-testing"]
 
+            for pattern in options.filter {
+                swiftTestingArgs += ["--filter", pattern]
+            }
+
+            for pattern in options._testCaseSkip {
+                swiftTestingArgs += ["--skip", pattern]
+            }
+
             if let separatorIndex = commandLineArguments.firstIndex(of: "--") {
                 let offset = commandLineArguments.distance(from: commandLineArguments.startIndex, to: separatorIndex)
                 swiftTestingArgs += Array(commandLineArguments.dropFirst(offset + 1))
@@ -715,35 +738,166 @@ public struct SwiftTestCommand: AsyncSwiftCommand {
         library: TestingLibrary,
         buildSystem: any BuildSystem
     ) async throws -> [TestProductResult] {
+        // Each Swift Testing binary opens its output files (`--xunit-output`,
+        // `--event-stream-output-path`) with `fopen(path, "wb")`, which truncates any previous
+        // content. With multiple test products, the last product to run would wipe every prior
+        // product's output. Route each product's output to distinct per-product paths in a temp
+        // dir, then merge into the caller-specified path for the flag.
+        let mergeableOutputs = self.mergeableTestOutputs(library: library, swiftCommandState: swiftCommandState)
+
+        if testProducts.count > 1, !mergeableOutputs.isEmpty {
+            return try await withTemporaryDirectory(
+                prefix: "swiftpm-test-output-",
+                removeTreeOnDeinit: true,
+            ) { tempDir in
+                let perProductSources: [[AbsolutePath]] = mergeableOutputs.enumerated().map { _, output in
+                    testProducts.enumerated().map { productIndex, product in
+                        tempDir.appending(output.perProductFileName(productIndex, product.productName))
+                    }
+                }
+
+                var results: [TestProductResult] = []
+                for (index, product) in testProducts.enumerated() {
+                    let forwardedOutputs = mergeableOutputs.enumerated().map { outputIndex, output in
+                        ForwardedTestOutput(flag: output.flag, path: perProductSources[outputIndex][index])
+                    }
+                    let productResults = try await self.runTestProductsInSingleInvocation(
+                        [product],
+                        additionalArguments: additionalArguments,
+                        productsBuildParameters: productsBuildParameters,
+                        swiftCommandState: swiftCommandState,
+                        library: library,
+                        buildSystem: buildSystem,
+                        forwardedOutputs: forwardedOutputs,
+                    )
+                    results.append(contentsOf: productResults)
+                }
+                for (outputIndex, output) in mergeableOutputs.enumerated() {
+                    try output.merge(perProductSources[outputIndex], output.destination)
+                }
+                return results
+            }
+        }
+
+        return try await runTestProductsInSingleInvocation(
+            testProducts,
+            additionalArguments: additionalArguments,
+            productsBuildParameters: productsBuildParameters,
+            swiftCommandState: swiftCommandState,
+            library: library,
+            buildSystem: buildSystem,
+            forwardedOutputs: mergeableOutputs.map { ForwardedTestOutput(flag: $0.flag, path: $0.destination) },
+        )
+    }
+
+    /// An output flag SwiftPM rewrites and forwards to a single Swift Testing invocation.
+    private struct ForwardedTestOutput {
+        let flag: String
+        let path: AbsolutePath
+    }
+
+    /// A Swift Testing output whose per-product files must be routed to distinct paths and merged
+    /// into a single caller-specified destination.
+    ///
+    /// Swift Testing truncates each output file on open (`fopen(path, "wb")`), so when SwiftPM runs
+    /// one process per test product they cannot share a path. Each entry describes one such output:
+    /// the flag to forward, the destination to merge into, how to name each product's file, and how
+    /// to merge them.
+    private struct MergeableTestOutput {
+        /// The flag forwarded to Swift Testing
+        let flag: String
+        /// The caller-visible path the per-product outputs are merged into.
+        let destination: AbsolutePath
+        /// Builds the per-product file name for the given product index and name.
+        let perProductFileName: (_ index: Int, _ productName: String) -> String
+        /// Merges the per-product outputs into the destination.
+        let merge: (_ sources: [AbsolutePath], _ destination: AbsolutePath) throws -> Void
+    }
+
+    /// The mergeable outputs requested on the command line. Empty unless Swift Testing is in use
+    /// and an output path was requested.
+    ///
+    /// The formalized `--event-stream-output-path` and the legacy `--experimental-event-stream-output`
+    /// both bind to the same feature; the flag the user chose is preserved so it can be forwarded to
+    /// Swift Testing under the same name.
+    private func mergeableTestOutputs(
+        library: TestingLibrary,
+        swiftCommandState: SwiftCommandState,
+    ) -> [MergeableTestOutput] {
+        guard library == .swiftTesting else { return [] }
+
+        var outputs: [MergeableTestOutput] = []
+        if let xUnitOutput = options.xUnitOutput {
+            outputs.append(
+                MergeableTestOutput(
+                    flag: "--xunit-output",
+                    destination: swiftTestingXUnitDestinationPath(from: xUnitOutput, swiftCommandState: swiftCommandState),
+                    perProductFileName: { index, productName in "xunit-\(index)-\(productName).xml" },
+                    merge: { sources, destination in
+                        try XUnitXMLMerger.merge(sources: sources, into: destination, fileSystem: localFileSystem)
+                    },
+                )
+            )
+        }
+
+        // The formalized flag and the legacy experimental alias bind to the same feature; forward
+        // whichever the user specified.
+        let eventStreamOutput: (flag: String, path: AbsolutePath)?
+        if let path = options.testEventStreamOptions.eventStreamOutputPath {
+            eventStreamOutput = (flag: "--event-stream-output-path", path: path)
+        } else if let path = options.testEventStreamOptions.experimentalEventStreamOutputPath {
+            eventStreamOutput = (flag: "--experimental-event-stream-output", path: path)
+        } else {
+            eventStreamOutput = nil
+        }
+        if let eventStreamOutput {
+            outputs.append(
+                MergeableTestOutput(
+                    flag: eventStreamOutput.flag,
+                    destination: eventStreamOutput.path,
+                    perProductFileName: { index, productName in "event-stream-\(index)-\(productName).jsonl" },
+                    merge: { sources, destination in
+                        try FileContentsMerger.merge(sources: sources, into: destination, fileSystem: localFileSystem)
+                    },
+                )
+            )
+        }
+        return outputs
+    }
+
+    private func runTestProductsInSingleInvocation(
+        _ testProducts: [BuiltTestProduct],
+        additionalArguments: [String],
+        productsBuildParameters: BuildParameters,
+        swiftCommandState: SwiftCommandState,
+        library: TestingLibrary,
+        buildSystem: any BuildSystem,
+        forwardedOutputs: [ForwardedTestOutput],
+    ) async throws -> [TestProductResult] {
         // Pass through all arguments from the command line to Swift Testing.
         var additionalArguments = additionalArguments
         if library == .swiftTesting {
-            // Reconstruct the arguments list. If an xUnit path or maximum-repetition value was specified, remove it.
+            // Reconstruct the arguments list, dropping the output-path flags whose values SwiftPM
+            // rewrites per-product (both the `--flag value` and `--flag=value` forms), plus
+            // `--maximum-repetitions`. SwiftPM re-adds the ones it owns below with per-product-aware
+            // values.
+            let rewrittenFlags = Set(forwardedOutputs.map(\.flag))
             var commandLineArguments = [String]()
             var originalCommandLineArguments = CommandLine.arguments.dropFirst().makeIterator()
             while let arg = originalCommandLineArguments.next() {
-                if arg == "--xunit-output" || arg == "--maximum-repetitions" {
+                if arg == "--maximum-repetitions" || rewrittenFlags.contains(arg) {
                     _ = originalCommandLineArguments.next()
-                } else if arg.hasPrefix("--xunit-output=") {
-                    // Drop the combined form so it isn't passed through in addition to SPM's `--xunit-output`.
+                } else if rewrittenFlags.contains(where: { arg.hasPrefix("\($0)=") }) {
+                    // Drop the combined form so it isn't passed through in addition to SPM's own flag.
                 } else {
                     commandLineArguments.append(arg)
                 }
             }
             additionalArguments += commandLineArguments
 
-            if var xunitPath = options.xUnitOutput {
-                if options.testLibraryOptions.isEnabled(.xctest, swiftCommandState: swiftCommandState) {
-                    // You are running Swift Testing, XCTest is also running in this session, and an xUnit path
-                    // was specified. Make sure you don't stomp on XCTest's XML output by having Swift Testing
-                    // write to a different path.
-                    var xunitFileName = "\(xunitPath.basenameWithoutExt)-swift-testing"
-                    if let ext = xunitPath.extension {
-                        xunitFileName = "\(xunitFileName).\(ext)"
-                    }
-                    xunitPath = xunitPath.parentDirectory.appending(xunitFileName)
-                }
-                additionalArguments += ["--xunit-output", xunitPath.pathString]
+            // Re-add each rewritten output flag with its per-product-aware path.
+            for output in forwardedOutputs {
+                additionalArguments += [output.flag, output.path.pathString]
             }
 
             // Forward along --maximum-repetitions as --repetitions
@@ -775,11 +929,28 @@ public struct SwiftTestCommand: AsyncSwiftCommand {
         )
 
         // Run the tests and collect per-product results.
-        return runner.testPerProduct(outputHandler: {
+        return await runner.testPerProduct(outputHandler: {
             // command's result output goes on stdout
             // ie "swift test" should output to stdout
             print($0, terminator: "")
         })
+    }
+
+    private func swiftTestingXUnitDestinationPath(
+        from xUnitOutput: AbsolutePath,
+        swiftCommandState: SwiftCommandState,
+    ) -> AbsolutePath {
+        guard options.testLibraryOptions.isEnabled(.xctest, swiftCommandState: swiftCommandState) else {
+            return xUnitOutput
+        }
+        // You are running Swift Testing, XCTest is also running in this session, and an xUnit path
+        // was specified. Make sure you don't stomp on XCTest's XML output by having Swift Testing
+        // write to a different path.
+        var xunitFileName = "\(xUnitOutput.basenameWithoutExt)-swift-testing"
+        if let ext = xUnitOutput.extension {
+            xunitFileName = "\(xunitFileName).\(ext)"
+        }
+        return xUnitOutput.parentDirectory.appending(xunitFileName)
     }
 
     private static func handleTestOutput(productsBuildParameters: BuildParameters, packagePath: AbsolutePath, buildSystem: any BuildSystem) async throws {
@@ -818,8 +989,11 @@ public struct SwiftTestCommand: AsyncSwiftCommand {
     private func processCodeCoverage(
         _ testProducts: [BuiltTestProduct],
         swiftCommandState: SwiftCommandState,
-        buildSystem: any BuildSystem
+        buildSystem: any BuildSystem,
+        formats: [CoverageFormat],
+        xcovArguments: XcovArgumentCollection,
     ) async throws {
+        swiftCommandState.observabilityScope.emit(info: "Processing code coverage data...")
         let workspace = try swiftCommandState.getActiveWorkspace()
         let root = try swiftCommandState.getWorkspaceRoot()
         let rootManifests = try await workspace.loadRootManifests(
@@ -830,24 +1004,77 @@ public struct SwiftTestCommand: AsyncSwiftCommand {
             throw StringError("invalid manifests at \(root.packages)")
         }
 
-        // Merge all the profraw files to produce a single profdata file.
-        try await mergeCodeCovRawDataFiles(swiftCommandState: swiftCommandState, buildSystem: buildSystem)
-
+        // Compute code coverage prerequisites once so they aren't repeated per format.
         let (productsBuildParameters, _) = try swiftCommandState.buildParametersForTest(options: self.options)
-        for product in testProducts {
-            // Export the codecov data as JSON.
-            let jsonPath = try await buildSystem.codeCovPath(for: productsBuildParameters).appending(component: rootManifest.displayName + ".json")
-            try await exportCodeCovAsJSON(
-                to: jsonPath,
-                testBinary: product.coverageBinaryPath,
-                swiftCommandState: swiftCommandState,
-                buildSystem: buildSystem
-            )
+        let codeCovBaseDir = try await buildSystem.codeCovPath(for: productsBuildParameters)
+
+        // Merge all the profraw files to produce a single profdata file.
+        let profData = try await mergeCodeCovRawDataFiles(swiftCommandState: swiftCommandState, buildSystem: buildSystem)
+        var coverageReportData = [CoverageFormat: AbsolutePath]()
+        defer {
+            swiftCommandState.outputStream.send("Code coverage report:\n")
+            for (format, path) in coverageReportData {
+                swiftCommandState.outputStream.send("  - \(format.rawValue.uppercased()): \(path.pathString)\n")
+            }
+            swiftCommandState.outputStream.flush()
         }
+
+        for format in formats {
+            let coverageReportOutput = try self.getCoveragePath(
+                swiftCommandState,
+                format: format,
+                codeCovBaseDir: codeCovBaseDir,
+                rootManifestName: rootManifest.displayName,
+            )
+            let extraArgs = xcovArguments.getArguments(for: format)
+            let testBinaries = testProducts.map(\.coverageBinaryPath)
+            switch format {
+            case .json, .lcov:
+                    // Export the codecov data as JSON for all test binaries in a single invocation
+                    // so coverage is merged across products.
+                    let path = try await exportCodeCov(
+                        format: format,
+                        to: coverageReportOutput,
+                        testBinaries: testBinaries,
+                        swiftCommandState: swiftCommandState,
+                        extraArguments: extraArgs,
+                        fromFile: profData,
+                        productsBuildParameters: productsBuildParameters,
+                    )
+                    coverageReportData[format] = path
+                case .html:
+                    let toolchain = try swiftCommandState.getHostToolchain()
+                    let llvmCov = try toolchain.getLLVMCov()
+
+                    // Get all production source files from test targets
+                    let buildSystem = try await swiftCommandState.createBuildSystem()
+                    let packageGraph = try await buildSystem.getPackageGraph()
+
+                    let sourceFiles = try await coverageReportSourceFiles(
+                        testProducts: testProducts,
+                        packageGraph: packageGraph,
+                    )
+                    let coveragaHtmlReportPath = try await generateHtmlCoverageReport(
+                        llvmCovPath: llvmCov,
+                        fromFile: profData,
+                        desiredOutputPath: coverageReportOutput,
+                        testBinaries: testBinaries,
+                        sourceFiles: sourceFiles,
+                        withTitle: rootManifest.displayName,
+                        extraArguments: xcovArguments.getArguments(for: .html),
+                        observabilityScope: swiftCommandState.observabilityScope,
+                    )
+                    coverageReportData[format] = coveragaHtmlReportPath.appending("index.html")
+            }
+        }
+
     }
 
     /// Merges all the profraw profiles in the `codecoverage` directory into the `default.profdata` file.
-    private func mergeCodeCovRawDataFiles(swiftCommandState: SwiftCommandState, buildSystem: any BuildSystem) async throws {
+    private func mergeCodeCovRawDataFiles(
+        swiftCommandState: SwiftCommandState,
+        buildSystem: any BuildSystem,
+    ) async throws -> AbsolutePath {
         // Get the llvm-prof tool.
         let llvmProf = try swiftCommandState.getTargetToolchain().getLLVMProf()
 
@@ -864,39 +1091,160 @@ public struct SwiftTestCommand: AsyncSwiftCommand {
                 args.append(filePath.pathString)
             }
         }
-        args += ["-o", try await buildSystem.codeCovDataFile(for: productsBuildParameters).pathString]
-        try await AsyncProcess.checkNonZeroExit(arguments: args)
+
+        let codeCovDataFile = try await buildSystem.codeCovDataFile(for: productsBuildParameters)
+        args += ["-o", codeCovDataFile.pathString]
+        let mergeResult = try await Subprocess.run(
+            .path(FilePath(args[0])),
+            arguments: Subprocess.Arguments(Array(args.dropFirst())),
+            output: .discarded,
+            error: .string(limit: .max)
+        )
+        guard mergeResult.terminationStatus.isSuccess else {
+            throw CoverageError.llvmProfdataMergeFailed(output: mergeResult.standardError)
+        }
+        return codeCovDataFile
     }
 
     /// Exports profdata as a JSON file.
-    private func exportCodeCovAsJSON(
+    private func exportCodeCov(
+        format: CoverageFormat,
         to path: AbsolutePath,
-        testBinary: AbsolutePath,
+        testBinaries: [AbsolutePath],
         swiftCommandState: SwiftCommandState,
-        buildSystem: any BuildSystem
-    ) async throws {
+        extraArguments: [String],
+        fromFile profData: AbsolutePath,
+        productsBuildParameters: BuildParameters,
+    ) async throws -> AbsolutePath {
+        guard let primaryBinary = testBinaries.first else {
+            throw CoverageError.noTestBinariesSupplied(format: format)
+        }
+        let additionalBinaryArgs = testBinaries.dropFirst().flatMap { ["-object", $0.pathString] }
+
         // Export using the llvm-cov tool.
         let llvmCov = try swiftCommandState.getTargetToolchain().getLLVMCov()
-        let (productsBuildParameters, _) = try swiftCommandState.buildParametersForTest(options: self.options)
         let archArgs: [String] = if let arch = productsBuildParameters.triple.llvmCovArchArgument {
             ["--arch", "\(arch)"]
         } else {
             []
         }
-        let args = [
+        let formatArgs: [String]
+        switch format {
+        case .json:
+            formatArgs = ["--format=text"]
+        case .lcov:
+            formatArgs = ["--format=lcov"]
+        case .html:
+            fatalError("exportCodeCov does not support the .html format; use generateHtmlCoverageReport instead.")
+
+        }
+
+
+
+        var args: [String] = [
             llvmCov.pathString,
             "export",
-            "-instr-profile=\(try await buildSystem.codeCovDataFile(for: productsBuildParameters))",
-        ] + archArgs + [
-            testBinary.pathString,
+            "--instr-profile=\(profData.pathString)",
         ]
-        let result = try await AsyncProcess.popen(arguments: args)
+        args += formatArgs
+        args += extraArguments
+        args += archArgs
+        args += additionalBinaryArgs
+        args.append(primaryBinary.pathString)
 
-        if result.exitStatus != .terminated(code: 0) {
-            let output = try result.utf8Output() + result.utf8stderrOutput()
-            throw StringError("Unable to export code coverage:\n \(output)")
+        swiftCommandState.observabilityScope.emit(debug: "Calling \(format.rawValue.uppercased()): \(args.joined(separator: " "))")
+        let result = try await Subprocess.run(
+            .path(FilePath(args[0])),
+            arguments: Subprocess.Arguments(Array(args.dropFirst())),
+            output: .bytes(limit: .max),
+            error: .string(limit: .max)
+        )
+
+        if !result.terminationStatus.isSuccess {
+            let output = String(decoding: result.standardOutput, as: UTF8.self) + result.standardError
+            throw CoverageError.llvmCovFailed(format: format, output: output)
         }
-        try swiftCommandState.fileSystem.writeFileContents(path, bytes: ByteString(result.output.get()))
+        try swiftCommandState.fileSystem.writeFileContents(path, bytes: ByteString(result.standardOutput))
+        return path
+    }
+
+    /// Generates a code coverage HTML report.
+    package func generateHtmlCoverageReport(
+        llvmCovPath: AbsolutePath,
+        fromFile profData: AbsolutePath,
+        desiredOutputPath outputPath: AbsolutePath,
+        testBinaries: [AbsolutePath],
+        sourceFiles: [AbsolutePath],
+        withTitle title: String,
+        extraArguments: [String],
+        observabilityScope: ObservabilityScope,
+    ) async throws -> AbsolutePath {
+        guard let primaryBinary = testBinaries.first else {
+            throw CoverageError.noTestBinariesSupplied(format: .html)
+        }
+        let additionalBinaryArgs = testBinaries.dropFirst().flatMap { ["-object", $0.pathString] }
+
+        // Generate the HTML report.
+        if localFileSystem.exists(outputPath) {
+            try localFileSystem.removeFileTree(outputPath)
+        } else {
+            try localFileSystem.createDirectory(outputPath, recursive: true)
+        }
+
+
+        var args = [
+            llvmCovPath.pathString,
+            "show",
+            "--project-title=\(title) Coverage Report",
+            "--instr-profile=\(profData.pathString)",
+            "--output-dir=\(outputPath.pathString)",
+        ] + extraArguments + additionalBinaryArgs + [
+            // ensure we overide the format to HTML as that's what the user specified via
+            // the `swift test`` command line argument
+            "--format=html",
+            primaryBinary.pathString,
+        ]
+
+        // Add all the production source files of the test targets
+        args.append(contentsOf: sourceFiles.sorted().map { $0.pathString })
+
+        observabilityScope.emit(debug: "Calling HTML: \(args.joined(separator: " "))")
+        let result = try await Subprocess.run(
+            .path(FilePath(args[0])),
+            arguments: Subprocess.Arguments(Array(args.dropFirst())),
+            output: .string(limit: .max),
+            error: .string(limit: .max)
+        )
+
+        if !result.terminationStatus.isSuccess {
+            let output = result.standardOutput + result.standardError
+            throw CoverageError.llvmCovFailed(format: .html, output: output)
+        }
+
+        // the output put can be updated via the command arg file
+        return outputPath
+    }
+
+    /// Source files to include in the coverage report.
+    ///
+    /// Restricts llvm-cov's report to code the tests can meaningfully cover: `.executable`,
+    /// `.library`, and `.macro` modules from the root packages. `.test`, `.plugin`, `.snippet`,
+    /// `.binary`, and `.systemModule` targets are intentionally excluded — either untouched by
+    /// tests or without instrumentable sources. Package dependencies are also excluded so the
+    /// report stays scoped to the user's own code.
+    private func coverageReportSourceFiles(
+        testProducts: [BuiltTestProduct],
+        packageGraph: ModulesGraph,
+    ) async throws -> [AbsolutePath] {
+        let coverableKinds = Module.Kind.allCases.filter { $0.isCoverable }
+
+        var sourceFiles = Set<AbsolutePath>()
+        for package in packageGraph.rootPackages {
+            for module in package.modules where coverableKinds.contains(module.type) {
+                sourceFiles.formUnion(module.sources.paths)
+            }
+        }
+        return Array(sourceFiles)
     }
 
     /// Builds the "test" target if enabled in options.
@@ -926,7 +1274,7 @@ public struct SwiftTestCommand: AsyncSwiftCommand {
                 shouldRunInParallel: options.shouldRunInParallel,
                 numberOfWorkers: options.numberOfWorkers,
                 shouldListTests: options._deprecated_shouldListTests,
-                shouldPrintCodeCovPath: options.shouldPrintCodeCovPath
+                printCodeCovPathMode: options.coverageOptions.printPathMode,
             )
         }
 
@@ -964,7 +1312,7 @@ public struct SwiftTestCommand: AsyncSwiftCommand {
         shouldRunInParallel: Bool,
         numberOfWorkers: Int?,
         shouldListTests: Bool,
-        shouldPrintCodeCovPath: Bool
+        printCodeCovPathMode: CoveragePrintPathMode?
     ) throws {
         if configuration == .release {
             throw StringError("--debugger cannot be used with release configuration (debugging requires debug symbols)")
@@ -982,16 +1330,42 @@ public struct SwiftTestCommand: AsyncSwiftCommand {
             throw StringError("--debugger cannot be used with --list-tests (use 'swift test list' for listing tests)")
         }
 
-        if shouldPrintCodeCovPath {
-            throw StringError("--debugger cannot be used with --show-codecov-path (debugging session cannot show paths)")
+        guard printCodeCovPathMode == nil else {
+            throw StringError("--debugger cannot be used with --show-coverage-path (debugging session cannot show paths)")
         }
     }
 
     public init() {}
 }
 
+fileprivate extension Module.Kind {
+
+    var isCoverable: Bool {
+        switch self {
+        case .executable, .library, .macro, .plugin:
+            return true
+        case .test, .snippet, .binary, .systemModule, .prebuilt:
+            return false
+        }
+    }
+}
+
 extension SwiftTestCommand {
-    func printCodeCovPath(_ swiftCommandState: SwiftCommandState) async throws {
+    func printCodeCovPath(
+        _ swiftCommandState: SwiftCommandState,
+        formats: [CoverageFormat],
+        printMode: CoveragePrintPathMode,
+    ) async throws {
+        let data = try await self.getCodeCovOutputPaths(swiftCommandState, formats: formats, printMode: printMode)
+        print(data)
+    }
+
+    func getCodeCovOutputPaths(
+        _ swiftCommandState: SwiftCommandState,
+        formats: [CoverageFormat],
+        printMode: CoveragePrintPathMode,
+    ) async throws -> String {
+        // Load prerequisites once so we don't repeat expensive work per format.
         let workspace = try swiftCommandState.getActiveWorkspace()
         let root = try swiftCommandState.getWorkspaceRoot()
         let rootManifests = try await workspace.loadRootManifests(
@@ -1003,7 +1377,71 @@ extension SwiftTestCommand {
         }
         let (productsBuildParameters, _) = try swiftCommandState.buildParametersForTest(enableCodeCoverage: true)
         let buildSystem = try await swiftCommandState.createBuildSystem()
-        print(try await buildSystem.codeCovPath(for: productsBuildParameters).appending(component: rootManifest.displayName + ".json"))
+        let codeCovBaseDir = try await buildSystem.codeCovPath(for: productsBuildParameters)
+
+        var coverageData = [CoverageFormat : AbsolutePath]()
+        for format in formats {
+            coverageData[format] = try self.getCoveragePath(
+                swiftCommandState,
+                format: format,
+                codeCovBaseDir: codeCovBaseDir,
+                rootManifestName: rootManifest.displayName,
+            )
+        }
+
+        let data: Data
+        switch printMode {
+            case .json:
+                let coverageOutput = CoverageFormatOutput(data: coverageData)
+                let encoder = JSONEncoder.makeWithDefaults()
+                encoder.keyEncodingStrategy = .convertToSnakeCase
+                data = try encoder.encode(coverageOutput)
+            case .text:
+                // When there's only one format, don't show the key prefix
+                if formats.count == 1, let singlePath: Dictionary<CoverageFormat, AbsolutePath>.Values.Element = coverageData.values.first {
+                    data = Data("\(singlePath.pathString)".utf8)
+                } else {
+                    swiftCommandState.observabilityScope.emit(.showCoveragePathTextOutputWarning)
+                    let coverageOutput = CoverageFormatOutput(data: coverageData)
+                    var encoder = PlainTextEncoder()
+                    encoder.formattingOptions = [.prettyPrinted]
+                    data = try encoder.encode(coverageOutput)
+                }
+        }
+        return String(decoding: data, as: UTF8.self)
+    }
+
+    func getCoveragePath(
+        _ swiftCommandState: SwiftCommandState,
+        format: CoverageFormat,
+        codeCovBaseDir: AbsolutePath,
+        rootManifestName: String,
+    ) throws -> AbsolutePath {
+        let outputPath: AbsolutePath
+        switch format {
+            case .html:
+                let defaultPath = codeCovBaseDir.appending(component: "\(rootManifestName)-html")
+                let workspacePath = self.globalOptions.locations.packageDirectory ?? swiftCommandState.fileSystem.currentWorkingDirectory ?? AbsolutePath.root
+                do {
+                    let outputDirectory = try self.options.coverageOptions.xcovArguments.outputDirectory(
+                        for: .html,
+                        relativeTo: workspacePath,
+                    )
+                    if let outputDirectory = outputDirectory {
+                        outputPath = outputDirectory
+                    } else {
+                        swiftCommandState.observabilityScope.emit(warning: "Unable to determine output directory for \(format), using default path: \(defaultPath)")
+                        outputPath = defaultPath
+                    }
+                } catch {
+                    swiftCommandState.observabilityScope.emit(warning: "Encounter an issue (\(error)) determining the output directory for \(format), using default path: \(defaultPath).")
+                    outputPath = defaultPath
+                }
+
+        case .json, .lcov:
+            outputPath = codeCovBaseDir.appending(component: rootManifestName + ".\(format.rawValue.lowercased())")
+        }
+        return outputPath
     }
 }
 
@@ -1024,6 +1462,10 @@ fileprivate extension Triple {
 
 extension SwiftTestCommand {
     struct Last: AsyncSwiftCommand {
+        static let configuration = CommandConfiguration(
+            shouldDisplay: false
+            )
+
         @OptionGroup(visibility: .hidden)
         var globalOptions: GlobalOptions
 
@@ -1132,7 +1574,7 @@ extension SwiftTestCommand {
                     )
 
                     // Finally, run the tests.
-                    let result = runner.test(outputHandler: {
+                    let result = await runner.test(outputHandler: {
                         // command's result output goes on stdout
                         // ie "swift test" should output to stdout
                         print($0, terminator: "")
@@ -1206,7 +1648,7 @@ final class TestRunner {
     // The toolchain to use.
     private let toolchain: UserToolchain
 
-    private let testEnv: Environment
+    private let testEnv: Basics.Environment
 
     /// The `ObservabilityScope`  to emit diagnostics.
     private let observabilityScope: ObservabilityScope
@@ -1240,7 +1682,7 @@ final class TestRunner {
         additionalArguments: [String],
         cancellator: Cancellator,
         toolchain: UserToolchain,
-        testEnv: Environment,
+        testEnv: Basics.Environment,
         observabilityScope: ObservabilityScope,
         library: TestingLibrary
     ) {
@@ -1269,12 +1711,12 @@ final class TestRunner {
 
     /// Executes and returns the execution status. Prints the test output on standard streams if requested.
     /// - Returns: Result of spawning and running the test process, and the output stream result.
-    func test(outputHandler: @escaping @Sendable (String) -> Void) -> Result {
-        testPerProduct(outputHandler: outputHandler).map(\.result).reduce()
+    func test(outputHandler: @escaping @Sendable (String) -> Void) async -> Result {
+        await testPerProduct(outputHandler: outputHandler).map(\.result).reduce()
     }
 
     /// Executes and returns per-product results.
-    func testPerProduct(outputHandler: @escaping @Sendable (String) -> Void) -> [SwiftTestCommand.TestProductResult] {
+    func testPerProduct(outputHandler: @escaping @Sendable (String) -> Void) async -> [SwiftTestCommand.TestProductResult] {
         var results: [SwiftTestCommand.TestProductResult] = []
         for product in testProducts {
             let path: AbsolutePath
@@ -1284,7 +1726,7 @@ final class TestRunner {
             case .swiftTesting:
                 path = product.binaryPath
             }
-            results.append(.init(productName: product.productName, library: library, result: self.test(at: path, outputHandler: outputHandler)))
+            await results.append(.init(productName: product.productName, library: library, result: self.test(at: path, outputHandler: outputHandler)))
         }
         return results
     }
@@ -1327,40 +1769,49 @@ final class TestRunner {
         return args
     }
 
-    private func test(at path: AbsolutePath, outputHandler: @escaping @Sendable (String) -> Void) -> Result {
+    private func test(at path: AbsolutePath, outputHandler: @escaping @Sendable (String) -> Void) async -> Result {
         let testObservabilityScope = self.observabilityScope.makeChildScope(description: "running test at \(path)")
 
         do {
-            let outputHandler: @Sendable ([UInt8]) -> Void = { (bytes: [UInt8]) in
-                if let output = String(bytes: bytes, encoding: .utf8) {
-                    outputHandler(output)
+            let arguments = try args(forTestAt: path)
+            let subprocessEnv = Subprocess.Environment.custom(
+                Dictionary(uniqueKeysWithValues: self.testEnv.removingKeysInvalidForSubprocess.map {
+                    (Subprocess.Environment.Key(rawValue: $0.key.rawValue)!, $0.value)
+                })
+            )
+            let outcome = try await self.cancellator.withCancellable(name: arguments.joined(separator: " ")) {
+                try await Subprocess.run(
+                    .path(FilePath(arguments[0])),
+                    arguments: Subprocess.Arguments(Array(arguments.dropFirst())),
+                    environment: subprocessEnv,
+                    platformOptions: .cancellable,
+                    input: .none,
+                    output: .sequence,
+                    error: .combinedWithOutput
+                ) { execution in
+                    var decoder = UTF8StreamDecoder()
+                    for try await buffer in execution.standardOutput {
+                        outputHandler(decoder.decode(buffer.withUnsafeBytes { Array($0) }))
+                    }
+                    outputHandler(decoder.flush())
                 }
             }
-            let outputRedirection = AsyncProcess.OutputRedirection.stream(
-                stdout: outputHandler,
-                stderr: outputHandler
-            )
-            let arguments = try args(forTestAt: path)
-            let process = AsyncProcess(arguments: arguments, environment: self.testEnv, outputRedirection: outputRedirection)
-            guard let terminationKey = self.cancellator.register(process) else {
-                return .failure // terminating
-            }
-            defer { self.cancellator.deregister(terminationKey) }
-            try process.launch()
-            let result = try process.waitUntilExit()
-            switch result.exitStatus {
-            case .terminated(code: 0):
+            switch outcome.terminationStatus {
+            case .exited(0):
                 return .success
-            case .terminated(code: EXIT_NO_TESTS_FOUND) where library == .swiftTesting:
+            case .exited(TerminationStatus.Code(EXIT_NO_TESTS_FOUND)) where library == .swiftTesting:
                 return .noMatchingTests
             #if !os(Windows)
-            case .signalled(let signal) where ![SIGINT, SIGKILL, SIGTERM].contains(signal):
+            case .signaled(let signal) where ![SIGINT, SIGKILL, SIGTERM].contains(signal):
                 testObservabilityScope.emit(error: "Process '\(arguments.joined(separator: " "))' exited with unexpected signal code \(signal)")
                 return .failure
             #endif
             default:
                 return .failure
             }
+        } catch is Basics.CancellationError {
+            // The Cancellator is shutting down (e.g. Ctrl-C); that's not a test failure worth reporting.
+            return .failure
         } catch {
             testObservabilityScope.emit(error)
             return .failure
@@ -1368,6 +1819,23 @@ final class TestRunner {
     }
 }
 
+extension PlatformOptions {
+    /// Options for a child process run through `Cancellator.withCancellable`: its own process group, torn down
+    /// gracefully on cancellation. Keep in sync with `Sources/Basics/Concurrency/CancellablePlatformOptions.swift`.
+    fileprivate static var cancellable: PlatformOptions {
+        var options = PlatformOptions()
+        #if os(Windows)
+        options.createProcessGroup = true
+        options.teardownSequence = [.gracefulShutDown(toProcessGroup: true, allowedDurationToNextStep: .seconds(2))]
+        #else
+        options.processGroupID = 0
+        options.teardownSequence = [
+            .send(signal: .interrupt, toProcessGroup: true, allowedDurationToNextStep: .seconds(2)),
+        ]
+        #endif
+        return options
+    }
+}
 extension Collection where Element == TestRunner.Result {
     /// Reduce all results in this collection into a single result.
     func reduce() -> Element {
@@ -1393,12 +1861,6 @@ final class ParallelTestRunner {
 
     /// Path to XCTest binaries.
     private let bundlePaths: [AbsolutePath]
-
-    /// The queue containing list of tests to run (producer).
-    private let pendingTests = SynchronizedQueue<UnitTest?>()
-
-    /// The queue containing tests which are finished running.
-    private let finishedTests = SynchronizedQueue<TestResult?>()
 
     /// Instance of a terminal progress animation.
     private let progressAnimation: ProgressAnimationProtocol
@@ -1482,20 +1944,30 @@ final class ParallelTestRunner {
         progressAnimation.update(step: numCurrentTest, total: numTests, text: "Testing \(test.specifier)")
     }
 
-    private func enqueueTests(_ tests: [UnitTest]) throws {
-        // Enqueue all the tests.
-        for test in tests {
-            pendingTests.enqueue(test)
-        }
-        self.numTests = tests.count
-        self.numCurrentTest = 0
-        // Enqueue the sentinels, we stop a thread when it encounters a sentinel in the queue.
-        for _ in 0..<numJobs {
-            pendingTests.enqueue(nil)
-        }
+    /// Runs a single test in its own `TestRunner` and reports the result.
+    private func runTest(_ test: UnitTest, testEnv: Basics.Environment) async -> TestResult {
+        let additionalArguments = TestRunner.xctestArguments(forTestSpecifiers: CollectionOfOne(test.specifier))
+        let testRunner = TestRunner(
+            testProducts: [test.testProduct],
+            additionalArguments: additionalArguments,
+            cancellator: self.cancellator,
+            toolchain: self.toolchain,
+            testEnv: testEnv,
+            observabilityScope: self.observabilityScope,
+            library: .xctest // swift-testing does not use ParallelTestRunner
+        )
+        let output = ThreadSafeBox<String>("")
+        let start = DispatchTime.now()
+        let result = await testRunner.test(outputHandler: { _output in output.append(_output) })
+        return TestResult(
+            unitTest: test,
+            output: output.get(),
+            success: result != .failure,
+            duration: start.distance(to: .now())
+        )
     }
 
-    /// Executes the tests spawning parallel workers. Blocks calling thread until all workers are finished.
+    /// Executes the tests, running up to `numJobs` of them concurrently. Returns when all tests have finished.
     func run(_ tests: [UnitTest]) async throws -> [TestResult] {
         assert(!tests.isEmpty, "There should be at least one test to execute.")
 
@@ -1509,68 +1981,37 @@ final class ParallelTestRunner {
             buildSystem: self.buildSystem
         )
 
-        // Enqueue all the tests.
-        try enqueueTests(tests)
-
-        // Create the worker threads.
-        let workers: [Thread] = (0..<numJobs).map({ _ in
-            let thread = Thread {
-                // Dequeue a specifier and run it till we encounter nil.
-                while let test = self.pendingTests.dequeue() {
-                    let additionalArguments = TestRunner.xctestArguments(forTestSpecifiers: CollectionOfOne(test.specifier))
-                    let testRunner = TestRunner(
-                        testProducts: [test.testProduct],
-                        additionalArguments: additionalArguments,
-                        cancellator: self.cancellator,
-                        toolchain: self.toolchain,
-                        testEnv: testEnv,
-                        observabilityScope: self.observabilityScope,
-                        library: .xctest // swift-testing does not use ParallelTestRunner
-                    )
-                    let output = ThreadSafeBox<String>("")
-                    let start = DispatchTime.now()
-                    let result = testRunner.test(outputHandler: { _output in output.append(_output) })
-                    let duration = start.distance(to: .now())
-                    if result == .failure {
-                        self.ranSuccessfully = false
-                    }
-                    self.finishedTests.enqueue(TestResult(
-                        unitTest: test,
-                        output: output.get(),
-                        success: result != .failure,
-                        duration: duration
-                    ))
-                }
-            }
-            thread.start()
-            return thread
-        })
+        self.numTests = tests.count
+        self.numCurrentTest = 0
 
         // List of processed tests.
-        let processedTests = ThreadSafeArrayStore<TestResult>()
+        var processedTests: [TestResult] = []
 
-        // Report (consume) the tests which have finished running.
-        while let result = finishedTests.dequeue() {
-            updateProgress(for: result.unitTest)
-
-            // Store the result.
-            processedTests.append(result)
-
-            // We can't enqueue a sentinel into finished tests queue because we won't know
-            // which test is last one so exit this when all the tests have finished running.
-            if numCurrentTest == numTests {
-                break
+        // Keep `numJobs` tests in flight: start that many, then start another each time one finishes. Reporting
+        // (consuming) the finished tests here also keeps the progress updates on a single task.
+        await withTaskGroup(of: TestResult.self) { group in
+            var remaining = tests.makeIterator()
+            for _ in 0..<self.numJobs {
+                guard let test = remaining.next() else { break }
+                group.addTask { await self.runTest(test, testEnv: testEnv) }
+            }
+            while let result = await group.next() {
+                self.updateProgress(for: result.unitTest)
+                if !result.success {
+                    self.ranSuccessfully = false
+                }
+                processedTests.append(result)
+                if let test = remaining.next() {
+                    group.addTask { await self.runTest(test, testEnv: testEnv) }
+                }
             }
         }
 
-        // Wait till all threads finish execution.
-        workers.forEach { $0.join() }
-
         // Report the completion.
-        progressAnimation.complete(success: processedTests.get().contains(where: { !$0.success }))
+        progressAnimation.complete(success: processedTests.contains(where: { !$0.success }))
 
         // Print test results.
-        for test in processedTests.get() {
+        for test in processedTests {
             if (!test.success || shouldOutputSuccess) && !productsBuildParameters.testingParameters.experimentalTestOutput {
                 // command's result output goes on stdout
                 // ie "swift test" should output to stdout
@@ -1578,7 +2019,7 @@ final class ParallelTestRunner {
             }
         }
 
-        return processedTests.get()
+        return processedTests
     }
 }
 
@@ -1678,7 +2119,7 @@ fileprivate extension Dictionary where Key == BuiltTestProduct, Value == [TestSu
     }
 
     /// Return tests matching the provided specifier
-    func filteredTests(specifier: TestCaseSpecifier) throws -> [UnitTest] {
+    func filteredTests(specifier: XCTestCaseSpecifier) throws -> [UnitTest] {
         switch specifier {
         case .none:
             return allTests
@@ -1699,7 +2140,7 @@ fileprivate extension Dictionary where Key == BuiltTestProduct, Value == [TestSu
 
 fileprivate extension Array where Element == UnitTest {
     /// Skip tests matching the provided specifier
-    func skippedTests(specifier: TestCaseSpecifier) throws -> [UnitTest] {
+    func skippedTests(specifier: XCTestCaseSpecifier) throws -> [UnitTest] {
         switch specifier {
         case .none:
             return self
@@ -1815,7 +2256,7 @@ extension SwiftCommandState {
         options: TestCommandOptions
     ) throws -> (productsBuildParameters: BuildParameters, toolsBuildParameters: BuildParameters) {
         try self.buildParametersForTest(
-            enableCodeCoverage: options.enableCodeCoverage,
+            enableCodeCoverage: options.coverageOptions.isEnabled,
             enableTestability: options.enableTestableImports,
             shouldSkipBuilding: options.sharedOptions.shouldSkipBuilding,
             experimentalTestOutput: options.enableExperimentalTestOutput
@@ -1823,20 +2264,65 @@ extension SwiftCommandState {
     }
 }
 
+extension XCTestCaseSpecifier {
+    /// Normalizes filter/skip arguments for XCTest, which only understands test ID patterns.
+    ///
+    /// `id:foo` and bare `foo` match a test ID, so the prefix is stripped and applied normally. Any other prefix
+    /// (e.g. `tag:`) is a Swift Testing-only concept no XCTest can match.
+    func normalizedForXCTest() -> XCTestCaseSpecifier {
+        switch self {
+        case .none, .specific:
+            return self
+        case .regex(let array):
+            // Encountering _any_ prefix other than `id:` (such as `tag:`) means that no XCTest test could match
+            // against it (because, for example, it's impossible for an XCTest to have a tag). Functionally, this means
+            // that if we encounter any such filters, we automatically know that we shouldn't run any XCTests. We
+            // represent this by returning `.regex([])` which no XCTest matches.
+            var normalizedPatterns = [String]()
+            for pattern in array {
+                guard let stripped = Self.strippedIDPatternForXCTest(pattern) else {
+                    return .regex([])
+                }
+                normalizedPatterns.append(stripped)
+            }
+            return .regex(normalizedPatterns)
+        case .skip(let array):
+            let normalizedPatterns = array.compactMap(Self.strippedIDPatternForXCTest(_:))
+            if normalizedPatterns.isEmpty { return .none }
+            return .skip(normalizedPatterns)
+        }
+    }
+
+    /// The XCTest ID pattern for `pattern` (stripping any `id:` prefix), or `nil` if it carries a
+    /// non-`id:` prefix that XCTest can never match.
+    private static func strippedIDPatternForXCTest(_ pattern: String) -> String? {
+        let idPrefix = #/^id:/#
+        let genericTagPrefix = #/^[a-zA-Z]+:/#
+        if pattern.contains(idPrefix) {
+            return String(pattern.trimmingPrefix(idPrefix))
+        } else if pattern.contains(genericTagPrefix) {
+            return nil
+        } else {
+            return pattern
+        }
+    }
+}
+
 extension TestCommandOptions {
-    func skippedTests(fileSystem: FileSystem) -> TestCaseSpecifier {
+    /// Returns the specifier used for skipping tests, normalized for XCTest.
+    func xctestSkippedSpecifier(fileSystem: FileSystem) -> XCTestCaseSpecifier {
         // TODO: Remove this once the environment variable is no longer used.
         if let override = skippedTestsOverride(fileSystem: fileSystem) {
-            return override
+            return override.normalizedForXCTest()
         }
 
         return self._testCaseSkip.isEmpty
             ? .none
-            : .skip(self._testCaseSkip)
+            : .skip(self._testCaseSkip).normalizedForXCTest()
     }
 
     /// Returns the test case specifier if overridden in the environment.
-    private func skippedTestsOverride(fileSystem: FileSystem) -> TestCaseSpecifier? {
+    private func skippedTestsOverride(fileSystem: FileSystem) -> XCTestCaseSpecifier? {
         guard let override = Environment.current["_SWIFTPM_SKIP_TESTS_LIST"] else {
             return nil
         }
@@ -1860,9 +2346,15 @@ extension TestCommandOptions {
     }
 }
 
-private extension Basics.Diagnostic {
+package extension Basics.Diagnostic {
     static var noMatchingTests: Self {
         .warning("No matching test cases were run")
+    }
+
+    static var showCoveragePathTextOutputWarning: Self {
+        .warning(
+            "The contents of this output are subject to change in the future. Use `--show-coverage-path json` if the output is required in a script."
+        )
     }
 }
 
@@ -1877,7 +2369,7 @@ private var EXIT_NO_TESTS_FOUND: CInt {
 #if os(macOS) || os(Linux) || canImport(Android) || os(FreeBSD)
     EX_UNAVAILABLE
 #elseif os(Windows)
-    ERROR_NOT_FOUND
+    CInt(ERROR_NOT_FOUND)
 #else
 #warning("Platform-specific implementation missing: value for EXIT_NO_TESTS_FOUND unavailable")
     return 2 // We're assuming that EXIT_SUCCESS = 0 and EXIT_FAILURE = 1.

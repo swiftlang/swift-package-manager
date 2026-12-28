@@ -36,6 +36,7 @@ fileprivate var downloadURL = URL("\(registryURL)/\(identity.registry!.scope)/\(
 fileprivate var identifiersURL = URL("\(registryURL)/identifiers?url=\(packageURL.absoluteString)")
 fileprivate var publishURL = URL("\(registryURL)/\(identity.registry!.scope)/\(identity.registry!.name)/\(version)")
 fileprivate var availabilityURL = URL("\(registryURL)/availability")
+fileprivate var searchURL = URL("\(registryURL)/search?q=foo&limit=20&offset=0")
 
 @Suite("Package Metadata") struct PackageMetadata {
     @Test func getPackageMetadata() async throws {
@@ -203,6 +204,61 @@ fileprivate var availabilityURL = URL("\(registryURL)/availability")
         ])
     }
 
+    @Test(arguments: [
+        URL("https://attacker.example.com/mona/LinkedList?page=2"),
+        URL("http://packages.example.com/mona/LinkedList?page=2"),
+        URL("https://packages.example.com:8443/mona/LinkedList?page=2"),
+    ])
+    func getPackageMetadataPaginatedRejectsCrossOriginNextPage(nextPageURL: URL) async throws {
+        let handler: HTTPClient.Implementation = { request, _ in
+            let data: Data
+            var headers: [HTTPClientHeaders.Item] = []
+            switch request.url {
+            case releasesURL:
+                data = #"{ "releases": { "1.1.1": {} } }"#.data(using: .utf8)!
+                headers.append(.init(name: "Link", value: "<\(nextPageURL)>; rel=\"next\""))
+            case nextPageURL:
+                Issue.record("followed cross-origin next page, Authorization: \(request.headers.get("Authorization"))")
+                data = #"{ "releases": {} }"#.data(using: .utf8)!
+            default:
+                throw StringError("unexpected url \(request.url)")
+            }
+            return .init(
+                statusCode: 200,
+                headers: .init(headers + [
+                    .init(name: "Content-Length", value: "\(data.count)"),
+                    .init(name: "Content-Type", value: "application/json"),
+                    .init(name: "Content-Version", value: "1"),
+                ]),
+                body: data
+            )
+        }
+
+        var configuration = RegistryConfiguration()
+        configuration.defaultRegistry = Registry(url: registryURL, supportsAvailability: false)
+        let registryClient = makeRegistryClient(
+            configuration: configuration,
+            httpClient: HTTPClient(implementation: handler),
+            authorizationProvider: TestProvider(map: [
+                registryURL.host!: ("user", "registry-secret"),
+                "attacker.example.com": ("user", "other-secret"),
+            ])
+        )
+
+        await #expect {
+            try await registryClient.getPackageMetadata(package: identity)
+        } throws: { error in
+            if case RegistryError.failedRetrievingReleases(
+                registry: configuration.defaultRegistry!,
+                package: identity,
+                error: RegistryError.invalidURL(nextPageURL)
+            ) = error {
+                return true
+            }
+            return false
+        }
+    }
+
     @Test func getPackageMetadataPaginatedCancellation() async throws {
         let releasesURLPage2 = URL("\(registryURL)/\(identity.registry!.scope)/\(identity.registry!.name)?page=2")
 
@@ -310,7 +366,7 @@ fileprivate var availabilityURL = URL("\(registryURL)/availability")
         let serverErrorHandler = ServerErrorHandler(
             method: .get,
             url: releasesURL,
-            errorCode: Int.random(in: 405 ..< 500),
+            errorCode: Int.random(in: 430 ..< 500),
             errorDescription: UUID().uuidString
         )
 
@@ -593,7 +649,7 @@ fileprivate var availabilityURL = URL("\(registryURL)/availability")
         let serverErrorHandler = ServerErrorHandler(
             method: .get,
             url: releaseURL,
-            errorCode: Int.random(in: 405 ..< 500),
+            errorCode: Int.random(in: 430 ..< 500),
             errorDescription: UUID().uuidString
         )
 
@@ -770,6 +826,80 @@ fileprivate var availabilityURL = URL("\(registryURL)/availability")
             )
         }
         assert(availableManifestsSync)
+    }
+
+    @Test func availableManifestsOptionalContentVersion() async throws {
+        let checksumAlgorithm: HashAlgorithm = MockHashAlgorithm()
+        let checksum = checksumAlgorithm.hash(emptyZipFile).hexadecimalRepresentation
+
+        let defaultManifest = """
+        // swift-tools-version:5.5
+        import PackageDescription
+
+        let package = Package(name: "LinkedList")
+        """
+
+        let handler: HTTPClient.Implementation = { request, _ in
+            switch (request.method, request.url) {
+            case (.get, metadataURL):
+                let data = """
+                {
+                    "id": "\(identity)",
+                    "version": "\(version)",
+                    "resources": [
+                        {
+                            "name": "source-archive",
+                            "type": "application/zip",
+                            "checksum": "\(checksum)"
+                        }
+                    ]
+                }
+                """.data(using: .utf8)!
+
+                return .init(
+                    statusCode: 200,
+                    headers: .init([
+                        .init(name: "Content-Length", value: "\(data.count)"),
+                        .init(name: "Content-Type", value: "application/json"),
+                        .init(name: "Content-Version", value: "1"),
+                    ]),
+                    body: data
+                )
+            case (.get, manifestURL):
+                let defaultManifestData = Data(defaultManifest.utf8)
+
+                return .init(
+                    statusCode: 200,
+                    headers: .init([
+                        .init(name: "Content-Length", value: "\(defaultManifestData.count)"),
+                        .init(name: "Content-Type", value: "text/x-swift"),
+                        // Omit `Content-Version` header
+                    ]),
+                    body: defaultManifestData
+                )
+            default:
+                throw StringError("method and url should match")
+            }
+        }
+
+        let httpClient = HTTPClient(implementation: handler)
+        var configuration = RegistryConfiguration()
+        configuration.defaultRegistry = Registry(url: registryURL, supportsAvailability: false)
+        configuration.security = .testDefault
+
+        let registryClient = makeRegistryClient(
+            configuration: configuration,
+            httpClient: httpClient,
+            checksumAlgorithm: checksumAlgorithm
+        )
+
+        let availableManifests = try await registryClient.getAvailableManifests(
+            package: identity,
+            version: version,
+            observabilityScope: ObservabilitySystem.NOOP
+        )
+        #expect(availableManifests["Package.swift"]?.toolsVersion == .v5_5)
+        #expect(availableManifests["Package.swift"]?.content == defaultManifest)
     }
 
     @Test func availableManifestsMatchingChecksumInStorage() async throws {
@@ -1228,7 +1358,7 @@ fileprivate var availabilityURL = URL("\(registryURL)/availability")
         let serverErrorHandler = ServerErrorHandler(
             method: .get,
             url: manifestURL,
-            errorCode: Int.random(in: 405 ..< 500),
+            errorCode: Int.random(in: 430 ..< 500),
             errorDescription: UUID().uuidString
         )
 
@@ -1422,6 +1552,77 @@ fileprivate var availabilityURL = URL("\(registryURL)/availability")
             let parsedToolsVersion = try ToolsVersionParser.parse(utf8String: manifestSync)
             #expect(parsedToolsVersion == expectedToolsVersion)
         }
+    }
+
+    @Test func getManifestContentPromptsOnceForUnsignedVersion() async throws {
+        let checksumAlgorithm: HashAlgorithm = MockHashAlgorithm()
+        let checksum = checksumAlgorithm.hash(emptyZipFile).hexadecimalRepresentation
+
+        let handler: HTTPClient.Implementation = { request, _ in
+            switch (request.method, request.url) {
+            case (.get, metadataURL):
+                let data = """
+                {
+                    "id": "\(identity)",
+                    "version": "\(version)",
+                    "resources": [
+                        {
+                            "name": "source-archive",
+                            "type": "application/zip",
+                            "checksum": "\(checksum)"
+                        }
+                    ]
+                }
+                """.data(using: .utf8)!
+
+                return .init(
+                    statusCode: 200,
+                    headers: .init([
+                        .init(name: "Content-Length", value: "\(data.count)"),
+                        .init(name: "Content-Type", value: "application/json"),
+                        .init(name: "Content-Version", value: "1"),
+                    ]),
+                    body: data
+                )
+            case (.get, manifestURL):
+                let data = Data(manifestContent(toolsVersion: .none).utf8)
+
+                return .init(
+                    statusCode: 200,
+                    headers: .init([
+                        .init(name: "Content-Length", value: "\(data.count)"),
+                        .init(name: "Content-Type", value: "text/x-swift"),
+                        .init(name: "Content-Version", value: "1"),
+                    ]),
+                    body: data
+                )
+            default:
+                throw StringError("method and url should match")
+            }
+        }
+
+        var configuration = RegistryConfiguration()
+        configuration.defaultRegistry = Registry(url: registryURL, supportsAvailability: false)
+        configuration.security = .testDefault
+        configuration.security?.default.signing?.onUnsigned = .prompt
+
+        let delegate = CountingRegistryClientDelegate()
+        let registryClient = makeRegistryClient(
+            configuration: configuration,
+            httpClient: HTTPClient(implementation: handler),
+            checksumAlgorithm: checksumAlgorithm,
+            delegate: delegate
+        )
+
+        for _ in 0..<2 {
+            _ = try await registryClient.getManifestContent(
+                package: identity,
+                version: version,
+                customToolsVersion: .none
+            )
+        }
+
+        #expect(delegate.onUnsignedCount.get() == 1)
     }
 
     @Test(arguments: [
@@ -1941,7 +2142,7 @@ fileprivate var availabilityURL = URL("\(registryURL)/availability")
         let serverErrorHandler = ServerErrorHandler(
             method: .get,
             url: manifestURL,
-            errorCode: Int.random(in: 405 ..< 500),
+            errorCode: Int.random(in: 430 ..< 500),
             errorDescription: UUID().uuidString
         )
 
@@ -2418,6 +2619,7 @@ fileprivate var availabilityURL = URL("\(registryURL)/availability")
 
         // download did not succeed so directory does not exist
         #expect(!fileSystem.exists(path))
+        #expect(!fileSystem.exists(path.appending(extension: "zip")))
     }
 
     @Test func sourceArchiveNonMatchingChecksumInStorage_fingerprintChecking_warn() async throws {
@@ -2850,7 +3052,7 @@ fileprivate var availabilityURL = URL("\(registryURL)/availability")
         let serverErrorHandler = ServerErrorHandler(
             method: .get,
             url: downloadURL,
-            errorCode: Int.random(in: 405 ..< 500),
+            errorCode: Int.random(in: 430 ..< 500),
             errorDescription: UUID().uuidString
         )
 
@@ -3162,7 +3364,7 @@ fileprivate var availabilityURL = URL("\(registryURL)/availability")
         let serverErrorHandler = ServerErrorHandler(
             method: .get,
             url: identifiersURL,
-            errorCode: Int.random(in: 405 ..< 500), // avoid 404 since it is not considered an error
+            errorCode: Int.random(in: 430 ..< 500), // avoid 404 since it is not considered an error
             errorDescription: UUID().uuidString
         )
 
@@ -3616,6 +3818,41 @@ fileprivate var availabilityURL = URL("\(registryURL)/availability")
         }
     }
 
+    @Test func publishIsNotRetried() async throws {
+        let counter = SendableBox(0)
+        let handler: HTTPClient.Implementation = { _, _ in
+            await counter.increment()
+            throw URLError(.timedOut)
+        }
+
+        try await withTemporaryDirectory { temporaryDirectory in
+            let archivePath = temporaryDirectory.appending("\(identity)-\(version).zip")
+            try localFileSystem.writeFileContents(archivePath, string: UUID().uuidString)
+
+            var configuration = RegistryConfiguration()
+            configuration.defaultRegistry = Registry(url: registryURL, supportsAvailability: false)
+            let registryClient = makeRegistryClient(
+                configuration: configuration,
+                httpClient: HTTPClient(implementation: handler)
+            )
+
+            await #expect(throws: (any Error).self) {
+                try await registryClient.publish(
+                    registryURL: registryURL,
+                    packageIdentity: identity,
+                    packageVersion: version,
+                    packageArchive: archivePath,
+                    packageMetadata: .none,
+                    signature: .none,
+                    metadataSignature: .none,
+                    signatureFormat: .none,
+                    fileSystem: localFileSystem
+                )
+            }
+        }
+        #expect(await counter.value == 1)
+    }
+
     @Test func publishAsync() async throws {
         let expectedLocation =
         URL("https://\(registryURL)/status\(identity.registry!.scope)/\(identity.registry!.name)/\(version)")
@@ -3930,7 +4167,7 @@ fileprivate var availabilityURL = URL("\(registryURL)/availability")
         let serverErrorHandler = ServerErrorHandler(
             method: .put,
             url: publishURL,
-            errorCode: Int.random(in: 405 ..< 500),
+            errorCode: Int.random(in: 430 ..< 500),
             errorDescription: UUID().uuidString
         )
 
@@ -4068,7 +4305,7 @@ fileprivate var availabilityURL = URL("\(registryURL)/availability")
         )
 
         let status = try await registryClient.checkAvailability(registry: registry)
-        #expect(status == .available)
+        #expect(status == .available())
 
         let syncStatus = try await withCheckedThrowingContinuation { continuation in
             registryClient.checkAvailability(
@@ -4078,7 +4315,7 @@ fileprivate var availabilityURL = URL("\(registryURL)/availability")
                 completion: { continuation.resume(with: $0) }
             )
         }
-        #expect(syncStatus == .available)
+        #expect(syncStatus == .available())
     }
 
     @Test func handleNotAvailable() async throws {
@@ -4230,6 +4467,355 @@ fileprivate var availabilityURL = URL("\(registryURL)/availability")
             #expect(count == 1)
         }
     }
+
+    @Test(arguments: [
+        (error: StringError("transport error") as any Error & Sendable, cached: true),
+        (error: _Concurrency.CancellationError(), cached: false),
+    ])
+    func withAvailabilityCheckFailureCaching(error: any Error & Sendable, cached: Bool) async throws {
+        let counter = SendableBox(0)
+        let handler: HTTPClient.Implementation = { request, _ in
+            await counter.increment()
+            switch (request.method, request.url) {
+            case (.get, availabilityURL):
+                if await counter.value == 1 {
+                    throw error
+                }
+                return .okay()
+            default:
+                throw StringError("method and url should match")
+            }
+        }
+
+        let registry = Registry(url: registryURL, supportsAvailability: true)
+        let registryClient = makeRegistryClient(
+            configuration: .init(),
+            httpClient: HTTPClient(implementation: handler)
+        )
+        let check = {
+            try await registryClient.withAvailabilityCheck(
+                registry: registry,
+                observabilityScope: ObservabilitySystem.NOOP
+            )
+        }
+
+        await #expect(throws: (any Error).self) { try await check() }
+
+        if cached {
+            await #expect(throws: (any Error).self) { try await check() }
+        } else {
+            try await check()
+        }
+        let count = await counter.value
+        #expect(count == (cached ? 1 : 2))
+    }
+}
+
+@Suite("Registry Capabilities") struct RegistryCapabilities {
+    private static func okJSON(_ body: String) -> HTTPClient.Response {
+        .init(
+            statusCode: 200,
+            headers: .init([
+                .init(name: "Content-Type", value: "application/json"),
+            ]),
+            body: Data(body.utf8)
+        )
+    }
+
+    @Test func discoversAdvertisedCapability() async throws {
+        let handler: HTTPClient.Implementation = { request, _ in
+            switch (request.method, request.url) {
+            case (.get, availabilityURL):
+                return Self.okJSON(#"{"capabilities":{"search":{}}}"#)
+            default:
+                throw StringError("method and url should match")
+            }
+        }
+
+        let registry = Registry(url: registryURL, supportsAvailability: true)
+        let registryClient = makeRegistryClient(
+            configuration: .init(),
+            httpClient: HTTPClient(implementation: handler)
+        )
+
+        let capabilities = try await registryClient.withAvailabilityCheck(
+            registry: registry,
+            requiring: .search,
+            observabilityScope: ObservabilitySystem.NOOP
+        )
+        #expect(capabilities == ["search"])
+    }
+
+    @Test func missingCapabilityThrows() async throws {
+        let handler: HTTPClient.Implementation = { request, _ in
+            switch (request.method, request.url) {
+            case (.get, availabilityURL):
+                return Self.okJSON(#"{"capabilities":{"publish":{}}}"#)
+            default:
+                throw StringError("method and url should match")
+            }
+        }
+
+        let registry = Registry(url: registryURL, supportsAvailability: true)
+        let registryClient = makeRegistryClient(
+            configuration: .init(),
+            httpClient: HTTPClient(implementation: handler)
+        )
+
+        await #expect {
+            try await registryClient.withAvailabilityCheck(
+                registry: registry,
+                requiring: .search,
+                observabilityScope: ObservabilitySystem.NOOP
+            )
+        } throws: { error in
+            guard case RegistryError.capabilityNotSupported(_, let capability) = error else { return false }
+            return capability == .search
+        }
+    }
+
+    @Test func emptyBodyHasNoCapabilities() async throws {
+        let handler: HTTPClient.Implementation = { request, _ in
+            switch (request.method, request.url) {
+            case (.get, availabilityURL):
+                return .okay()
+            default:
+                throw StringError("method and url should match")
+            }
+        }
+
+        let registry = Registry(url: registryURL, supportsAvailability: true)
+        let registryClient = makeRegistryClient(
+            configuration: .init(),
+            httpClient: HTTPClient(implementation: handler)
+        )
+
+        let capabilities = try await registryClient.withAvailabilityCheck(
+            registry: registry,
+            observabilityScope: ObservabilitySystem.NOOP
+        )
+        #expect(capabilities.isEmpty)
+
+        await #expect {
+            try await registryClient.withAvailabilityCheck(
+                registry: registry,
+                requiring: .search,
+                observabilityScope: ObservabilitySystem.NOOP
+            )
+        } throws: { error in
+            if case RegistryError.capabilityNotSupported = error { return true }
+            return false
+        }
+    }
+
+    @Test func registryWithoutAvailabilityFailsCapabilityRequirement() async throws {
+        let handler: HTTPClient.Implementation = { _, _ in
+            throw StringError("availability check should not be issued")
+        }
+        let registry = Registry(url: registryURL, supportsAvailability: false)
+        let registryClient = makeRegistryClient(
+            configuration: .init(),
+            httpClient: HTTPClient(implementation: handler)
+        )
+
+        await #expect {
+            try await registryClient.withAvailabilityCheck(
+                registry: registry,
+                requiring: .search,
+                observabilityScope: ObservabilitySystem.NOOP
+            )
+        } throws: { error in
+            if case RegistryError.capabilityNotSupported = error { return true }
+            return false
+        }
+    }
+}
+
+@Suite("Registry Search") struct RegistrySearch {
+    private static let searchBody = #"""
+    {
+        "results": [
+            {
+                "identity": "mona.LinkedList",
+                "summary": "One thing links to another.",
+                "latestVersion": "1.1.1",
+                "author": "Mona Lisa Octocat",
+                "licenseURL": "https://example.com/LICENSE",
+                "url": "https://packages.example.com/mona/LinkedList"
+            }
+        ],
+        "total": 1,
+        "offset": 0,
+        "limit": 20
+    }
+    """#
+
+    private static func responseBody(_ body: String, statusCode: Int = 200) -> HTTPClient.Response {
+        .init(
+            statusCode: statusCode,
+            headers: .init([
+                .init(name: "Content-Type", value: "application/json"),
+                .init(name: "Content-Version", value: "1"),
+            ]),
+            body: Data(body.utf8)
+        )
+    }
+
+    @Test func decodesResults() async throws {
+        let handler: HTTPClient.Implementation = { request, _ in
+            switch (request.method, request.url) {
+            case (.get, availabilityURL):
+                return .init(
+                    statusCode: 200,
+                    headers: .init([.init(name: "Content-Type", value: "application/json")]),
+                    body: Data(#"{"capabilities":{"search":{}}}"#.utf8)
+                )
+            case (.get, searchURL):
+                #expect(request.headers.get("Accept").first == "application/vnd.swift.registry.v1+json")
+                return Self.responseBody(Self.searchBody)
+            default:
+                throw StringError("unexpected request: \(request.method) \(request.url)")
+            }
+        }
+
+        let registry = Registry(url: registryURL, supportsAvailability: true)
+        let registryClient = makeRegistryClient(
+            configuration: .init(),
+            httpClient: HTTPClient(implementation: handler)
+        )
+
+        let results = try await registryClient.search(
+            query: "foo",
+            registry: registry,
+            observabilityScope: ObservabilitySystem.NOOP
+        )
+        #expect(results.total == 1)
+        #expect(results.offset == 0)
+        #expect(results.limit == 20)
+        #expect(results.results.count == 1)
+        let first = try #require(results.results.first)
+        #expect(first.identity == "mona.LinkedList")
+        #expect(first.summary == "One thing links to another.")
+        #expect(first.latestVersion == "1.1.1")
+        #expect(first.author == "Mona Lisa Octocat")
+        #expect(first.licenseURL?.absoluteString == "https://example.com/LICENSE")
+        #expect(first.url?.absoluteString == "https://packages.example.com/mona/LinkedList")
+    }
+
+    @Test func notFoundFromSearchEndpointMapsToCapabilityNotSupported() async throws {
+        let handler: HTTPClient.Implementation = { request, _ in
+            switch (request.method, request.url) {
+            case (.get, availabilityURL):
+                return .init(
+                    statusCode: 200,
+                    headers: .init([.init(name: "Content-Type", value: "application/json")]),
+                    body: Data(#"{"capabilities":{"search":{}}}"#.utf8)
+                )
+            case (.get, searchURL):
+                return .notFound()
+            default:
+                throw StringError("unexpected request: \(request.method) \(request.url)")
+            }
+        }
+
+        let registry = Registry(url: registryURL, supportsAvailability: true)
+        let registryClient = makeRegistryClient(
+            configuration: .init(),
+            httpClient: HTTPClient(implementation: handler)
+        )
+
+        await #expect {
+            _ = try await registryClient.search(
+                query: "foo",
+                registry: registry,
+                observabilityScope: ObservabilitySystem.NOOP
+            )
+        } throws: { error in
+            if case RegistryError.capabilityNotSupported(_, let capability) = error {
+                return capability == .search
+            }
+            return false
+        }
+    }
+
+    @Test func serverErrorIsWrappedAsSearchFailed() async throws {
+        let handler: HTTPClient.Implementation = { request, _ in
+            switch (request.method, request.url) {
+            case (.get, availabilityURL):
+                return .init(
+                    statusCode: 200,
+                    headers: .init([.init(name: "Content-Type", value: "application/json")]),
+                    body: Data(#"{"capabilities":{"search":{}}}"#.utf8)
+                )
+            case (.get, searchURL):
+                return Self.responseBody(#"{"detail":"query too long"}"#, statusCode: 400)
+            default:
+                throw StringError("unexpected request: \(request.method) \(request.url)")
+            }
+        }
+
+        let registry = Registry(url: registryURL, supportsAvailability: true)
+        let registryClient = makeRegistryClient(
+            configuration: .init(),
+            httpClient: HTTPClient(implementation: handler)
+        )
+
+        await #expect {
+            _ = try await registryClient.search(
+                query: "foo",
+                registry: registry,
+                observabilityScope: ObservabilitySystem.NOOP
+            )
+        } throws: { error in
+            if case RegistryError.searchFailed = error { return true }
+            return false
+        }
+    }
+
+    @Test func encodesQueryParameters() async throws {
+        let counter = SendableBox(0)
+        let handler: HTTPClient.Implementation = { request, _ in
+            await counter.increment()
+            switch request.method {
+            case .get where request.url == availabilityURL:
+                return .init(
+                    statusCode: 200,
+                    headers: .init([.init(name: "Content-Type", value: "application/json")]),
+                    body: Data(#"{"capabilities":{"search":{}}}"#.utf8)
+                )
+            case .get:
+                // Verify query string contains expected components
+                let url = request.url
+                let components = URLComponents(url: url, resolvingAgainstBaseURL: false)
+                let queryItems = components?.queryItems ?? []
+                let hasQuery = queryItems.contains { $0.name == "q" && $0.value == "author:Mona networking" }
+                let hasLimit = queryItems.contains { $0.name == "limit" && $0.value == "50" }
+                let hasOffset = queryItems.contains { $0.name == "offset" && $0.value == "10" }
+                #expect(hasQuery)
+                #expect(hasLimit)
+                #expect(hasOffset)
+                return Self.responseBody(Self.searchBody)
+            default:
+                throw StringError("unexpected request: \(request.method) \(request.url)")
+            }
+        }
+
+        let registry = Registry(url: registryURL, supportsAvailability: true)
+        let registryClient = makeRegistryClient(
+            configuration: .init(),
+            httpClient: HTTPClient(implementation: handler)
+        )
+
+        _ = try await registryClient.search(
+            query: "author:Mona networking",
+            limit: 50,
+            offset: 10,
+            registry: registry,
+            observabilityScope: ObservabilitySystem.NOOP
+        )
+        let count = await counter.value
+        #expect(count == 2) // availability + search
+    }
 }
 
 // MARK: - Sugar
@@ -4352,7 +4938,8 @@ func makeRegistryClient(
     skipSignatureValidation: Bool = false,
     signingEntityStorage: PackageSigningEntityStorage = MockPackageSigningEntityStorage(),
     signingEntityCheckingMode: SigningEntityCheckingMode = .strict,
-    checksumAlgorithm: HashAlgorithm = MockHashAlgorithm()
+    checksumAlgorithm: HashAlgorithm = MockHashAlgorithm(),
+    delegate: RegistryClient.Delegate? = .none
 ) -> RegistryClient {
     RegistryClient(
         configuration: configuration,
@@ -4364,7 +4951,7 @@ func makeRegistryClient(
         authorizationProvider: authorizationProvider,
         customHTTPClient: httpClient,
         customArchiverProvider: { _ in MockArchiver() },
-        delegate: .none,
+        delegate: delegate,
         checksumAlgorithm: checksumAlgorithm
     )
 }
@@ -4374,6 +4961,19 @@ private struct TestProvider: AuthorizationProvider {
 
     func authentication(for url: URL) -> (user: String, password: String)? {
         self.map[url.host!]
+    }
+}
+
+private final class CountingRegistryClientDelegate: RegistryClient.Delegate {
+    let onUnsignedCount = ThreadSafeBox<Int>(0)
+
+    func onUnsigned(registry: Registry, package: PackageIdentity, version: Version, completion: (Bool) -> Void) {
+        self.onUnsignedCount.increment()
+        completion(true)
+    }
+
+    func onUntrusted(registry: Registry, package: PackageIdentity, version: Version, completion: (Bool) -> Void) {
+        completion(true)
     }
 }
 

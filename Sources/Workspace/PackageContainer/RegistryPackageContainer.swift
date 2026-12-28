@@ -10,16 +10,16 @@
 //
 //===----------------------------------------------------------------------===//
 
-import Basics
+public import Basics
 import _Concurrency
 import Dispatch
-import PackageGraph
-import PackageLoading
-import PackageModel
-import PackageRegistry
+public import PackageGraph
+public import PackageLoading
+public import PackageModel
+public import PackageRegistry
 import TSCBasic
 
-import struct TSCUtility.Version
+public import struct TSCUtility.Version
 
 public class RegistryPackageContainer: PackageContainer {
     public let package: PackageReference
@@ -79,7 +79,11 @@ public class RegistryPackageContainer: PackageContainer {
             let result = try await self.getAvailableManifestsFilesystem(version: version)
             // find the manifest path and parse it's tools-version
             let manifestPath = try ManifestLoader.findManifest(packagePath: .root, fileSystem: result.fileSystem, currentToolsVersion: self.currentToolsVersion)
-            return try ToolsVersionParser.parse(manifestPath: manifestPath, fileSystem: result.fileSystem)
+            return try ToolsVersionParser.parse(
+                manifestPath: manifestPath,
+                fileSystem: result.fileSystem,
+                packageIdentity: self.package.identity
+            )
         }
     }
 
@@ -124,6 +128,21 @@ public class RegistryPackageContainer: PackageContainer {
         return self.package
     }
 
+    public func loadPackageTraits(at boundVersion: BoundVersion) async throws -> Set<TraitDescription> {
+        guard case .version(let version) = boundVersion else {
+            throw InternalError("loadPackageTraits expects an exact version")
+        }
+        let manifest = try await self.loadManifest(version: version)
+        return manifest.traits
+    }
+
+    public func getDependencyTraitRequests(at boundVersion: BoundVersion, _ enabledTraits: EnabledTraits) async throws -> [PackageContainerConstraint] {
+        guard case .version(let version) = boundVersion else {
+            throw InternalError("getDependencyTraitRequests expects an exact version")
+        }
+        return try await self.loadManifest(version: version).dependencyTraitRequests(enabledTraits)
+    }
+
     // marked internal for testing
     internal func loadManifest(version: Version) async throws -> Manifest {
         let result = try await self.getAvailableManifestsFilesystem(version: version)
@@ -137,7 +156,11 @@ public class RegistryPackageContainer: PackageContainer {
         }
         // find the preferred manifest path and parse it's tools-version
         let preferredToolsVersionManifestPath = try ManifestLoader.findManifest(packagePath: .root, fileSystem: fileSystem, currentToolsVersion: self.currentToolsVersion)
-        let preferredToolsVersion = try ToolsVersionParser.parse(manifestPath: preferredToolsVersionManifestPath, fileSystem: fileSystem)
+        let preferredToolsVersion = try ToolsVersionParser.parse(
+            manifestPath: preferredToolsVersionManifestPath,
+            fileSystem: fileSystem,
+            packageIdentity: self.package.identity
+        )
         // load the manifest content
         let loadManifest = {
             try await self.manifestLoader.load(

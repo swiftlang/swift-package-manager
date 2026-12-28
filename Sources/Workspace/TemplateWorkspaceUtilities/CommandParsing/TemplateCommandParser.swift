@@ -10,7 +10,7 @@
 //
 //===----------------------------------------------------------------------===//
 
-import ArgumentParserToolInfo
+public import ArgumentParserToolInfo
 import class Basics.ObservabilityScope
 import Foundation
 

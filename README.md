@@ -31,13 +31,13 @@ Please use [this guide](https://www.swift.org/documentation/package-manager/) fo
 
 For Quick Help use the `swift package --help` command.
 
-For documentation on using Swift Package Manager, creating packages, and more, see the [Package Manager Docs](https://docs.swift.org/swiftpm/documentation/packagemanagerdocs).
+For documentation on using Swift Package Manager, creating packages, and more, see the [Package Manager Docs](https://docs.swift.org/latest/documentation/packagemanagerdocs/).
 
 For documentation on developing the Swift Package Manager itself, see the [contribution guide](CONTRIBUTING.md).
 
-For detailed documentation on the package manifest API, see [PackageDescription API](https://docs.swift.org/swiftpm/documentation/packagedescription).
+For detailed documentation on the package manifest API, see [PackageDescription API](https://docs.swift.org/latest/documentation/packagedescription/).
 
-For release notes with information about changes between versions, see the [release notes](https://docs.swift.org/swiftpm/documentation/packagemanagerdocs/releasenotes).
+For release notes with information about changes between versions, see the [release notes](https://docs.swift.org/latest/documentation/packagemanagerdocs/releasenotes/).
 
 ---
 
@@ -77,7 +77,7 @@ If you have any trouble with the package manager, help is available. We recommen
 
 When reporting an issue please follow the bug reporting guidelines, they can be found in [contribution guide](./CONTRIBUTING.md#reporting-issues).
 
-If you’re not comfortable sharing your question with the list, contact details for the code owners can be found in [CODEOWNERS](CODEOWNERS); however, Swift Forums is usually the best place to go for help.
+If you’re not comfortable sharing your question with the list, contact details for the code owners can be found in [CODEOWNERS](.github/CODEOWNERS); however, Swift Forums is usually the best place to go for help.
 
 ---
 

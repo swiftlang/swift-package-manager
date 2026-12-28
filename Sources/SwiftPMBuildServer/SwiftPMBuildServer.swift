@@ -10,19 +10,19 @@
 //
 //===----------------------------------------------------------------------===//
 #if canImport(LanguageServerProtocolTransport)
-import Basics
+public import Basics
 import SwiftBuild
 import Foundation
 import SPMBuildCore
-import SwiftBuildSupport
+public import SwiftBuildSupport
 import SwiftBuild
 import SWBBuildService
-import Workspace
+public import Workspace
 import BuildServerProtocol
-import LanguageServerProtocol
-import LanguageServerProtocolTransport
+public import LanguageServerProtocol
+public import LanguageServerProtocolTransport
 import PackageModel
-import ToolsProtocolsSwiftExtensions
+public import ToolsProtocolsSwiftExtensions
 
 // Remove these extensions once they've been added to swift-tools-protocols
 package extension Connection {
@@ -74,12 +74,36 @@ package extension Connection {
     }
 }
 
+fileprivate actor UnderlyingBuildSystemMessageHandler: QueueBasedMessageHandler {
+    let messageHandlingHelper = QueueBasedMessageHandlerHelper(
+        signpostLoggingCategory: "underlying-build-server-message-handling",
+        createLoggingScope: false
+    )
+    let messageHandlingQueue = AsyncQueue<BuildServerMessageDependencyTracker>()
+
+    weak var swiftPMBuildServer: SwiftPMBuildServer?
+    func setSwiftPMBuildServer(_ swiftPMBuildServer: SwiftPMBuildServer) {
+        self.swiftPMBuildServer = swiftPMBuildServer
+    }
+
+    func handle<Request>(request: Request, id: LanguageServerProtocol.RequestID, reply: @escaping @Sendable (Result<Request.Response, any Error>) -> Void) async where Request : LanguageServerProtocol.RequestType {
+        let request = RequestAndReply(request, reply: reply)
+        await request.reply { throw ResponseError.methodNotFound(Request.method) }
+    }
+
+    public func handle(notification: some NotificationType) async {
+        await swiftPMBuildServer?.handle(notificationFromUnderlyingBuildServer: notification)
+    }
+}
+
 public actor SwiftPMBuildServer: QueueBasedMessageHandler {
     private let underlyingBuildServer: SWBBuildServer
+    private let underlyingBuildServerMessageHandler: UnderlyingBuildSystemMessageHandler
     private let connectionToUnderlyingBuildServer: LocalConnection
     private let packageRoot: Basics.AbsolutePath
     private let buildSystem: SwiftBuildSystem
     private let workspace: Workspace
+    private let defaultScratchDirectory: Basics.AbsolutePath
 
     public let messageHandlingHelper = QueueBasedMessageHandlerHelper(
         signpostLoggingCategory: "build-server-message-handling",
@@ -115,6 +139,8 @@ public actor SwiftPMBuildServer: QueueBasedMessageHandler {
 
     private var headersByTargetGUID: [String: Set<Basics.AbsolutePath>] = [:]
     private var doccCatalogsByTargetGUID: [String: Set<Basics.AbsolutePath>] = [:]
+    private var buildToolPluginInputsByTargetGUID: [String: Set<Basics.AbsolutePath>] = [:]
+    private var pifGenerationInputs: PIFGenerationInputs
 
     private struct PluginInfo {
         var name: String
@@ -130,6 +156,8 @@ public actor SwiftPMBuildServer: QueueBasedMessageHandler {
         self.packageRoot = packageRoot
         self.buildSystem = buildSystem
         self.workspace = workspace
+        self.pifGenerationInputs = PIFGenerationInputs.fallbackInputs(packageRoot: packageRoot)
+        self.defaultScratchDirectory = Workspace.DefaultLocations.scratchDirectory(forRootPackage: packageRoot)
         self.connectionToClient = connectionToClient
         self.exitHandler = exitHandler
         let session = try await buildSystem.createLongLivedSession(name: "swiftpm-build-server")
@@ -141,7 +169,8 @@ public actor SwiftPMBuildServer: QueueBasedMessageHandler {
             session: session.session,
             configuredTargets: [.init(rawValue: "ALL-INCLUDING-TESTS")],
             derivedDataPath: self.buildSystem.buildParameters.dataPath,
-            symbolGraphOptions: nil
+            symbolGraphOptions: nil,
+            shouldDisableSandbox: false,
         )
         self.underlyingBuildServer = SWBBuildServer(
             session: session.session,
@@ -153,11 +182,17 @@ public actor SwiftPMBuildServer: QueueBasedMessageHandler {
                 try? await session.teardownHandler()
             }
         )
+        self.underlyingBuildServerMessageHandler = UnderlyingBuildSystemMessageHandler()
+        await self.underlyingBuildServerMessageHandler.setSwiftPMBuildServer(self)
         connectionToUnderlyingBuildServer.start(handler: underlyingBuildServer)
-        connectionFromUnderlyingBuildServer.start(handler: self)
+        connectionFromUnderlyingBuildServer.start(handler: underlyingBuildServerMessageHandler)
     }
 
     public func handle(notification: some NotificationType) async {
+        await handle(notificationFromClient: notification)
+    }
+
+    public func handle(notificationFromClient notification: some NotificationType) async {
         switch notification {
         case is OnBuildExitNotification:
             connectionToUnderlyingBuildServer.send(notification)
@@ -178,6 +213,13 @@ public actor SwiftPMBuildServer: QueueBasedMessageHandler {
                     return
                 }
             }
+        default:
+            logToClient(.warning, "SwiftPM build server received unknown notification type from client: \(notification)")
+        }
+    }
+
+    public func handle(notificationFromUnderlyingBuildServer notification: some NotificationType) async {
+        switch notification {
         case is OnBuildLogMessageNotification:
             // If we receive a build log message notification, forward it on to the client
             connectionToClient.send(notification)
@@ -185,7 +227,7 @@ public actor SwiftPMBuildServer: QueueBasedMessageHandler {
             // If the underlying server notifies us of target updates, forward the notification to the client
             connectionToClient.send(notification)
         default:
-            logToClient(.warning, "SwiftPM build server received unknown notification type: \(notification)")
+            logToClient(.warning, "SwiftPM build server received unknown notification type from underlying build server: \(notification)")
         }
     }
 
@@ -205,12 +247,16 @@ public actor SwiftPMBuildServer: QueueBasedMessageHandler {
         case let request as RequestAndReply<BuildShutdownRequest>:
             await request.reply {
                 _ = try await connectionToUnderlyingBuildServer.send(request.params)
-                return await shutdown()
+                return shutdown()
             }
         case let request as RequestAndReply<BuildTargetPrepareRequest>:
             await request.reply {
                 var underlyingRequest = request.params
                 underlyingRequest.targets.removeAll(where: \.isSwiftPMBuildServerTargetID )
+                // Don't forward an empty prepare request to the underlying build server.
+                guard !underlyingRequest.targets.isEmpty else {
+                    return BuildTargetPrepareResponse()
+                }
                 return try await connectionToUnderlyingBuildServer.send(underlyingRequest)
             }
         case let request as RequestAndReply<BuildTargetSourcesRequest>:
@@ -273,6 +319,12 @@ public actor SwiftPMBuildServer: QueueBasedMessageHandler {
                                 dataKind: .sourceKit,
                                 data: SourceKitSourceItemData(kind: .doccCatalog).encodeToLSPAny()
                             )
+                        )
+                    }
+                    let buildToolPluginInputs = self.buildToolPluginInputsByTargetGUID[targetGUID] ?? []
+                    for pluginInput in buildToolPluginInputs {
+                        sourcesResponse.items[index].sources.append(
+                            SourceItem(uri: DocumentURI(pluginInput.asURL), kind: .file, generated: false)
                         )
                     }
                 }
@@ -341,7 +393,12 @@ public actor SwiftPMBuildServer: QueueBasedMessageHandler {
                 outputPathsProvider: true,
                 prepareProvider: true,
                 sourceKitOptionsProvider: true,
-                watchers: []
+                // Watch all files in the workspace so that changes to non-Swift inputs (e.g. the
+                // input files of build tool plugins) invalidate the affected target's preparation
+                // and cause it to be rebuilt/re-indexed. This matches the native `SwiftPMBuildServer`,
+                // which registers a `**/*` watcher. SourceKit-LSP otherwise only watches `*.swift`
+                // and `*.swiftmodule` by default.
+                watchers: [FileSystemWatcher(globPattern: "**/*", kind: [.create, .change, .delete])]
             ).encodeToLSPAny()
         )
     }
@@ -488,6 +545,18 @@ public actor SwiftPMBuildServer: QueueBasedMessageHandler {
         self.headersByTargetGUID = headers
     }
 
+    private func rebuildBuildToolPluginInputsMapping(pifAccompanyingMetadata: [PackagePIFBuilder.ModuleOrProduct]) async {
+        var buildToolPluginInputs: [String: Set<Basics.AbsolutePath>] = [:]
+        for moduleOrProduct in pifAccompanyingMetadata {
+            guard let pifTarget = moduleOrProduct.pifTarget else { continue }
+            let guid = pifTarget.id.value
+            if !moduleOrProduct.buildToolPluginInputs.isEmpty {
+                buildToolPluginInputs[guid] = moduleOrProduct.buildToolPluginInputs
+            }
+        }
+        self.buildToolPluginInputsByTargetGUID = buildToolPluginInputs
+    }
+
     private func rebuildDocCCatalogMapping(pifAccompanyingMetadata: [PackagePIFBuilder.ModuleOrProduct]) async {
         var doccCatalogs: [String: Set<Basics.AbsolutePath>] = [:]
         for moduleOrProduct in pifAccompanyingMetadata {
@@ -527,21 +596,38 @@ public actor SwiftPMBuildServer: QueueBasedMessageHandler {
 
     private func waitForBuildSystemUpdates(request: WorkspaceWaitForBuildSystemUpdatesRequest) async -> VoidResponse {
         await packageLoadingQueue.async {}.valuePropagatingCancellation
+        // Drain messages from the underlying build server before we consider ourselves done waiting for
+        // build system updates.
+        await underlyingBuildServerMessageHandler.messageHandlingQueue.async(metadata: .stateChange) {}
+            .valuePropagatingCancellation
         return VoidResponse()
     }
 
-    /// An event is relevant if it modifies a file that matches one of the file rules used by the SwiftPM workspace.
-    private func fileEventShouldTriggerPackageReload(event: FileEvent) -> Bool {
-        guard let fileURL = event.uri.fileURL else {
+    private func isInScratchDirectory(_ url: URL) -> Bool {
+        guard let filePath = try? url.filePath else {
             return false
         }
+        if filePath.isDescendantOfOrEqual(to: self.workspace.location.scratchDirectory) || filePath.isDescendantOfOrEqual(to: self.defaultScratchDirectory) {
+            return true
+        }
+        return false
+    }
+
+    /// An event is relevant if it touches a file or directory which is a PIF input.
+    private func fileEventShouldTriggerPackageReload(event: FileEvent) -> Bool {
+        guard let fileURL = event.uri.fileURL, let filePath = try? fileURL.filePath else {
+            return false
+        }
+        if isInScratchDirectory(fileURL) {
+            return false
+        }
+
+        let candidatePaths = [filePath, (try? resolveSymlinks(filePath))].compactMap { $0 }
         switch event.type {
         case .created, .deleted:
-            // This is overly conservative, we may want to consider restricting it to file types which will be built.
-            // However, the possibility of a plugin which might process an arbitrary file type makes this difficult.
-            return true
+            return candidatePaths.contains { pifGenerationInputs.creationOrDeletionAffectsPIF($0) }
         case .changed:
-            return fileURL.lastPathComponent == "Package.swift" || fileURL.lastPathComponent == "Package.resolved" ||  fileURL.lastPathComponent.wholeMatch(of: versionSpecificManifestRegex) != nil
+            return candidatePaths.contains { pifGenerationInputs.modificationAffectsPIF($0) }
         default:
             logToClient(.warning, "received unknown file event type: '\(event.type)'")
             return false
@@ -549,7 +635,7 @@ public actor SwiftPMBuildServer: QueueBasedMessageHandler {
     }
 
     public func scheduleRegeneratingBuildDescription() {
-        packageLoadingQueue.async { [buildSystem] in
+        packageLoadingQueue.async { [buildSystem, packageRoot] in
             let reloadingTaskID = TaskId(id: "package-reloading")
             do {
                 self.connectionToClient.send(
@@ -558,9 +644,12 @@ public actor SwiftPMBuildServer: QueueBasedMessageHandler {
                         data: WorkDoneProgressTask(title: "SwiftPM: Reloading Package").encodeToLSPAny()
                     )
                 )
+                buildSystem.invalidatePackageGraphCache()
                 let result = try await buildSystem.generatePIFAndAccompanyingMetadata(preserveStructure: false)
                 try localFileSystem.writeIfChanged(path: buildSystem.buildParameters.pifManifest, string: result.pif)
+                self.pifGenerationInputs = result.inputs
                 await self.rebuildHeaderMapping(pifAccompanyingMetadata: result.accompanyingMetadata)
+                await self.rebuildBuildToolPluginInputsMapping(pifAccompanyingMetadata: result.accompanyingMetadata)
                 await self.rebuildDocCCatalogMapping(pifAccompanyingMetadata: result.accompanyingMetadata)
                 self.rebuildPluginMapping(pifAccompanyingMetadata: result.accompanyingMetadata)
                 self.connectionToUnderlyingBuildServer.send(OnWatchedFilesDidChangeNotification(changes: [
@@ -571,6 +660,7 @@ public actor SwiftPMBuildServer: QueueBasedMessageHandler {
                     TaskFinishNotification(taskId: reloadingTaskID, status: .ok)
                 )
             } catch {
+                self.pifGenerationInputs = PIFGenerationInputs.fallbackInputs(packageRoot: packageRoot)
                 self.logToClient(.warning, "error regenerating build description: \(error)")
                 self.connectionToClient.send(
                     TaskFinishNotification(taskId: reloadingTaskID, status: .error)

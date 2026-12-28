@@ -37,13 +37,13 @@ public struct Platform: Equatable, Hashable, Codable, Sendable {
         return Platform(name: name, oldestSupportedVersion: oldestSupportedVersion)
     }
 
-    public static let macOS: Platform = Platform(name: "macos", oldestSupportedVersion: "10.13")
-    public static let macCatalyst: Platform = Platform(name: "maccatalyst", oldestSupportedVersion: "13.0")
-    public static let iOS: Platform = Platform(name: "ios", oldestSupportedVersion: "12.0")
-    public static let tvOS: Platform = Platform(name: "tvos", oldestSupportedVersion: "12.0")
-    public static let watchOS: Platform = Platform(name: "watchos", oldestSupportedVersion: "4.0")
+    public static let macOS: Platform = Platform(name: "macos", oldestSupportedVersion: "12.0")
+    public static let macCatalyst: Platform = Platform(name: "maccatalyst", oldestSupportedVersion: "15.0")
+    public static let iOS: Platform = Platform(name: "ios", oldestSupportedVersion: "15.0")
+    public static let tvOS: Platform = Platform(name: "tvos", oldestSupportedVersion: "15.0")
+    public static let watchOS: Platform = Platform(name: "watchos", oldestSupportedVersion: "9.0")
     public static let visionOS: Platform = Platform(name: "visionos", oldestSupportedVersion: "1.0")
-    public static let driverKit: Platform = Platform(name: "driverkit", oldestSupportedVersion: "19.0")
+    public static let driverKit: Platform = Platform(name: "driverkit", oldestSupportedVersion: "21.0")
     public static let linux: Platform = Platform(name: "linux", oldestSupportedVersion: .unknown)
     public static let android: Platform = Platform(name: "android", oldestSupportedVersion: .unknown)
     public static let windows: Platform = Platform(name: "windows", oldestSupportedVersion: .unknown)
@@ -51,7 +51,47 @@ public struct Platform: Equatable, Hashable, Codable, Sendable {
     public static let openbsd: Platform = Platform(name: "openbsd", oldestSupportedVersion: .unknown)
     public static let freebsd: Platform = Platform(name: "freebsd", oldestSupportedVersion: .unknown)
 
+    /// The current host if it supports prebuilts.
+    public static var prebuiltsHost: Platform? {
+        #if os(macOS)
+        .macOS
+        #elseif os(Linux)
+        .linux
+        #elseif os(Windows)
+        .windows
+        #else
+        nil
+        #endif
+    }
+}
 
+/// Represents a named group of platforms
+public struct PlatformGroup: Equatable, Hashable, Sendable {
+    /// The name of the group.
+    public let name: String
+
+    /// The name of the group as spelled in the PackageDescription API.
+    public let displayName: String
+
+    /// The platforms in the group.
+    public let platforms: [Platform]
+
+    /// The oldest version version supported by the group as a whole.
+    public let oldestSupportedVersion: PlatformVersion
+
+    public init(name: String, displayName: String, platforms: [Platform], oldestSupportedVersion: PlatformVersion) {
+        self.name = name
+        self.displayName = displayName
+        self.platforms = platforms
+        self.oldestSupportedVersion = oldestSupportedVersion
+    }
+
+    public static let anyAppleOS: PlatformGroup = PlatformGroup(
+        name: "anyappleos",
+        displayName: "anyAppleOS",
+        platforms: [.macOS, .macCatalyst, .iOS, .tvOS, .watchOS, .visionOS],
+        oldestSupportedVersion: "26.0"
+    )
 }
 
 /// Represents a platform supported by a target.

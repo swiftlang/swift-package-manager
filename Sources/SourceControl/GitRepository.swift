@@ -11,24 +11,24 @@
 //===----------------------------------------------------------------------===//
 
 @_spi(ProcessEnvironmentBlockShim)
-import Basics
-import Dispatch
+public import Basics
+public import Dispatch
 import class Foundation.NSLock
 import class Foundation.ProcessInfo
 
 import struct PackageModel.CanonicalPackageURL
 
-import struct TSCBasic.ByteString
-import protocol TSCBasic.DiagnosticLocation
-import struct TSCBasic.FileInfo
-import enum TSCBasic.FileMode
-import struct TSCBasic.FileSystemError
-import class Basics.AsyncProcess
-import struct Basics.AsyncProcessResult
-import struct TSCBasic.RegEx
+public import struct TSCBasic.ByteString
+public import protocol TSCBasic.DiagnosticLocation
+public import struct TSCBasic.FileInfo
+public import enum TSCBasic.FileMode
+public import struct TSCBasic.FileSystemError
+public import class Basics.AsyncProcess
+public import struct Basics.AsyncProcessResult
+public import struct TSCBasic.RegEx
 
-import protocol TSCUtility.DiagnosticLocationProviding
-import enum TSCUtility.Git
+public import protocol TSCUtility.DiagnosticLocationProviding
+public import enum TSCUtility.Git
 
 // MARK: - GitShellHelper
 
@@ -55,14 +55,13 @@ private struct GitShellHelper {
             environment: environment,
             outputRedirection: outputRedirection
         )
-        let result: AsyncProcessResult
         do {
             guard let terminationKey = self.cancellator.register(process) else {
                 throw CancellationError() // terminating
             }
             defer { self.cancellator.deregister(terminationKey) }
             try process.launch()
-            result = try process.waitUntilExit()
+            let result = try process.waitUntilExit()
             guard result.exitStatus == .terminated(code: 0) else {
                 throw GitShellError(result: result)
             }
@@ -116,16 +115,18 @@ private struct GitShellHelper {
 
     /// Fetches LFS objects for a bare repository.
     ///
-    /// - Parameter path: Path to the bare repository
+    /// - Parameters:
+    ///   - path: Path to the bare repository
+    ///   - revision: The revision whose objects to fetch, or `nil` for the default ref
     /// - Throws: GitLFSError if git-lfs is not installed or fetch fails
     ///
     /// - Important: This intentionally does NOT use the `--all` flag. Using `--all` fetches
     ///   LFS objects for all refs/commits in history, which fails with 404 errors when
     ///   historical LFS objects have been deleted or pruned from the server (a common
-    ///   practice for large repositories to save storage). By omitting `--all`, we only
-    ///   fetch objects needed for the default ref, which is sufficient for checkout.
+    ///   practice for large repositories to save storage). Instead, objects for the default
+    ///   ref are fetched up front, and those for any other revision on checkout.
     @discardableResult
-    func fetchLFS(at path: AbsolutePath) throws -> String {
+    func fetchLFS(at path: AbsolutePath, revision: String? = nil) throws -> String {
         guard !self.shouldSkipLFSOperations() else {
             return ""
         }
@@ -136,7 +137,8 @@ private struct GitShellHelper {
             // DO NOT add --all here. See documentation above for why.
             // Address the bare repository explicitly via `--git-dir` (rather than discovery
             // with `-C`) so this keeps working under `safe.bareRepository=explicit`.
-            return try self.run(gitLocationArguments(path.pathString, bare: true) + ["lfs", "fetch"])
+            let refArguments = revision.map { ["origin", $0] } ?? []
+            return try self.run(gitLocationArguments(path.pathString, bare: true) + ["lfs", "fetch"] + refArguments)
         } catch let error as CancellationError {
             throw error
         } catch {
@@ -456,7 +458,7 @@ public struct GitRepositoryProvider: RepositoryProvider, Cancellable {
             // Set the original remote to the new clone.
             try clone.setURL(remote: origin, url: repository.location.gitURL)
             // FIXME: This is unfortunate that we have to fetch to update remote's data.
-            try clone.fetch()
+            try await clone.fetch()
         } else {
             // Clone using a shared object store with the canonical copy.
             //
@@ -524,7 +526,8 @@ public final class GitRepository: Repository, WorkingCheckout {
         ///
         /// - Returns; The hash, or nil if the identifier is invalid.
         init?<C: Collection>(asciiBytes bytes: C) where C.Iterator.Element == UInt8 {
-            if bytes.count != 40 {
+            // 40 characters for SHA-1 repositories, 64 for SHA-256.
+            if bytes.count != 40 && bytes.count != 64 {
                 return nil
             }
             for byte in bytes {
@@ -607,7 +610,7 @@ public final class GitRepository: Repository, WorkingCheckout {
     /// Concurrent queue to execute git cli on.
     private let git: GitShellHelper
 
-    // lock top protect concurrent modifications to the repository
+    // lock to protect concurrent modifications to the repository
     private let lock = NSLock()
 
     /// If this repo is a work tree repo (checkout) as opposed to a bare repo.
@@ -736,8 +739,8 @@ public final class GitRepository: Repository, WorkingCheckout {
     }
 
     public func getBranches() throws -> [String] {
-        try self.cachedBranches.memoize {
-            try self.lock.withLock {
+        try self.lock.withLock {
+            try self.cachedBranches.memoize {
                 let branches = try callGit("branch", "-l", failureMessage: "Couldn’t get the list of branches")
                 return branches.split(whereSeparator: { $0.isNewline }).map { $0.dropFirst(2) }.map(String.init)
             }
@@ -768,14 +771,14 @@ public final class GitRepository: Repository, WorkingCheckout {
             ) else {
                 return nil
             }
-            
+
             let url = try callGit(
                 "config",
                 "--get",
                 "remote.\(remoteName).url",
                 failureMessage: "Couldn't get URL for remote '\(remoteName)'"
             )
-            
+
             return (name: remoteName, url: url)
         }
     }
@@ -783,11 +786,21 @@ public final class GitRepository: Repository, WorkingCheckout {
 
     // MARK: Repository Interface
 
+    /// Runs blocking git work on a dedicated thread, off the concurrency pool.
+    private func runOnDedicatedThread<T: Sendable>(
+        _ name: String,
+        _ body: @Sendable @escaping () throws -> T
+    ) async throws -> T {
+        try await Task.detachNewThread(name: name) {
+            Result(catching: body)
+        }.get()
+    }
+
     /// Returns the tags present in repository.
     public func getTags() throws -> [String] {
         // Get the contents using `ls-tree`.
-        try self.cachedTags.memoize {
-            try self.lock.withLock {
+        try self.lock.withLock {
+            try self.cachedTags.memoize {
                 let tagList = try callGit(
                     "tag",
                     "-l",
@@ -795,6 +808,12 @@ public final class GitRepository: Repository, WorkingCheckout {
                 )
                 return tagList.split(whereSeparator: { $0.isNewline }).map(String.init)
             }
+        }
+    }
+
+    public func getTags() async throws -> [String] {
+        try await runOnDedicatedThread("git-getTags") {
+            try self.getTags()
         }
     }
 
@@ -827,6 +846,12 @@ public final class GitRepository: Repository, WorkingCheckout {
         }
     }
 
+    public func fetch(progress: FetchProgress.Handler? = nil) async throws {
+        try await runOnDedicatedThread("git-fetch") {
+            try self.fetch(progress: progress)
+        }
+    }
+
     public func hasUncommittedChanges() -> Bool {
         // Only a working repository can have changes.
         guard self.isWorkingRepo else { return false }
@@ -835,6 +860,12 @@ public final class GitRepository: Repository, WorkingCheckout {
                 return false
             }
             return !result.isEmpty
+        }
+    }
+
+    public func hasUncommittedChanges() async throws -> Bool {
+        try await runOnDedicatedThread("git-hasUncommittedChanges") {
+            self.hasUncommittedChanges()
         }
     }
 
@@ -872,6 +903,12 @@ public final class GitRepository: Repository, WorkingCheckout {
         }
     }
 
+    public func getCurrentRevision() async throws -> Revision {
+        try await runOnDedicatedThread("git-getCurrentRevision") {
+            try self.getCurrentRevision()
+        }
+    }
+
     public func getCurrentTag() -> String? {
         self.lock.withLock {
             try? callGit(
@@ -883,20 +920,25 @@ public final class GitRepository: Repository, WorkingCheckout {
         }
     }
 
+    public func getCurrentTag() async throws -> String? {
+        try await runOnDedicatedThread("git-getCurrentTag") {
+            self.getCurrentTag()
+        }
+    }
+
     public func checkout(tag: String) throws {
         // FIXME: Audit behavior with off-branch tags in remote repositories, we
         // may need to take a little more care here.
         // use barrier for write operations
         try self.lock.withLock {
-            try callGit(
-                "reset",
-                "--hard",
-                tag,
-                failureMessage: "Couldn’t check out tag ‘\(tag)’"
-            )
-            self.cachedHasLFS.clear()
-            try self.updateSubmoduleAndCleanIfNecessary()
-            try self.pullLFSIfNecessary()
+            try self.checkoutWithoutLock(tag) {
+                try callGit(
+                    "reset",
+                    "--hard",
+                    tag,
+                    failureMessage: "Couldn’t check out tag ‘\(tag)’"
+                )
+            }
         }
     }
 
@@ -905,21 +947,36 @@ public final class GitRepository: Repository, WorkingCheckout {
         // may need to take a little more care here.
         // use barrier for write operations
         try self.lock.withLock {
-            // `-q` suppresses git's detached-HEAD "orphaned commit" advisory. Beyond silencing
-            // noise, that advisory walks every ref to compute reachability, which aborts the
-            // checkout with `fatal: bad object <ref>` if any remote-tracking ref is left dangling
-            // (e.g. an upstream branch was deleted and its tip was pruned from the shared object
-            // store).
-            try callGit(
-                "checkout",
-                "-q",
-                "-f",
-                revision.identifier,
-                failureMessage: "Couldn’t check out revision ‘\(revision.identifier)’"
-            )
-            self.cachedHasLFS.clear()
-            try self.updateSubmoduleAndCleanIfNecessary()
-            try self.pullLFSIfNecessary()
+            try self.checkoutWithoutLock(revision.identifier) {
+                // `-q` suppresses git's detached-HEAD "orphaned commit" advisory. Beyond silencing
+                // noise, that advisory walks every ref to compute reachability, which aborts the
+                // checkout with `fatal: bad object <ref>` if any remote-tracking ref is left dangling
+                // (e.g. an upstream branch was deleted and its tip was pruned from the shared object
+                // store).
+                try callGit(
+                    "checkout",
+                    "-q",
+                    "-f",
+                    revision.identifier,
+                    failureMessage: "Couldn’t check out revision ‘\(revision.identifier)’"
+                )
+            }
+        }
+    }
+
+    /// Runs `checkout` to move the working tree to `treeish`, then brings its submodules and LFS files in line.
+    private func checkoutWithoutLock(_ treeish: String, using checkout: () throws -> Void) throws {
+        let hasLFS = try self.gitAttributesTrackLFS(at: treeish)
+        // The smudge filter reads LFS objects from the shared object store, which only holds
+        // those for its default ref.
+        if hasLFS, let alternateRepositoryPath = self.alternateObjectStoreRepositoryPath() {
+            try self.git.fetchLFS(at: alternateRepositoryPath, revision: treeish)
+        }
+        try checkout()
+        self.cachedHasLFS.put(hasLFS)
+        try self.updateSubmoduleAndCleanIfNecessary()
+        if hasLFS {
+            try self.git.pullLFS(at: self.path)
         }
     }
 
@@ -942,24 +999,40 @@ public final class GitRepository: Repository, WorkingCheckout {
     /// Checks if the repository uses Git LFS by examining .gitattributes
     /// - Returns: true if the repository has LFS-tracked files
     func hasLFSTrackedFiles() throws -> Bool {
+        try self.lock.withLock {
+            try self.hasLFSTrackedFilesWithoutLock()
+        }
+    }
+
+    private func hasLFSTrackedFilesWithoutLock() throws -> Bool {
         try self.cachedHasLFS.memoize {
-            do {
-                let output = try callGit(
-                    "cat-file", "-p", "HEAD:.gitattributes",
-                    failureMessage: "Failed to read .gitattributes"
-                )
-                return output.components(separatedBy: "\n").contains { line in
-                    let trimmed = line.trimmingCharacters(in: .whitespaces)
-                    guard !trimmed.isEmpty, !trimmed.hasPrefix("#") else {
-                        return false
-                    }
-                    return trimmed.split(whereSeparator: \.isWhitespace).contains { $0 == "filter=lfs" }
+            try self.gitAttributesTrackLFS(at: "HEAD")
+        }
+    }
+
+    private func gitAttributesTrackLFS(at treeish: String) throws -> Bool {
+        do {
+            let output = try callGit(
+                "cat-file", "-p", "\(treeish):.gitattributes",
+                failureMessage: "Failed to read .gitattributes"
+            )
+            return output.components(separatedBy: "\n").contains { line in
+                let trimmed = line.trimmingCharacters(in: .whitespaces)
+                guard !trimmed.isEmpty, !trimmed.hasPrefix("#") else {
+                    return false
                 }
-            } catch let error as CancellationError {
-                throw error
-            } catch is GitRepositoryError {
-                return false
+                return trimmed.split(whereSeparator: \.isWhitespace).contains { $0 == "filter=lfs" }
             }
+        } catch let error as CancellationError {
+            throw error
+        } catch is GitRepositoryError {
+            return false
+        }
+    }
+
+    func hasLFSTrackedFiles() async throws -> Bool {
+        try await runOnDedicatedThread("git-hasLFS") {
+            try self.hasLFSTrackedFiles()
         }
     }
 
@@ -976,7 +1049,7 @@ public final class GitRepository: Repository, WorkingCheckout {
 
     private func fetchLFSIfNecessaryWithoutLock() throws {
         guard !self.isWorkingRepo else { return }
-        guard try self.hasLFSTrackedFiles() else { return }
+        guard try self.hasLFSTrackedFilesWithoutLock() else { return }
         _ = try self.git.fetchLFS(at: self.path)
     }
 
@@ -985,31 +1058,6 @@ public final class GitRepository: Repository, WorkingCheckout {
             localFileSystem.exists(self.path.appending(".gitmodules")) ? true : nil
         }) ?? false {
             try self.updateSubmoduleAndCleanNotOnQueue()
-        }
-    }
-
-    /// Pulls LFS files if the repository uses LFS (auto-detected)
-    private func pullLFSIfNecessary() throws {
-        guard self.isWorkingRepo else { return }
-
-        if try self.hasLFSTrackedFiles() {
-            do {
-                try self.git.pullLFS(at: self.path)
-            } catch let error as GitLFSError {
-                guard case .pullFailed = error,
-                      let alternateRepositoryPath = self.alternateObjectStoreRepositoryPath()
-                else {
-                    throw error
-                }
-
-                let alternateRepository = GitRepository(git: self.git, path: alternateRepositoryPath, isWorkingRepo: false)
-                try alternateRepository.fetchLFSIfNecessary()
-                try self.git.pullLFS(at: self.path)
-            } catch let error as CancellationError {
-                throw error
-            } catch {
-                throw GitLFSError.pullFailed(underlyingError: error)
-            }
         }
     }
 
@@ -1147,8 +1195,8 @@ public final class GitRepository: Repository, WorkingCheckout {
         } else {
             specifier = treeish
         }
-        return try self.cachedHashes.memoize(specifier) {
-            try self.lock.withLock {
+        return try self.lock.withLock {
+            try self.cachedHashes.memoize(specifier) {
                 let output = try callGit(
                     "rev-parse",
                     "--verify",
@@ -1184,10 +1232,11 @@ public final class GitRepository: Repository, WorkingCheckout {
     /// Read a tree object.
     public func readTree(hash: Hash) throws -> Tree {
         let hashString = hash.bytes.description
-        return try self.cachedTrees.memoize(hashString) {
-            try self.lock.withLock {
+        return try self.lock.withLock {
+            try self.cachedTrees.memoize(hashString) {
                 let output = try callGit(
                     "ls-tree",
+                    "-z",
                     hashString,
                     failureMessage: "Couldn’t read '\(hashString)'"
                 )
@@ -1198,10 +1247,11 @@ public final class GitRepository: Repository, WorkingCheckout {
     }
 
     public func readTree(tag: String) throws -> Tree {
-        try self.cachedTrees.memoize(tag) {
-            try self.lock.withLock {
+        try self.lock.withLock {
+            try self.cachedTrees.memoize(tag) {
                 let output = try callGit(
                     "ls-tree",
+                    "-z",
                     tag,
                     failureMessage: "Couldn’t read '\(tag)'"
                 )
@@ -1213,27 +1263,29 @@ public final class GitRepository: Repository, WorkingCheckout {
 
     private func parseTree(_ text: String) throws -> [Tree.Entry] {
         var entries = [Tree.Entry]()
-        for line in text.components(separatedBy: "\n") {
-            // Ignore empty lines.
-            if line == "" { continue }
+        // With -z, Git returns raw file names and separates tree entries with NUL.
+        // File names can contain newlines, tabs, and characters that Git otherwise quotes.
+        for entry in text.components(separatedBy: "\0") {
+            // Ignore the empty component after the final NUL.
+            if entry == "" { continue }
 
-            // Each line in the response should match:
+            // Each entry in the response should match:
             //
             //   `mode type hash\tname`
             //
             // where `mode` is the 6-byte octal file mode, `type` is a 4-byte or 6-byte
-            // type ("blob", "tree", "commit"), `hash` is the hash, and the remainder of
-            // the line is the file name.
-            let bytes = ByteString(encodingAsUTF8: line)
+            // type ("blob", "tree", "commit"), `hash` is the 40-byte (SHA-1) or 64-byte
+            // (SHA-256) hash, and the remainder of the entry is the file name.
+            let bytes = ByteString(encodingAsUTF8: entry)
             let expectedBytesCount = 6 + 1 + 4 + 1 + 40 + 1
             guard bytes.count > expectedBytesCount,
                   bytes.contents[6] == UInt8(ascii: " "),
                   // Search for the second space since `type` is of variable length.
                   let secondSpace = bytes.contents[6 + 1 ..< bytes.contents.endIndex].firstIndex(of: UInt8(ascii: " ")),
                   bytes.contents[secondSpace] == UInt8(ascii: " "),
-                  bytes.contents[secondSpace + 1 + 40] == UInt8(ascii: "\t")
+                  let tab = bytes.contents[(secondSpace + 1)...].firstIndex(of: UInt8(ascii: "\t"))
             else {
-                throw GitInterfaceError.malformedResponse("unexpected tree entry '\(line)' in '\(text)'")
+                throw GitInterfaceError.malformedResponse("unexpected tree entry '\(entry)' in '\(text)'")
             }
 
             // Compute the mode.
@@ -1241,15 +1293,10 @@ public final class GitRepository: Repository, WorkingCheckout {
                 (acc << 3) | (Int(char) - Int(UInt8(ascii: "0")))
             }
             guard let type = Tree.Entry.EntryType(mode: mode),
-                  let hash = Hash(asciiBytes: bytes.contents[(secondSpace + 1) ..< (secondSpace + 1 + 40)]),
-                  let name = ByteString(bytes.contents[(secondSpace + 1 + 40 + 1) ..< bytes.count]).validDescription
+                  let hash = Hash(asciiBytes: bytes.contents[(secondSpace + 1) ..< tab]),
+                  let name = ByteString(bytes.contents[(tab + 1) ..< bytes.count]).validDescription
             else {
-                throw GitInterfaceError.malformedResponse("unexpected tree entry '\(line)' in '\(text)'")
-            }
-
-            // FIXME: We do not handle de-quoting of names, currently.
-            if name.hasPrefix("\"") {
-                throw GitInterfaceError.malformedResponse("unexpected tree entry '\(line)' in '\(text)'")
+                throw GitInterfaceError.malformedResponse("unexpected tree entry '\(entry)' in '\(text)'")
             }
 
             entries.append(Tree.Entry(location: .hash(hash), type: type, name: name))
@@ -1259,8 +1306,8 @@ public final class GitRepository: Repository, WorkingCheckout {
 
     /// Read a blob object.
     func readBlob(hash: Hash) throws -> ByteString {
-        try self.cachedBlobs.memoize(hash) {
-            try self.lock.withLock {
+        try self.lock.withLock {
+            try self.cachedBlobs.memoize(hash) {
                 // Get the contents using `cat-file`.
                 //
                 // FIXME: We need to get the raw bytes back, not a String.
@@ -1512,13 +1559,19 @@ extension GitFileSystemView: @unchecked Sendable {}
 
 // MARK: - Errors
 
+extension AsyncProcessResult {
+    fileprivate var combinedOutput: String {
+        let stdout = (try? self.utf8Output()) ?? ""
+        let stderr = (try? self.utf8stderrOutput()) ?? ""
+        return stdout + stderr
+    }
+}
+
 package struct GitShellError: Error, CustomStringConvertible {
     let result: AsyncProcessResult
 
     public var description: String {
-        let stdout = (try? self.result.utf8Output()) ?? ""
-        let stderr = (try? self.result.utf8stderrOutput()) ?? ""
-        let output = (stdout + stderr).spm_chomp()
+        let output = self.result.combinedOutput.spm_chomp()
         let command = self.result.arguments.joined(separator: " ")
         return "Git command '\(command)' failed: \(output)"
     }
@@ -1577,9 +1630,7 @@ public struct GitRepositoryError: Error, CustomStringConvertible, DiagnosticLoca
     }
 
     public var description: String {
-        let stdout = (try? self.result.utf8Output()) ?? ""
-        let stderr = (try? self.result.utf8stderrOutput()) ?? ""
-        let output = (stdout + stderr).spm_chomp().spm_multilineIndent(count: 4)
+        let output = self.result.combinedOutput.spm_chomp().spm_multilineIndent(count: 4)
         return "\(self.message):\n\(output)"
     }
 }
@@ -1601,11 +1652,46 @@ public struct GitCloneError: Error, CustomStringConvertible, DiagnosticLocationP
     }
 
     public var description: String {
-        let stdout = (try? self.result.utf8Output()) ?? ""
-        let stderr = (try? self.result.utf8stderrOutput()) ?? ""
-        let output = (stdout + stderr).spm_chomp().spm_multilineIndent(count: 4)
+        let output = self.result.combinedOutput.spm_chomp().spm_multilineIndent(count: 4)
         return "\(self.message):\n\(output)"
     }
+}
+
+// MARK: - Object store corruption detection
+
+/// Substrings `git` emits when an operation fails because the local object store is missing or has
+/// corrupt/incomplete objects (e.g. cached object files were evicted from disk). These failures are
+/// recoverable by purging the repository and re-fetching from its origin, so they are deliberately
+/// distinct from "the revision does not exist" failures (which a re-fetch cannot fix). Matched
+/// case-insensitively. `git`'s plumbing object errors are not localized.
+private let gitObjectStoreCorruptionMarkers: [String] = [
+    "unable to read tree",        // "unable to read tree (<oid>)"
+    "not a tree object",
+    "not a valid object name",    // "Not a valid object name <oid>" (object missing from store)
+    "bad object",                 // includes dangling "bad object refs/remotes/origin/<branch>"
+    "is corrupt",                 // "loose object <oid> is corrupt"
+    "object file",                // "object file ... is empty"
+    "missing blob object",
+    "missing tree object",
+    "missing commit object",
+]
+
+/// Returns whether `output` indicates the local object store is missing or corrupt, such that
+/// purging the repository and re-fetching from origin may recover.
+func gitOutputIndicatesObjectStoreCorruption(_ output: String) -> Bool {
+    let lowercased = output.lowercased()
+    return gitObjectStoreCorruptionMarkers.contains { lowercased.contains($0) }
+}
+
+/// Returns whether `error` indicates the local git object store is missing or corrupt, in which
+/// case purging the repository and re-fetching from its origin may recover.
+///
+/// Matches the error's full textual description (like `isOffline`) rather than switching on concrete
+/// git error types: by the time a read failure reaches a recovery seam it has usually been wrapped by
+/// a higher layer (e.g. manifest loading or tools-version parsing), but the underlying `git` message
+/// is preserved in the description chain. See `gitObjectStoreCorruptionMarkers`.
+func isGitObjectStoreCorruptionError(_ error: Error) -> Bool {
+    gitOutputIndicatesObjectStoreCorruption("\(error)")
 }
 
 public enum GitProgressParser: FetchProgress {

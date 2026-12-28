@@ -118,7 +118,7 @@ extension PackageRegistryCommand {
             abstract: "Log in to a registry."
         )
 
-        static let maxPasswordLength = 512
+        static let maxPasswordLength = 1024
         // Define a larger buffer size so it reads more than allowed;
         // this way, you can tell if the entered password is over the length
         // limit. One space is for \0, and another is for the "overflowing" character.
@@ -159,7 +159,9 @@ extension PackageRegistryCommand {
             // Make sure the credentials store is available before proceeding.
             let authorizationProvider: AuthorizationProvider?
             do {
-                authorizationProvider = try swiftCommandState.getRegistryAuthorizationProvider()
+                authorizationProvider = try swiftCommandState.getRegistryAuthorizationProvider(
+                    additionalRegistryURLs: [self.registryURL].compactMap { $0 }
+                )
             } catch {
                 throw ValidationError.invalidCredentialStore(error)
             }
@@ -351,7 +353,9 @@ extension PackageRegistryCommand {
             try registryURL.validateRegistryURL()
 
             // You need to be able to read/write credentials.
-            guard let authorizationProvider = try swiftCommandState.getRegistryAuthorizationProvider() else {
+            guard let authorizationProvider = try swiftCommandState.getRegistryAuthorizationProvider(
+                additionalRegistryURLs: [registryURL]
+            ) else {
                 throw ValidationError.unknownCredentialStore
             }
 

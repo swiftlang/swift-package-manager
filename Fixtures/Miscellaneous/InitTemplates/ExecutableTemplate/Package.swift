@@ -16,7 +16,6 @@ let package = Package(
             .product(name: "SystemPackage", package: "swift-system"),
         ],
 
-        initialPackageType: .executable,
         description: "This is a simple template that uses Swift string interpolation."
     )
 )

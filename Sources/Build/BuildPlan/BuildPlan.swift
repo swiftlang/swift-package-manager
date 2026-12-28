@@ -11,15 +11,15 @@
 //===----------------------------------------------------------------------===//
 
 import _Concurrency
-import Basics
+public import Basics
 import Foundation
 import LLBuildManifest
 import OrderedCollections
-import PackageGraph
-import PackageLoading
+public import PackageGraph
+public import PackageLoading
 import PackageModel
-import SPMBuildCore
-import TSCBasic
+public import SPMBuildCore
+public import TSCBasic
 
 #if USE_IMPL_ONLY_IMPORTS
 @_implementationOnly import SwiftDriver
@@ -415,7 +415,7 @@ public class BuildPlan: SPMBuildCore.BuildPlan {
                         toolsVersion: package.manifest.toolsVersion,
                         fileSystem: fileSystem
                     ))
-                case is SystemLibraryModule, is BinaryModule:
+                case is SystemLibraryModule, is BinaryModule, is PrebuiltTarget:
                     break
                 default:
                     throw InternalError("unhandled \(module.underlying)")
@@ -926,7 +926,7 @@ extension BuildPlan {
 extension BuildPlan {
     fileprivate typealias Destination = BuildParameters.Destination
 
-    enum TraversalNode: Hashable {
+    enum TraversalNode {
         case package(ResolvedPackage)
         case product(ResolvedProduct, BuildParameters.Destination)
         case module(ResolvedModule, BuildParameters.Destination)
@@ -952,7 +952,7 @@ extension BuildPlan {
             case .test:
                 self = .product(product, product.hasDirectMacroDependencies ? .host : destination)
             default:
-                self = .product(product, product.platformConstraint == .host ? .host : destination)
+                self = .product(product, destination)
             }
         }
 
@@ -971,7 +971,7 @@ extension BuildPlan {
                 // This means that i.e. test products that reference macros
                 // would force all of their successors to be `host`.
                 // Also if the module has a platform constraint of `host`, use that.
-                self = .module(module, module.platformConstraint == .host ? .host : destination)
+                self = .module(module, destination)
             }
         }
     }
@@ -1298,6 +1298,36 @@ extension BuildPlan {
     }
 }
 
+extension BuildPlan.TraversalNode: Equatable {
+    static func == (lhs: BuildPlan.TraversalNode, rhs: BuildPlan.TraversalNode) -> Bool {
+        switch (lhs, rhs) {
+        case (.package(let lhsPackage), .package(let rhsPackage)):
+            lhsPackage.id == rhsPackage.id
+        case (.product(let lhsProduct, let lhsDestination), .product(let rhsProduct, let rhsDestination)):
+            lhsProduct.id == rhsProduct.id && lhsDestination == rhsDestination
+        case (.module(let lhsModule, let lhsDestination), .module(let rhsModule, let rhsDestination)):
+            lhsModule.id == rhsModule.id && lhsDestination == rhsDestination
+        case (.package, _), (.product, _), (.module, _):
+            false
+        }
+    }
+}
+
+extension BuildPlan.TraversalNode: Hashable {
+    func hash(into hasher: inout Hasher) {
+        switch self {
+        case .package(let package):
+            hasher.combine(package.id)
+        case .product(let product, let destination):
+            hasher.combine(product.id)
+            hasher.combine(destination)
+        case .module(let module, let destination):
+            hasher.combine(module.id)
+            hasher.combine(destination)
+        }
+    }
+}
+
 extension Basics.Diagnostic {
     static var swiftBackDeployError: Self {
         .warning(
@@ -1368,7 +1398,7 @@ func generateResourceInfoPlist(
 
 extension Basics.Triple {
     var isSupportingStaticStdlib: Bool {
-        isLinux() || arch == .wasm32
+        isLinux() || isFreeBSD() || arch == .wasm32
     }
 }
 

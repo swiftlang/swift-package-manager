@@ -10,16 +10,16 @@
 //
 //===----------------------------------------------------------------------===//
 
-import Basics
+public import Basics
 import Dispatch
 import OrderedCollections
-import PackageModel
+public import PackageModel
 import Foundation
 import TSCUtility
 
-import func TSCBasic.findCycle
-import struct TSCBasic.KeyedPair
-import func TSCBasic.topologicalSort
+public import func TSCBasic.findCycle
+public import struct TSCBasic.KeyedPair
+public import func TSCBasic.topologicalSort
 
 /// An error in the structure or layout of a package.
 public enum ModuleError: Swift.Error {
@@ -75,6 +75,18 @@ public enum ModuleError: Swift.Error {
     /// Invalid header search path.
     case invalidHeaderSearchPath(String)
 
+    /// Invalid bridging header path.
+    case invalidBridgingHeaderPath(target: String, path: String)
+
+    /// A bridging header was placed inside the target's public headers directory.
+    case bridgingHeaderInPublicHeadersDirectory(target: String, path: String)
+
+    /// A library target attempted to use a public bridging header.
+    case publicBridgingHeaderInLibraryTarget(target: String)
+
+    /// More than one bridging header was specified for a target.
+    case multipleBridgingHeaders(target: String)
+
     /// Default localization not set in the presence of localized resources.
     case defaultLocalizationNotSet
 
@@ -96,17 +108,6 @@ public enum ModuleError: Swift.Error {
         scmPackage: PackageIdentity,
         modules: [String]
     )
-
-    /// Indicates that an invalid trait was enabled.
-    case invalidTrait(
-        package: PackageIdentity,
-        trait: String
-    )
-
-    case disablingDefaultTraitsOnEmptyTraits(
-        parentPackage: PackageIdentity,
-        packageName: String
-    )
 }
 
 extension ModuleError: CustomStringConvertible {
@@ -115,8 +116,8 @@ extension ModuleError: CustomStringConvertible {
         case .duplicateModule(let target, let packages):
             let packages = packages.map(\.description).sorted().joined(separator: "', '")
             return "multiple packages ('\(packages)') declare targets with a conflicting name: '\(target)’; target names need to be unique across the package graph"
-        case .moduleNotFound(let target, let type, let shouldSuggestRelaxedSourceDir, let expectedLocation):
-            var clauses = ["Source files for target \(target) of type \(type) should be located under '\(expectedLocation)/\(target)'"]
+        case .moduleNotFound(let target, _, let shouldSuggestRelaxedSourceDir, let expectedLocation):
+            var clauses = ["Source files for target \(target) should be located under '\(expectedLocation)/\(target)'"]
             if shouldSuggestRelaxedSourceDir {
                 clauses.append("'\(expectedLocation)'")
             }
@@ -155,6 +156,14 @@ extension ModuleError: CustomStringConvertible {
             return "invalid custom path '\(path)' for target '\(target)'"
         case .invalidHeaderSearchPath(let path):
             return "invalid header search path '\(path)'; header search path should not be outside the package root"
+        case .invalidBridgingHeaderPath(let target, let path):
+            return "invalid bridging header '\(path)' in target '\(target)'; the bridging header should not be outside the package root"
+        case .bridgingHeaderInPublicHeadersDirectory(let target, let path):
+            return "invalid bridging header '\(path)' in target '\(target)'; the bridging header must not be inside the target's public headers directory"
+        case .publicBridgingHeaderInLibraryTarget(let target):
+            return "library target '\(target)' cannot use a bridging header with '.public' visibility; only '.internal' visibility is supported in libraries"
+        case .multipleBridgingHeaders(let target):
+            return "target '\(target)' has more than one bridging header specified"
         case .defaultLocalizationNotSet:
             return "manifest property 'defaultLocalization' not set; it is required in the presence of localized resources"
         case .pluginCapabilityNotDeclared(let target):
@@ -185,14 +194,6 @@ extension ModuleError: CustomStringConvertible {
             this may indicate that the two packages are the same and can be de-duplicated \
             by activating the automatic source-control to registry replacement, or by using mirrors. \
             if they are not duplicate consider using the `moduleAliases` parameter in manifest to provide unique names
-            """
-        case .invalidTrait(let package, let trait):
-            return """
-            Trait '"\(trait)"' is not declared by package '\(package)'.
-            """
-        case .disablingDefaultTraitsOnEmptyTraits(let parentPackage, let packageName):
-            return """
-            Disabled default traits by package '\(parentPackage)' on package '\(packageName)' that declares no traits. This is prohibited to allow packages to adopt traits initially without causing an API break.
             """
         }
     }
@@ -232,7 +233,7 @@ extension Module.Error: CustomStringConvertible {
         case .invalidName(let path, let problem):
             "invalid target name at '\(path)'; \(problem)"
         case .mixedSources(let path):
-            "target at '\(path)' contains mixed language source files; feature not supported"
+            "target at '\(path)' contains mixed language source files; mixed language targets require a tools version of 6.5 or later"
         }
     }
 }
@@ -645,7 +646,9 @@ public final class PackageBuilder {
                 target.type,
                 shouldSuggestRelaxedSourceDir: self.manifest
                     .shouldSuggestRelaxedSourceDir(type: target.type),
-                expectedLocation: path.pathString
+                expectedLocation: target.templateInitializationOptions != nil
+                    ? PackageBuilder.predefinedTemplateDirectories[0]
+                    : PackageBuilder.suggestedPredefinedSourceDirectory(type: target.type)
             )
         }
 
@@ -1044,6 +1047,34 @@ public final class PackageBuilder {
 
         // Create and return the right kind of target depending on what kind of sources we found.
         if sources.hasSwiftSources {
+            var clangModuleInfo: ClangModuleInfo? = nil
+            // If this is a mixed source target, we also need to compute the clang module info.
+            let hasPublicHeaders = self.fileSystem.exists(publicHeadersPath)
+            let hasHeaderOnlyCModule = self.manifest.toolsVersion >= .v6_5 && hasPublicHeaders
+            if sources.hasClangSources || hasHeaderOnlyCModule {
+                let moduleMapType: ModuleMapType
+                let includeDir: AbsolutePath?
+                if hasPublicHeaders {
+                    let moduleMapGenerator = ModuleMapGenerator(
+                        targetName: potentialModule.name,
+                        moduleName: potentialModule.name.spm_mangledToC99ExtendedIdentifier(),
+                        publicHeadersDir: publicHeadersPath,
+                        fileSystem: self.fileSystem
+                    )
+                    moduleMapType = moduleMapGenerator.determineModuleMapType(observabilityScope: self.observabilityScope)
+                    includeDir = publicHeadersPath
+                } else {
+                    moduleMapType = .none
+                    includeDir = nil
+                }
+                clangModuleInfo = ClangModuleInfo(
+                    includeDir: includeDir,
+                    moduleMapType: moduleMapType,
+                    headers: headers,
+                    cLanguageStandard: self.manifest.cLanguageStandard,
+                    cxxLanguageStandard: self.manifest.cxxLanguageStandard
+                )
+            }
             return try SwiftModule(
                 name: potentialModule.name,
                 potentialBundleName: potentialBundleName,
@@ -1056,6 +1087,7 @@ public final class PackageBuilder {
                 dependencies: dependencies,
                 packageAccess: potentialModule.packageAccess,
                 declaredSwiftVersions: self.declaredSwiftVersions(),
+                clangModuleInfo: clangModuleInfo,
                 buildSettings: buildSettings,
                 buildSettingsDescription: manifestTarget.settings,
                 // unsafe flags check disabled in 6.2
@@ -1113,6 +1145,60 @@ public final class PackageBuilder {
         }
     }
 
+    private func resolvedSettings(for target: TargetDescription) throws -> [TargetBuildSettingDescription.Setting] {
+        var resolved: [TargetBuildSettingDescription.Setting] = []
+
+        // first, validate defaults
+        for setting in manifest.defaultSettings ?? [] {
+            if case .unsafeFlags = setting.kind {
+                throw ModuleError.invalidManifestConfig(
+                    self.identity.description, "default settings cannot contain unsafe flags"
+                )
+            }
+        }
+
+        // copy over all existing settings, substituting in defaults if encountered.
+        for setting in target.settings {
+            switch setting.kind {
+            case .defaults:
+                if setting.condition != nil {
+                    throw ModuleError.invalidManifestConfig(
+                        self.identity.description, "target settings may not conditionally reference package defaults"
+                    )
+                }
+
+                guard let defaults = manifest.defaultSettings?.filter({ $0.tool == setting.tool }) else {
+                    throw ModuleError.invalidManifestConfig(
+                        self.identity.description, "target references default settings, but none are defined for the package"
+                    )
+                }
+
+                resolved.append(contentsOf: defaults)
+            default:
+                resolved.append(setting)
+            }
+        }
+
+        // Now, apply the defaults if nothing explicit is present.
+        if !target.explicitSettings.swift {
+            resolved.append(contentsOf: manifest.defaultSettings?.filter({ $0.tool == .swift }) ?? [])
+        }
+
+        if !target.explicitSettings.c {
+            resolved.append(contentsOf: manifest.defaultSettings?.filter({ $0.tool == .c }) ?? [])
+        }
+
+        if !target.explicitSettings.cxx {
+            resolved.append(contentsOf: manifest.defaultSettings?.filter({ $0.tool == .cxx }) ?? [])
+        }
+
+        if !target.explicitSettings.linker {
+            resolved.append(contentsOf: manifest.defaultSettings?.filter({ $0.tool == .linker }) ?? [])
+        }
+
+        return resolved
+    }
+
     /// Creates build setting assignment table for the given target.
     func buildSettings(
         for target: TargetDescription?,
@@ -1129,8 +1215,17 @@ public final class PackageBuilder {
 
         table.add(versionAssignment, for: .SWIFT_VERSION)
 
+        // A target may configure at most one bridging header.
+        let bridgingHeaderCount = target.settings.filter {
+            if case .bridgingHeader = $0.kind { return true }
+            return false
+        }.count
+        if bridgingHeaderCount > 1 {
+            throw ModuleError.multipleBridgingHeaders(target: target.name)
+        }
+
         // Process each setting.
-        for setting in target.settings {
+        for setting in try resolvedSettings(for: target) {
             if let traits = setting.condition?.traits, traits.intersection(self.enabledTraits.names).isEmpty {
                 // The setting is currently not enabled so we should skip it
                 continue
@@ -1205,6 +1300,37 @@ public final class PackageBuilder {
                 } else {
                     values = []
                 }
+
+            case .bridgingHeader(let path, let visibility):
+                switch setting.tool {
+                case .c, .cxx, .linker:
+                    throw InternalError("only Swift supports bridging headers")
+                case .swift:
+                    decl = .SWIFT_OBJC_BRIDGING_HEADER
+                }
+
+                if target.type == .regular && visibility == .public {
+                    throw ModuleError.publicBridgingHeaderInLibraryTarget(target: target.name)
+                }
+
+                let bridgingHeaderPath = try AbsolutePath(validating: path, relativeTo: targetRoot)
+                guard bridgingHeaderPath.isDescendantOfOrEqual(to: self.packagePath) else {
+                    throw ModuleError.invalidBridgingHeaderPath(target: target.name, path: path)
+                }
+
+                let publicHeadersDir = try targetRoot.appending(
+                    RelativePath(validating: target.publicHeadersPath ?? "include")
+                )
+                if bridgingHeaderPath.isDescendantOfOrEqual(to: publicHeadersDir) {
+                    throw ModuleError.bridgingHeaderInPublicHeadersDirectory(target: target.name, path: path)
+                }
+
+                values = [bridgingHeaderPath.pathString]
+
+                var visibilityAssignment = BuildSettings.Assignment()
+                visibilityAssignment.values = [visibility == .internal ? "YES" : "NO"]
+                visibilityAssignment.conditions = self.buildConditions(from: setting.condition)
+                table.add(visibilityAssignment, for: .SWIFT_BRIDGING_HEADER_IS_INTERNAL)
 
             case .unsafeFlags(let _values):
                 values = _values
@@ -1368,6 +1494,8 @@ public final class PackageBuilder {
                 }
 
                 values = ["-default-isolation", isolation.rawValue]
+            case .defaults:
+                throw InternalError("defaults cannot be in resolved settings")
             }
 
             // Create an assignment for this setting.
@@ -1380,7 +1508,7 @@ public final class PackageBuilder {
         }
 
         // For each trait we are now generating an additional define
-        for trait in self.enabledTraits {
+        for trait in self.enabledTraits.sorted() {
             var assignment = BuildSettings.Assignment()
             assignment.values = ["\(trait)"]
             assignment.conditions = []
@@ -1397,14 +1525,8 @@ public final class PackageBuilder {
             conditions.append(.init(configuration: config))
         }
 
-        if let platforms = condition?.platformNames.map({
-            if let platform = platformRegistry.platformByName[$0] {
-                platform
-            } else {
-                PackageModel.Platform.custom(name: $0, oldestSupportedVersion: .unknown)
-            }
-        }), !platforms.isEmpty {
-            conditions.append(.init(platforms: platforms))
+        if let platforms = condition?.platformNames.flatMap({ platformRegistry.platforms(named: $0) }), !platforms.isEmpty {
+            conditions.append(.init(platforms: OrderedSet(platforms).elements))
         }
 
         if let traits = condition?.traits {
@@ -1755,9 +1877,16 @@ public final class PackageBuilder {
             if executableTargetCount == 0 {
                 if let target = targets.spm_only {
                     self.observabilityScope
-                        .emit(.executableProductTargetNotExecutable(product: product.name, target: target.name))
+                        .emit(.executableProductTargetNotExecutable(
+                            product: product.name,
+                            target: target.name,
+                            toolsVersion: self.manifest.toolsVersion
+                        ))
                 } else {
-                    self.observabilityScope.emit(.executableProductWithoutExecutableTarget(product: product.name))
+                    self.observabilityScope.emit(.executableProductWithoutExecutableTarget(
+                        product: product.name,
+                        toolsVersion: self.manifest.toolsVersion
+                    ))
                 }
             } else {
                 self.observabilityScope.emit(.executableProductWithMoreThanOneExecutableTarget(product: product.name))
@@ -1861,28 +1990,6 @@ extension Manifest {
 }
 
 extension Sources {
-    public var hasSwiftSources: Bool {
-        paths.contains { path in
-            guard let ext = path.extension else { return false }
-
-            return FileRuleDescription.swift.fileTypes.contains(ext)
-        }
-    }
-
-    public var hasClangSources: Bool {
-        let supportedClangFileExtensions = FileRuleDescription.clang.fileTypes.union(FileRuleDescription.asm.fileTypes)
-
-        return paths.contains { path in
-            guard let ext = path.extension else { return false }
-
-            return supportedClangFileExtensions.contains(ext)
-        }
-    }
-
-    public var containsMixedLanguage: Bool {
-        self.hasSwiftSources && self.hasClangSources
-    }
-
     /// Determine module type based on the sources.
     fileprivate func computeModuleKind() -> Module.Kind {
         let isLibrary = !relativePaths.contains { path in

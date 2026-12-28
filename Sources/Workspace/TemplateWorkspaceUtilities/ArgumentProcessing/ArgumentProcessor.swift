@@ -10,8 +10,8 @@
 //
 //===----------------------------------------------------------------------===//
 
-import ArgumentParserToolInfo
-import Basics
+public import ArgumentParserToolInfo
+public import Basics
 import Foundation
 
 /// `TemplateCLIConstructor` attempts to parse a set of predefined arguments for a CLI tool

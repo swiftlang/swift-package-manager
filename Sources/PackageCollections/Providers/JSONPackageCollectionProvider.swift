@@ -14,11 +14,11 @@ import _Concurrency
 
 import Basics
 import Dispatch
-import struct Foundation.Data
-import struct Foundation.Date
-import class Foundation.JSONDecoder
-import class Foundation.ProcessInfo
-import struct Foundation.URL
+public import struct Foundation.Data
+public import struct Foundation.Date
+public import class Foundation.JSONDecoder
+public import class Foundation.ProcessInfo
+public import struct Foundation.URL
 
 import PackageCollectionsModel
 import PackageCollectionsSigning
@@ -386,7 +386,6 @@ struct JSONPackageCollectionProvider: PackageCollectionProvider {
         let client = LegacyHTTPClient()
         // TODO: make these defaults configurable?
         client.configuration.requestTimeout = .seconds(5)
-        client.configuration.retryStrategy = .exponentialBackoff(maxAttempts: 3, baseDelay: .milliseconds(50))
         client.configuration.circuitBreakerStrategy = .hostErrors(maxErrors: 50, age: .seconds(30))
         return client
     }

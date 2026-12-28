@@ -12,45 +12,47 @@
 
 import _Concurrency
 
-import struct Basics.AbsolutePath
-import struct Basics.InternalError
-import class Basics.ObservabilityScope
-import func Basics.os_signpost
-import struct Basics.RelativePath
-import enum Basics.SignpostName
-import struct Basics.SourceControlURL
-import class Basics.ThreadSafeKeyValueStore
+public import struct Basics.AbsolutePath
+public import struct Basics.InternalError
+public import class Basics.ObservabilityScope
+public import func Basics.os_signpost
+public import struct Basics.RelativePath
+public import enum Basics.SignpostName
+public import struct Basics.SourceControlURL
+public import class Basics.ThreadSafeKeyValueStore
 import class Dispatch.DispatchGroup
 import struct Dispatch.DispatchTime
 import enum Dispatch.DispatchTimeInterval
-import struct PackageGraph.Assignment
-import enum PackageGraph.BoundVersion
-import enum PackageGraph.ContainerUpdateStrategy
-import protocol PackageGraph.CustomPackageContainer
-import struct PackageGraph.DependencyResolverBinding
-import protocol PackageGraph.DependencyResolverDelegate
-import struct PackageGraph.Incompatibility
-import struct PackageGraph.MultiplexResolverDelegate
-import struct PackageGraph.ObservabilityDependencyResolverDelegate
-import struct PackageGraph.PackageContainerConstraint
-import protocol PackageGraph.PackageContainerProvider
-import struct PackageGraph.PackageGraphRoot
-import struct PackageGraph.PackageGraphRootInput
-import class PackageGraph.ResolvedPackagesStore
-import struct PackageGraph.PubGrubDependencyResolver
-import struct PackageGraph.Term
+public import struct PackageGraph.Assignment
+public import enum PackageGraph.BoundVersion
+public import enum PackageGraph.ContainerUpdateStrategy
+public import protocol PackageGraph.CustomPackageContainer
+public import protocol PackageGraph.PackageContainer
+public import struct PackageGraph.DependencyResolverBinding
+public import protocol PackageGraph.DependencyResolverDelegate
+public import struct PackageGraph.Incompatibility
+public import struct PackageGraph.MultiplexResolverDelegate
+public import struct PackageGraph.ObservabilityDependencyResolverDelegate
+public import struct PackageGraph.PackageContainerConstraint
+public import protocol PackageGraph.PackageContainerProvider
+public import struct PackageGraph.PackageGraphRoot
+public import struct PackageGraph.PackageGraphRootInput
+public import class PackageGraph.ResolvedPackagesStore
+public import struct PackageGraph.PubGrubDependencyResolver
+public import struct PackageGraph.Term
 import class PackageLoading.ManifestLoader
-import enum PackageModel.PackageDependency
-import struct PackageModel.PackageIdentity
-import struct PackageModel.PackageReference
-import enum PackageModel.ProductFilter
-import struct PackageModel.ToolsVersion
-import struct SourceControl.Revision
-import struct TSCUtility.Version
-import struct PackageModel.TargetDescription
-import struct PackageModel.TraitDescription
-import enum PackageModel.TraitConfiguration
-import class PackageModel.Manifest
+public import enum PackageModel.PackageDependency
+public import struct PackageModel.PackageIdentity
+public import struct PackageModel.PackageReference
+public import enum PackageModel.ProductFilter
+public import struct PackageModel.ToolsVersion
+public import struct SourceControl.Revision
+public import struct TSCUtility.Version
+public import struct PackageModel.TargetDescription
+public import struct PackageModel.TraitDescription
+public import enum PackageModel.TraitConfiguration
+public import class PackageModel.Manifest
+public import enum PackageModel.MultiMajorVersions
 
 extension Workspace {
     enum ResolvedFileStrategy {
@@ -128,7 +130,7 @@ extension Workspace {
                 }
         }
 
-        let updateResults: [DependencyResolverBinding]
+        let updateResults: PubGrubDependencyResolver.ResolutionResult
         if skipUpdateForResolvedPackages && !self.configuration.skipDependenciesUpdates {
             let localProvider = ResolverPrecomputationProvider(
                 root: graphRoot,
@@ -180,8 +182,15 @@ extension Workspace {
             }
         } else {
             // Resolve the dependencies.
+            let (packagesToWarm, prefetchedContainers) = await self.prefetchContainers(
+                rootManifests: rootManifests,
+                rootDependencies: root.dependencies,
+                observabilityScope: observabilityScope
+            )
             let resolver = try self.createResolver(
                 resolvedPackages: resolvedPackages,
+                prefetchPackages: packagesToWarm,
+                prefetchedContainers: prefetchedContainers,
                 observabilityScope: observabilityScope
             )
             self.activeResolver = resolver
@@ -222,13 +231,23 @@ extension Workspace {
             return nil
         }
 
+        // Reset traits map so updated manifests (potentially new versions with different traits)
+        // rebuild it from scratch rather than accumulating stale entries from previous versions.
+        self.enabledTraitsMap = .init()
+
         // Load the updated manifests.
         let updatedDependencyManifests = try await self.loadDependencyManifests(
             root: graphRoot,
             observabilityScope: observabilityScope
         )
         // If we have missing packages, something is fundamentally wrong with the resolution of the graph
-        let stillMissingPackages = try updatedDependencyManifests.missingPackages
+        let possibleMissingPackages = try updatedDependencyManifests.missingPackages
+        var stillMissingPackages: [PackageReference] = []
+        for pkg in possibleMissingPackages {
+            if await !self.state.isMultiMajor(identity: pkg.identity) {
+                stillMissingPackages.append(pkg)
+            }
+        }
         guard stillMissingPackages.isEmpty else {
             observabilityScope.emit(BinaryArtifactsManagerError.exhaustedAttempts(missing: stillMissingPackages))
             return nil
@@ -254,6 +273,13 @@ extension Workspace {
         // Update prebuilts
         try await self.updatePrebuilts(
             manifests: currentManifests,
+            addedOrUpdatedPackages: addedOrUpdatedPackages,
+            observabilityScope: observabilityScope
+        )
+
+        // Update traits; validation check.
+        try await self.validateUpdatedTraits(
+            manifests: updatedDependencyManifests,
             addedOrUpdatedPackages: addedOrUpdatedPackages,
             observabilityScope: observabilityScope
         )
@@ -568,6 +594,13 @@ extension Workspace {
             observabilityScope: observabilityScope
         )
 
+        // Update traits; validation check
+        try await self.validateUpdatedTraits(
+            manifests: currentManifests,
+            addedOrUpdatedPackages: [],
+            observabilityScope: observabilityScope
+        )
+
         let precomputationResult = try await self.precomputeResolution(
             root: graphRoot,
             dependencyManifests: currentManifests,
@@ -675,6 +708,12 @@ extension Workspace {
                     observabilityScope: observabilityScope
                 )
 
+                try await self.validateUpdatedTraits(
+                    manifests: currentManifests,
+                    addedOrUpdatedPackages: [],
+                    observabilityScope: observabilityScope
+                )
+
                 return currentManifests
             case .required(let reason):
                 delegate?.willResolveDependencies(reason: reason)
@@ -688,7 +727,17 @@ extension Workspace {
 
 
         // Perform dependency resolution.
-        let resolver = try self.createResolver(resolvedPackages: resolvedPackagesStore.resolvedPackages, observabilityScope: observabilityScope)
+        let (packagesToWarm, prefetchedContainers) = await self.prefetchContainers(
+            rootManifests: rootManifests,
+            rootDependencies: root.dependencies,
+            observabilityScope: observabilityScope
+        )
+        let resolver = try self.createResolver(
+            resolvedPackages: resolvedPackagesStore.resolvedPackages,
+            prefetchPackages: packagesToWarm,
+            prefetchedContainers: prefetchedContainers,
+            observabilityScope: observabilityScope
+        )
         self.activeResolver = resolver
 
         let result = await self.resolveDependencies(
@@ -696,6 +745,9 @@ extension Workspace {
             constraints: computedConstraints,
             observabilityScope: observabilityScope
         )
+
+        // todo bp; using the result from resolution, inject new dependency nodes/manifests to load
+        // re: multiple majors while maintaining their modified id
 
         // Reset the active resolver.
         self.activeResolver = nil
@@ -721,7 +773,13 @@ extension Workspace {
         )
 
         // If we still have missing packages, something is fundamentally wrong with the resolution of the graph
-        let stillMissingPackages = try updatedDependencyManifests.missingPackages
+        let possibleMissingPackages = try updatedDependencyManifests.missingPackages
+        var stillMissingPackages: [PackageReference] = []
+        for pkg in possibleMissingPackages {
+            if await !self.state.isMultiMajor(identity: pkg.identity) {
+                stillMissingPackages.append(pkg)
+            }
+        }
         guard stillMissingPackages.isEmpty else {
             observabilityScope.emit(BinaryArtifactsManagerError.exhaustedAttempts(missing: stillMissingPackages))
             return updatedDependencyManifests
@@ -750,6 +808,13 @@ extension Workspace {
             observabilityScope: observabilityScope
         )
 
+        // Update traits; validation check.
+        try await self.validateUpdatedTraits(
+            manifests: updatedDependencyManifests,
+            addedOrUpdatedPackages: addedOrUpdatedPackages,
+            observabilityScope: observabilityScope
+        )
+
         return updatedDependencyManifests
     }
 
@@ -764,11 +829,12 @@ extension Workspace {
     @discardableResult
     fileprivate func updateDependenciesCheckouts(
         root: PackageGraphRoot,
-        updateResults: [DependencyResolverBinding],
+        updateResults: PubGrubDependencyResolver.ResolutionResult,
         updateBranches: Bool = false,
         observabilityScope: ObservabilityScope
     ) async -> [(PackageReference, PackageStateChange)] {
         // Get the update package states from resolved results.
+
         guard let packageStateChanges = await observabilityScope.trap({
             try await self.computePackageStateChanges(
                 root: root,
@@ -837,6 +903,51 @@ extension Workspace {
         observabilityScope: ObservabilityScope
     ) async throws -> AbsolutePath {
         switch requirement {
+        case .multipleMajorVersions(let versions):
+            // todo bp
+            MultiMajorVersions.log("[MultiMajor][2-Checkouts] checking out '\(package.identity)' at \(versions.sorted().map(\.description).joined(separator: ", "))")
+            let container = try await packageContainerProvider.getContainer(
+                for: package,
+                updateStrategy: ContainerUpdateStrategy.never,
+                observabilityScope: observabilityScope
+            )
+
+            var repos: [AbsolutePath] = []
+
+            if let container = container as? SourceControlPackageContainer {
+                // todo bp get available versions, consolidate all nodes.
+                // todo: should oNLY  ever match the version specifier in the identity to the version needed here?
+                for version in versions {
+                    guard let tag = await container.getTag(for: version) else {
+                        throw try await InternalError(
+                            "unable to get tag for \(package) \(version); available versions \(container.versionsDescending())"
+                        )
+                    }
+
+                    let revision = try container.getRevision(forTag: tag)
+                    try container.checkIntegrity(version: version, revision: revision)
+
+                    // TODO BP: need a way to group all the nodes representing major versions together,
+                    // nest them underneath a directory in checkouts/ with the same base name of the original
+                    // package id.
+                    let repo = try await self.checkoutRepository(
+                        package: package,
+                        at: .version(version, revision: revision),
+                        isMultipleMajor: true,
+                        observabilityScope: observabilityScope
+                    )
+                    repos.append(repo)
+                }
+            } else {
+                throw InternalError("MULTI MAJOR for \(package.identity) of type \(package.kind)")
+            }
+
+            if let repo = repos.first {
+                return repo
+            } else {
+                throw InternalError("No file found for multi majors -- this error is placeholder")
+            }
+
         case .version(let version):
             let container = try await packageContainerProvider.getContainer(
                 for: package,
@@ -848,7 +959,7 @@ extension Workspace {
                 // FIXME: We need to get the revision here, and we don't have a
                 // way to get it back out of the resolver which is very
                 // annoying. Maybe we should make an SPI on the provider for this?
-                guard let tag = container.getTag(for: version) else {
+                guard let tag = await container.getTag(for: version) else {
                     throw try await InternalError(
                         "unable to get tag for \(package) \(version); available versions \(container.versionsDescending())"
                     )
@@ -858,6 +969,7 @@ extension Workspace {
                 return try await self.checkoutRepository(
                     package: package,
                     at: .version(version, revision: revision),
+                    isMultipleMajor: false,
                     observabilityScope: observabilityScope
                 )
             } else if let _ = container as? RegistryPackageContainer {
@@ -884,6 +996,7 @@ extension Workspace {
             return try await self.checkoutRepository(
                 package: package,
                 at: .revision(revision),
+                isMultipleMajor: false,
                 observabilityScope: observabilityScope
             )
 
@@ -891,6 +1004,7 @@ extension Workspace {
             return try await self.checkoutRepository(
                 package: package,
                 at: .branch(name: branch, revision: revision),
+                isMultipleMajor: false,
                 observabilityScope: observabilityScope
             )
 
@@ -950,7 +1064,7 @@ extension Workspace {
         let computedConstraints =
         try root.constraints(self.enabledTraitsMap) +
             // Include constraints from the manifests in the graph root.
-        root.manifests.values.flatMap { try $0.dependencyConstraints(productFilter: .everything, self.enabledTraitsMap[$0.packageIdentity]) } +
+        root.manifests.values.flatMap { try $0.dependencyConstraints(productFilter: .everything, self.enabledTraitsMap[$0]) } +
             dependencyManifests.dependencyConstraints +
             constraints
 
@@ -996,7 +1110,8 @@ extension Workspace {
         }
 
         guard let requiredDependencies = observabilityScope
-            .trap({ try dependencyManifests.requiredPackages.filter(\.kind.isResolvable) })
+            .trap({ try
+                dependencyManifests.requiredPackages.filter(\.kind.isResolvable) })
         else {
             return nil
         }
@@ -1029,6 +1144,8 @@ extension Workspace {
 
             case unversioned
 
+            case multipleMajorVersions([Version])
+
             public var description: String {
                 switch self {
                 case .version(let version):
@@ -1037,6 +1154,8 @@ extension Workspace {
                     return "requirement(\(revision) \(branch ?? ""))"
                 case .unversioned:
                     return "requirement(unversioned)"
+                case .multipleMajorVersions(let versions):
+                    return "requirement(\(versions.map(\.description).joined(separator: ", ")))"
                 }
             }
 
@@ -1048,6 +1167,8 @@ extension Workspace {
                     return "\(revision) \(branch ?? "")"
                 case .unversioned:
                     return "unversioned"
+                case .multipleMajorVersions(let versions):
+                    return "\(versions.map(\.description).joined(separator: ", "))"
                 }
             }
         }
@@ -1099,7 +1220,7 @@ extension Workspace {
     /// Computes states of the packages based on last stored state.
     fileprivate func computePackageStateChanges(
         root: PackageGraphRoot,
-        resolvedDependencies: [DependencyResolverBinding],
+        resolvedDependencies: PubGrubDependencyResolver.ResolutionResult,
         updateBranches: Bool,
         observabilityScope: ObservabilityScope
     ) async throws -> [(PackageReference, PackageStateChange)] {
@@ -1108,7 +1229,7 @@ extension Workspace {
         var packageStateChanges: [PackageIdentity: (PackageReference, PackageStateChange)] = [:]
 
         // Set the states from resolved dependencies results.
-        for binding in resolvedDependencies {
+        for binding in resolvedDependencies.bindings {
             // Get the existing managed dependency for this package ref, if any.
 
             // first find by identity only since edit location may be different by design
@@ -1207,13 +1328,28 @@ extension Workspace {
 
             case .version(let version):
                 let stateChange: PackageStateChange
+                let majorVersions = resolvedDependencies.multipleMajorVersionPackages[binding.package.identityWithoutMajor()]
+                let majorVersionForIdentity = resolvedDependencies.majorVersionForIdentity(binding.package)
                 switch currentDependency?.state {
                 case .sourceControlCheckout(.version(version, _)), .registryDownload(version, _), .custom(version, _):
                     stateChange = .unchanged
                 case .edited, .fileSystem, .sourceControlCheckout, .registryDownload, .custom:
-                    stateChange = .updated(.init(requirement: .version(version), products: binding.products))
+                    if let majorVersionForIdentity {
+                        stateChange = .updated(.init(requirement: .multipleMajorVersions([majorVersionForIdentity]), products: binding.products))
+                    } else if let majorVersions {
+                        stateChange = .updated(.init(requirement: .multipleMajorVersions(majorVersions.map({ $0 })), products: binding.products))
+                    } else {
+                        stateChange = .updated(.init(requirement: .version(version), products: binding.products))
+                    }
                 case nil:
-                    stateChange = .added(.init(requirement: .version(version), products: binding.products))
+                    // todo bp this is being run across every identity of major versions (dep, dep@1, dep@2 etc.)
+                    if let majorVersionForIdentity {
+                        stateChange = .added(.init(requirement: .multipleMajorVersions([majorVersionForIdentity]), products: binding.products))
+                    } else if let majorVersions {
+                        stateChange = .added(.init(requirement: .multipleMajorVersions(majorVersions.map({ $0 })), products: binding.products))
+                    } else {
+                        stateChange = .added(.init(requirement: .version(version), products: binding.products))
+                    }
                 }
                 packageStateChanges[binding.package.identity] = (binding.package, stateChange)
             }
@@ -1233,6 +1369,8 @@ extension Workspace {
         provider: PackageContainerProvider? = nil,
         resolvedPackages: ResolvedPackagesStore.ResolvedPackages,
         skipUpdateForResolvedPackages: Bool = false,
+        prefetchPackages: [PackageReference] = [],
+        prefetchedContainers: [PackageReference: any PackageContainer] = [:],
         observabilityScope: ObservabilityScope
     ) throws -> PubGrubDependencyResolver {
         var delegate: DependencyResolverDelegate
@@ -1251,6 +1389,8 @@ extension Workspace {
         return PubGrubDependencyResolver(
             provider: provider ?? packageContainerProvider,
             resolvedPackages: resolvedPackages,
+            prefetchPackages: prefetchPackages,
+            prefetchedContainers: prefetchedContainers,
             skipDependenciesUpdates: self.configuration.skipDependenciesUpdates,
             skipUpdateForResolvedPackages: skipUpdateForResolvedPackages,
             prefetchBasedOnResolvedFile: self.configuration.prefetchBasedOnResolvedFile,
@@ -1259,23 +1399,165 @@ extension Workspace {
         )
     }
 
+    /// Builds the list of packages to prefetch before PubGrub runs.
+    /// Reads `Package.resolved` from disk for the full transitive closure
+    /// (even during `swift package update` which clears the resolver's pins).
+    /// Falls back to root manifest direct deps on fresh checkout.
+    internal func prefetchPackages(
+        rootManifests: [AbsolutePath: Manifest],
+        rootDependencies: [PackageDependency] = [],
+        observabilityScope: ObservabilityScope
+    ) -> [PackageReference] {
+        // Current root URLs by identity (override deps win), to skip warming packages whose URL changed.
+        let rootRemoteLocations = Dictionary(
+            (rootManifests.values.flatMap(\.dependencies) + rootDependencies).compactMap { dep -> (PackageIdentity, String)? in
+                guard case .sourceControl(let settings) = dep,
+                      case .remote(let url) = settings.location else { return nil }
+                return (settings.identity, url.absoluteString)
+            },
+            uniquingKeysWith: { _, last in last }
+        )
+
+        // Identities overridden to a non-remote dependency, or provided by a root package, must not be
+        // warmed as remote.
+        let locallyOverriddenIdentities = Set(rootDependencies.compactMap { dep -> PackageIdentity? in
+            if case .sourceControl(let settings) = dep, case .remote = settings.location { return nil }
+            return dep.identity
+        }).union(rootManifests.values.map(\.packageIdentity))
+
+        // Prefer Package.resolved on disk — full transitive closure.
+        do {
+            let store = try self.resolvedPackagesStore.load()
+            let packages = store.resolvedPackages.values.compactMap { resolved -> PackageReference? in
+                switch resolved.state {
+                case .branch, .revision:
+                    return nil
+                case .version:
+                    // Only remote packages need warming; a local one clobbers overrides.
+                    guard case .remoteSourceControl(let resolvedURL) = resolved.packageRef.kind else { return nil }
+                    if locallyOverriddenIdentities.contains(resolved.packageRef.identity) {
+                        return nil // overridden to a local/non-remote dependency
+                    }
+                    if let rootURL = rootRemoteLocations[resolved.packageRef.identity],
+                       rootURL != resolvedURL.absoluteString {
+                        // URL changed since Package.resolved; skip so the warm container can't pin the stale location.
+                        observabilityScope.emit(
+                            debug: "not prefetching '\(resolved.packageRef.identity)': root URL '\(rootURL)' differs from resolved '\(resolvedURL.absoluteString)'"
+                        )
+                        return nil
+                    }
+                    return resolved.packageRef
+                }
+            }
+            if !packages.isEmpty {
+                return packages
+            }
+        } catch {
+            observabilityScope.emit(
+                info: "unable to load Package.resolved for prefetching; falling back to root manifest dependencies",
+                underlyingError: error
+            )
+        }
+
+        // Fresh checkout: no Package.resolved. Use root manifest deps, once per identity.
+        var seenIdentities = Set<PackageIdentity>()
+        return rootManifests.values.flatMap(\.dependencies).compactMap { dep in
+            guard case .sourceControl(let settings) = dep,
+                  case .remote(let url) = settings.location else { return nil }
+            guard !locallyOverriddenIdentities.contains(settings.identity) else { return nil }
+            switch settings.requirement {
+            case .branch, .revision:
+                return nil
+            case .exact, .range:
+                guard seenIdentities.insert(settings.identity).inserted else { return nil }
+                return PackageReference.remoteSourceControl(
+                    identity: settings.identity, url: url
+                )
+            }
+        }
+    }
+
+    internal func prefetchContainers(
+        rootManifests: [AbsolutePath: Manifest],
+        rootDependencies: [PackageDependency] = [],
+        observabilityScope: ObservabilityScope
+    ) async -> (packagesToWarm: [PackageReference], prefetchedContainers: [PackageReference: any PackageContainer]) {
+        let editedIdentities = await Set(self.state.dependencies.filter {
+            if case .edited = $0.state { return true }
+            return false
+        }.map(\.packageRef.identity))
+        let packagesToWarm = self.prefetchPackages(
+            rootManifests: rootManifests,
+            rootDependencies: rootDependencies,
+            observabilityScope: observabilityScope
+        ).filter { !editedIdentities.contains($0.identity) }
+
+        guard self.configuration.prefetchBasedOnResolvedFile else {
+            return (packagesToWarm, [:])
+        }
+
+        let updateStrategy: ContainerUpdateStrategy = self.configuration.skipDependenciesUpdates ? .never : .always
+        let prefetched = await withTaskGroup(of: (PackageReference, (any PackageContainer)?).self) { group in
+            for package in packagesToWarm {
+                group.addTask {
+                    do {
+                        // Use the same provider as the resolver (which honors a custom package container
+                        // provider), since these containers are handed to it: bypassing it would fetch
+                        // packages the custom provider is meant to supply, and override its containers.
+                        let container = try await self.packageContainerProvider.getContainer(
+                            for: package,
+                            updateStrategy: updateStrategy,
+                            observabilityScope: observabilityScope
+                        )
+                        return (package, container)
+                    } catch {
+                        observabilityScope.emit(
+                            debug: "prefetch failed for '\(package.identity)'",
+                            underlyingError: error
+                        )
+                        return (package, nil)
+                    }
+                }
+            }
+            var result = [PackageReference: any PackageContainer]()
+            for await (ref, container) in group {
+                if let container { result[ref] = container }
+            }
+            return result
+        }
+        return (packagesToWarm, prefetched)
+    }
+
     /// Runs the dependency resolver based on constraints provided and returns the results.
     fileprivate func resolveDependencies(
         resolver: PubGrubDependencyResolver,
         constraints: [PackageContainerConstraint],
         observabilityScope: ObservabilityScope
-    ) async -> [DependencyResolverBinding] {
+    ) async -> PubGrubDependencyResolver.ResolutionResult {
         os_signpost(.begin, name: SignpostName.pubgrub)
         let result = await resolver.solve(constraints: constraints)
         os_signpost(.end, name: SignpostName.pubgrub)
 
         // Take an action based on the result.
         switch result {
-        case .success(let bindings):
-            return bindings
+        case .success(let resolutionResult):
+            // Detect which packages are slated for multiple major versions:
+            if !resolutionResult.multipleMajorVersionPackages.isEmpty {
+                var multipleMajorAssignments: [PackageReference: [DependencyResolverBinding]] = [:]
+                // Organize the assignments accordingly;
+                for (pkg, versions) in resolutionResult.multipleMajorVersionPackages {
+                    let assignmentsForPkg = resolutionResult.bindings.filter({ $0.package.identity.description.hasPrefix(pkg.identity.description) })
+                    multipleMajorAssignments[pkg, default: []].append(contentsOf: assignmentsForPkg)
+                }
+                for (pkg, binding) in multipleMajorAssignments {
+                    MultiMajorVersions.log("[MultiMajor][1-Resolution] '\(pkg.identity)' resolved to: \(binding.map({ "\($0.package.identity) -> \($0.boundVersion.description)" }).joined(separator: ", "))")
+                }
+            }
+
+            return resolutionResult
         case .failure(let error):
             observabilityScope.emit(error)
-            return []
+            return .init()
         }
     }
 

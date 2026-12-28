@@ -12,28 +12,28 @@
 
 import _Concurrency
 
-import struct Basics.AbsolutePath
-import protocol Basics.FileSystem
-import struct Basics.InternalError
-import class Basics.ObservabilityScope
-import struct Basics.SourceControlURL
-import class Basics.ThreadSafeKeyValueStore
-import class PackageGraph.ResolvedPackagesStore
-import class PackageGraph.DependencyMirrors
+public import struct Basics.AbsolutePath
+public import protocol Basics.FileSystem
+public import struct Basics.InternalError
+public import class Basics.ObservabilityScope
+public import struct Basics.SourceControlURL
+public import class Basics.ThreadSafeKeyValueStore
+public import class PackageGraph.ResolvedPackagesStore
+public import class PackageGraph.DependencyMirrors
 import protocol PackageLoading.ManifestLoaderProtocol
-import protocol PackageModel.DependencyMapper
-import protocol PackageModel.IdentityResolver
-import class PackageModel.Manifest
-import enum PackageModel.PackageDependency
-import struct PackageModel.PackageIdentity
-import struct PackageModel.PackageReference
-import struct PackageModel.TargetDescription
-import struct PackageModel.ToolsVersion
+public import protocol PackageModel.DependencyMapper
+public import protocol PackageModel.IdentityResolver
+public import class PackageModel.Manifest
+public import enum PackageModel.PackageDependency
+public import struct PackageModel.PackageIdentity
+public import struct PackageModel.PackageReference
+public import struct PackageModel.TargetDescription
+public import struct PackageModel.ToolsVersion
 import class PackageRegistry.RegistryClient
 import struct TSCUtility.Version
 
 // Need to import the whole module to get access to `+` operator on `DispatchTimeInterval`
-import Dispatch
+public import Dispatch
 
 extension Workspace {
     // the goal of this code is to help align dependency identities across source control and registry origins
@@ -172,7 +172,7 @@ extension Workspace {
             for dependency in manifest.dependencies {
                 var modifiedDependency = dependency
                 if let registryIdentity = transformations[dependency] {
-                    guard case .sourceControl(let settings) = dependency, case .remote(let scmURL) = settings.location else {
+                    guard case .sourceControl(let settings) = dependency, case .remote = settings.location else {
                         // an implementation mistake
                         throw InternalError("unexpected non-source-control dependency: \(dependency)")
                     }
@@ -279,6 +279,16 @@ extension Workspace {
                         modifiedDependencies.append(modifiedDependency)
                     }
 
+                    let modifiedPluginUsages = target.pluginUsages?.map { usage in
+                        guard case .plugin(let name, .some(let packageName)) = usage,
+                              let modifiedPackageName =
+                              targetDependencyPackageNameTransformations[packageName.lowercased()]
+                        else {
+                            return usage
+                        }
+                        return TargetDescription.PluginUsage.plugin(name: name, package: modifiedPackageName)
+                    }
+
                     try modifiedTargets.append(
                         TargetDescription(
                             name: target.name,
@@ -295,8 +305,9 @@ extension Workspace {
                             providers: target.providers,
                             pluginCapability: target.pluginCapability,
                             settings: target.settings,
+                            explicitSettings: target.explicitSettings,
                             checksum: target.checksum,
-                            pluginUsages: target.pluginUsages
+                            pluginUsages: modifiedPluginUsages
                         )
                     )
                 }

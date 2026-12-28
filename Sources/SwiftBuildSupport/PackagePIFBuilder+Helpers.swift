@@ -15,17 +15,18 @@ import Foundation
 import protocol TSCBasic.FileSystem
 import struct TSCUtility.Version
 
-import struct Basics.AbsolutePath
-import struct Basics.Diagnostic
-import struct Basics.ObservabilityMetadata
-import struct Basics.RelativePath
-import struct Basics.SourceControlURL
-import class Basics.ObservabilityScope
-import class Basics.ObservabilitySystem
-import class Basics.ThreadSafeArrayStore
+public import struct Basics.AbsolutePath
+public import struct Basics.Diagnostic
+public import struct Basics.ObservabilityMetadata
+public import struct Basics.RelativePath
+public import struct Basics.SourceControlURL
+public import class Basics.ObservabilityScope
+public import class Basics.ObservabilitySystem
+public import class Basics.ThreadSafeArrayStore
 
 import enum PackageModel.BuildConfiguration
 import enum PackageModel.BuildSettings
+import struct PackageModel.ClangModuleInfo
 import class PackageModel.ClangModule
 import struct PackageModel.ConfigurationCondition
 import class PackageModel.Manifest
@@ -38,7 +39,9 @@ import struct PackageModel.Platform
 import struct PackageModel.PlatformDescription
 import struct PackageModel.PlatformRegistry
 import struct PackageModel.PlatformsCondition
+import struct PackageModel.PlatformVersion
 import class PackageModel.PluginModule
+import class PackageModel.PrebuiltTarget
 import class PackageModel.Product
 import enum PackageModel.ProductType
 import struct PackageModel.Resource
@@ -49,15 +52,15 @@ import class PackageModel.SystemLibraryModule
 import struct PackageModel.ToolsVersion
 import struct PackageModel.TraitCondition
 
-import struct PackageGraph.ResolvedModule
-import struct PackageGraph.ResolvedPackage
-import struct PackageGraph.ResolvedProduct
+public import struct PackageGraph.ResolvedModule
+public import struct PackageGraph.ResolvedPackage
+public import struct PackageGraph.ResolvedProduct
 
 import func PackageLoading.pkgConfigArgs
 
 import SPMBuildCore
 
-import enum SwiftBuild.ProjectModel
+public import enum SwiftBuild.ProjectModel
 
 // MARK: - PIF GUID Helpers
 
@@ -255,7 +258,7 @@ extension PackageModel.Module {
         switch self.type {
         case .executable, .snippet:
             true
-        case .library, .test, .macro, .systemModule, .plugin, .binary:
+        case .library, .test, .macro, .systemModule, .plugin, .binary, .prebuilt:
             false
         }
     }
@@ -264,7 +267,7 @@ extension PackageModel.Module {
         switch self.type {
         case .binary:
             true
-        case .library, .executable, .snippet, .test, .plugin, .macro, .systemModule:
+        case .library, .executable, .snippet, .test, .plugin, .macro, .systemModule, .prebuilt:
             false
         }
     }
@@ -274,7 +277,7 @@ extension PackageModel.Module {
         switch self.type {
         case .library, .executable, .snippet, .test, .macro:
             true
-        case .systemModule, .plugin, .binary:
+        case .systemModule, .plugin, .binary, .prebuilt:
             false
         }
     }
@@ -301,7 +304,19 @@ extension PackageModel.Platform {
 
 extension Sequence<PackageModel.PackageCondition> {
     func toPlatformFilter(toolsVersion: ToolsVersion) -> Set<ProjectModel.PlatformFilter> {
-        let pifPlatforms = self.flatMap { packageCondition -> [ProjectModel.BuildSettings.Platform] in
+        return .init(self.flatMap { packageCondition -> [ProjectModel.PlatformFilter] in
+            if let prebuiltsCondition = packageCondition.prebuiltsCondition,
+               let host = Platform.prebuiltsHost,
+               let hostPlatform = try? ProjectModel.BuildSettings.Platform(from: host)
+            {
+                return hostPlatform.toPlatformFilter().map {
+                    var filter = $0
+                    // Exclude the host platform if not whenHost.
+                    filter.exclude = !prebuiltsCondition.whenHost
+                    return filter
+                }
+            }
+
             guard let platforms = packageCondition.platformsCondition?.platforms else {
                 return []
             }
@@ -313,25 +328,24 @@ extension Sequence<PackageModel.PackageCondition> {
             if pifPlatformsForCondition.contains(.macOS), toolsVersion < ToolsVersion.v5_5 {
                 pifPlatformsForCondition.append(.macCatalyst)
             }
-            return pifPlatformsForCondition
-        }
-        return Set(pifPlatforms.flatMap { $0.toPlatformFilter() })
+            return pifPlatformsForCondition.flatMap { $0.toPlatformFilter() }
+        })
     }
 
     var splitIntoConcreteConditions: (
         [PackageModel.Platform?],
-        [PackageModel.BuildConfiguration],
-        [PackageModel.TraitCondition]
+        [PackageModel.BuildConfiguration]
     ) {
         var platformConditions: [PackageModel.PlatformsCondition] = []
         var configurationConditions: [PackageModel.ConfigurationCondition] = []
-        var traitConditions: [PackageModel.TraitCondition] = []
 
         for packageCondition in self {
             switch packageCondition {
             case .platforms(let condition): platformConditions.append(condition)
             case .configuration(let condition): configurationConditions.append(condition)
-            case .traits(let condition): traitConditions.append(condition)
+            case .traits, .prebuilts:
+                // These are resolved in the package graph
+                break
             }
         }
 
@@ -351,7 +365,7 @@ extension Sequence<PackageModel.PackageCondition> {
             configurationConditions.map(\.configuration)
         }
 
-        return (platforms, configurations, traitConditions)
+        return (platforms, configurations)
     }
 }
 
@@ -359,10 +373,13 @@ extension PackageModel.BuildSettings.Declaration {
     var allowsMultipleValues: Bool {
         switch self {
         // Swift.
-        case .SWIFT_ACTIVE_COMPILATION_CONDITIONS, .OTHER_SWIFT_FLAGS:
+        case .SWIFT_ACTIVE_COMPILATION_CONDITIONS, .OTHER_SWIFT_FLAGS, .SWIFT_INCLUDE_PATHS:
             true
 
         case .SWIFT_VERSION:
+            false
+
+        case .SWIFT_OBJC_BRIDGING_HEADER, .SWIFT_BRIDGING_HEADER_IS_INTERNAL:
             false
 
         // C family.
@@ -371,10 +388,6 @@ extension PackageModel.BuildSettings.Declaration {
 
         // Linker.
         case .OTHER_LDFLAGS, .LINK_LIBRARIES, .LINK_FRAMEWORKS:
-            true
-
-        // Prebuilts
-        case .PREBUILT_INCLUDE_PATHS, .PREBUILT_LIBRARY_PATHS, .PREBUILT_LIBRARIES:
             true
 
         default:
@@ -460,7 +473,7 @@ extension PackageGraph.ResolvedModule {
                 iOSVersion: iOSDeploymentTarget
             )
 
-            if let mappedVersion {
+            if let mappedVersion, PlatformVersion(mappedVersion) >= targetPlatform.oldestSupportedVersion {
                 deploymentTargets[targetPlatform] = mappedVersion
             }
         }
@@ -491,16 +504,22 @@ extension PackageGraph.ResolvedModule {
         try! AbsolutePath(validating: self.sources.root.pathString)
     }
 
-    /// Absolute paths to each of the header files  (*only* applies to C-language modules).
-    var headerFileAbsolutePaths: [AbsolutePath] {
-        guard let clangTarget = self.underlying as? ClangModule else { return [] }
-        return clangTarget.headers
+    private var clangModuleInfo: ClangModuleInfo? {
+        if let clangModule = self.underlying as? ClangModule {
+            return clangModule.clangModuleInfo
+        }
+        return (self.underlying as? SwiftModule)?.clangModuleInfo
     }
 
-    /// Relative path of the `include` directory (*only* applies to C-language modules).
+    /// Absolute paths to each of the header files.
+    var headerFileAbsolutePaths: [AbsolutePath] {
+        self.clangModuleInfo?.headers ?? []
+    }
+
+    /// Relative path of the `include` directory (applies to C-language and mixed-language modules).
     var includeDirRelativePath: RelativePath? {
-        guard let clangModule = self.underlying as? ClangModule else { return nil }
-        let relativePath = clangModule.includeDir.relative(to: self.sources.root).pathString
+        guard let includeDir = self.clangModuleInfo?.includeDir else { return nil }
+        let relativePath = includeDir.relative(to: self.sources.root).pathString
         return try! RelativePath(validating: relativePath)
     }
 
@@ -510,28 +529,30 @@ extension PackageGraph.ResolvedModule {
         return self.sourceDirAbsolutePath.appending(includeDirRelativePath)
     }
 
-    /// Module map type (*only* applies to C-language modules).
+    /// Module map type.
     var moduleMapType: ModuleMapType? {
-        guard let clangModule = self.underlying as? ClangModule else { return nil }
-        return clangModule.moduleMapType
+        self.clangModuleInfo?.moduleMapType
     }
 
-    /// The C language standard for which the module is configured (*only* applies to C-language modules).
+    /// The C language standard for which the module is configured.
     var cLanguageStandard: String? {
-        guard let clangModule = self.underlying as? ClangModule else { return nil }
-        return clangModule.cLanguageStandard
+        self.clangModuleInfo?.cLanguageStandard
     }
 
-    /// The C++ language standard for which the module is configured (*only* applies to C-language modules).
+    /// The C++ language standard for which the module is configured.
     var cxxLanguageStandard: String? {
-        guard let clangTarget = self.underlying as? ClangModule else { return nil }
-        return clangTarget.cxxLanguageStandard
+        self.clangModuleInfo?.cxxLanguageStandard
     }
 
-    /// Whether or not this module contains C++ sources (*only* applies to C-language modules).
+    /// Whether or not this module contains C++ sources.
     var isCxx: Bool {
-        guard let clangTarget = self.underlying as? ClangModule else { return false }
-        return clangTarget.isCXX
+        if let clangModule = self.underlying as? ClangModule {
+            return clangModule.isCXX
+        }
+        if let swiftModule = self.underlying as? SwiftModule {
+            return swiftModule.containsCXX
+        }
+        return false
     }
 
     /// The list of swift versions declared by the manifest.
@@ -543,6 +564,11 @@ extension PackageGraph.ResolvedModule {
     /// Is this a Swift module?
     var usesSwift: Bool {
         self.declaredSwiftVersions != nil
+    }
+
+    /// Whether this module mixes Swift and C-family sources.
+    var isMixedLanguageModule: Bool {
+        (self.underlying as? SwiftModule)?.isMixedLanguage ?? false
     }
 
     /// Swift language version for which the module is configured.
@@ -617,10 +643,10 @@ extension PackageGraph.ResolvedModule {
         var targetMultipleValueSettings: [BuildConfiguration: MultipleValueSettingsByPlatform] = [:]
 
         /// Target-specific single-value build settings that should be imparted to client targets (packages and projects).
-        var impartedSingleValueSettings: SingleValueSettingsByPlatform = [:]
+        var impartedSingleValueSettings: [BuildConfiguration: SingleValueSettingsByPlatform] = [:]
 
         /// Target-specific multiple-value build settings that should be imparted to client targets (packages and projects).
-        var impartedMultipleValueSettings: MultipleValueSettingsByPlatform = [:]
+        var impartedMultipleValueSettings: [BuildConfiguration: MultipleValueSettingsByPlatform] = [:]
 
         // MARK: - Convenience Methods
 
@@ -666,10 +692,10 @@ extension PackageGraph.ResolvedModule {
             }
         }
 
-        /// Apply imparted settings to a ProjectModel.BuildSettings instance
-        func applyImparted(to buildSettings: inout ProjectModel.BuildSettings) {
+        /// Apply the imparted settings of one build configuration to a ProjectModel.BuildSettings instance
+        func applyImparted(to buildSettings: inout ProjectModel.BuildSettings, for configuration: BuildConfiguration) {
             // Apply imparted single value settings for all platforms
-            for (platform, singleValues) in impartedSingleValueSettings {
+            for (platform, singleValues) in impartedSingleValueSettings[configuration] ?? [:] {
                 for (setting, value) in singleValues {
                     if let platform = platform {
                         buildSettings[setting, platform] = value
@@ -680,7 +706,7 @@ extension PackageGraph.ResolvedModule {
             }
 
             // Apply imparted multiple value settings for all platforms
-            for (platform, multipleValues) in impartedMultipleValueSettings {
+            for (platform, multipleValues) in impartedMultipleValueSettings[configuration] ?? [:] {
                 for (setting, values) in multipleValues {
                     if let platform = platform {
                         let existingValues = buildSettings[setting, platform] ?? ["$(inherited)"]
@@ -699,10 +725,10 @@ extension PackageGraph.ResolvedModule {
     /// Collect the build settings defined in the package manifest.
     /// Some of them apply *only* to the target itself, while others are also imparted to clients.
     /// Note that the platform is *optional*; unconditional settings have no platform condition.
-    func computeAllBuildSettings(observabilityScope: ObservabilityScope, forRemotePackage: Bool) -> AllBuildSettings {
+     func computeAllBuildSettings(observabilityScope: ObservabilityScope, forRemotePackage: Bool) throws -> AllBuildSettings {
         var allSettings = AllBuildSettings()
 
-        for (declaration, settingsAssigments) in self.underlying.buildSettings.assignments {
+        for (declaration, settingsAssigments) in self.underlying.buildSettings.assignments.sorted(by: { $0.key < $1.key }) {
             for settingAssignment in settingsAssigments {
                 // Create a build setting value; in some cases there
                 // isn't a direct mapping to Swift Build build settings.
@@ -722,19 +748,23 @@ extension PackageGraph.ResolvedModule {
                 case .HEADER_SEARCH_PATHS:
                     singleValueSetting = nil
                     multipleValueSetting = .HEADER_SEARCH_PATHS
-                    values = settingAssignment.values.map { self.sourceDirAbsolutePath.pathString + "/" + $0 }
-                case .PREBUILT_INCLUDE_PATHS:
+                    values = try settingAssignment.values
+                        .map { try RelativePath(validating: $0) }
+                        .map { self.sourceDirAbsolutePath.appending($0).pathString }
+                case .ABSOLUTE_HEADER_SEARCH_PATHS:
                     singleValueSetting = nil
-                    multipleValueSetting = .OTHER_SWIFT_FLAGS
-                    values = settingAssignment.values.flatMap { ["-I", $0] }
-                case .PREBUILT_LIBRARY_PATHS:
-                    singleValueSetting = nil
-                    multipleValueSetting = .LIBRARY_SEARCH_PATHS
+                    multipleValueSetting = .HEADER_SEARCH_PATHS
                     values = settingAssignment.values
-                case .PREBUILT_LIBRARIES:
+                case .SWIFT_INCLUDE_PATHS:
                     singleValueSetting = nil
-                    multipleValueSetting = .OTHER_LDFLAGS
-                    values = settingAssignment.values.map { "-l\($0)" }
+                    multipleValueSetting = .SWIFT_INCLUDE_PATHS
+                    values = try settingAssignment.values
+                        .map { try RelativePath(validating: $0) }
+                        .map { self.sourceDirAbsolutePath.appending($0).pathString }
+                 case .ABSOLUTE_SWIFT_INCLUDE_PATHS:
+                    singleValueSetting = nil
+                    multipleValueSetting = .SWIFT_INCLUDE_PATHS
+                    values = settingAssignment.values
                 case .OTHER_SWIFT_FLAGS:
                     singleValueSetting = nil
                     multipleValueSetting = .OTHER_SWIFT_FLAGS
@@ -762,8 +792,7 @@ extension PackageGraph.ResolvedModule {
                     values = settingAssignment.values
                 }
 
-                // TODO: We are currently ignoring package traits (see rdar://138149810).
-                let (platforms, configurations, _) = settingAssignment.conditions.splitIntoConcreteConditions
+                let (platforms, configurations) = settingAssignment.conditions.splitIntoConcreteConditions
 
                 for platform in platforms {
                     let pifPlatform: ProjectModel.BuildSettings.Platform?
@@ -777,22 +806,28 @@ extension PackageGraph.ResolvedModule {
                         pifPlatform = nil
                     }
 
-                    // Handle imparted settings for OTHER_LDFLAGS and prebuilts include paths (always multiple values)
-                    // TODO: Do we realy need to impart OTHER_LDFLAGS?
-                    // TODO: Doing that for the PREBUILT_LIBRARIES was causing duplicate library warnings.
-                    if let multipleValueSetting = multipleValueSetting,
-                        declaration != .PREBUILT_LIBRARIES,
-                        (multipleValueSetting == .OTHER_LDFLAGS || declaration == .PREBUILT_INCLUDE_PATHS) {
-                        allSettings.impartedMultipleValueSettings[pifPlatform, default: [:]][multipleValueSetting, default: []].append(contentsOf: values)
-                    }
-
                     for configuration in configurations {
-                        if let multipleValueSetting = multipleValueSetting {
-                            // Handle multiple value settings
-                            allSettings.targetMultipleValueSettings[configuration, default: [:]][pifPlatform, default: [:]][multipleValueSetting, default: []].append(contentsOf: values)
-                        } else if let singleValueSetting = singleValueSetting, let singleValue = values.only {
-                            // Handle single value settings
-                            allSettings.targetSingleValueSettings[configuration, default: [:]][pifPlatform, default: [:]][singleValueSetting] = singleValue
+                        if type == .prebuilt {
+                            // Impart all the settings for prebuilts
+                            if let multipleValueSetting {
+                                allSettings.impartedMultipleValueSettings[configuration, default: [:]][pifPlatform, default: [:]][multipleValueSetting, default: []].append(contentsOf: values)
+                            } else if let singleValueSetting {
+                                allSettings.impartedSingleValueSettings[configuration, default: [:]][pifPlatform, default: [:]][singleValueSetting] = values.only
+                            }
+                        } else {
+                            // Handle imparted settings for OTHER_LDFLAGS and prebuilts include paths (always multiple values)
+                            // TODO: Do we realy need to impart OTHER_LDFLAGS?
+                            if let multipleValueSetting = multipleValueSetting, multipleValueSetting == .OTHER_LDFLAGS {
+                                allSettings.impartedMultipleValueSettings[configuration, default: [:]][pifPlatform, default: [:]][multipleValueSetting, default: []].append(contentsOf: values)
+                            }
+
+                            if let multipleValueSetting = multipleValueSetting {
+                                // Handle multiple value settings
+                                allSettings.targetMultipleValueSettings[configuration, default: [:]][pifPlatform, default: [:]][multipleValueSetting, default: []].append(contentsOf: values)
+                            } else if let singleValueSetting = singleValueSetting, let singleValue = values.only {
+                                // Handle single value settings
+                                allSettings.targetSingleValueSettings[configuration, default: [:]][pifPlatform, default: [:]][singleValueSetting] = singleValue
+                            }
                         }
                     }
                 }
@@ -895,11 +930,13 @@ extension PackageGraph.ResolvedProduct {
         }
     }
 
-    /// Is this a *system library* product?
+    /// Is this a "system library" product?
+    /// Prebuilts have the same semantics as system libraries for this purpose.
     var isSystemLibraryProduct: Bool {
-        if self.modules.only?.type == .systemModule {
+        switch self.modules.only?.type {
+        case .systemModule, .prebuilt:
             true
-        } else {
+        default:
             false
         }
     }
@@ -969,12 +1006,24 @@ extension PackageGraph.ResolvedProduct {
 }
 
 extension PackageGraph.ResolvedModule {
-    func recursivelyTraverseDependencies(with block: (ResolvedModule.Dependency) -> Void) {
-        [self].recursivelyTraverseDependencies(with: block)
+    func recursivelyTraverseTransitiveLinkageDependencies(
+        includeDependenciesOfMacros: Set<ResolvedModule.ID>,
+        toolsVersion: ToolsVersion,
+        with block: (ResolvedModule.Dependency, Set<ProjectModel.PlatformFilter>) -> Void
+    ) {
+        [self].recursivelyTraverseTransitiveLinkageDependencies(
+            includeDependenciesOfMacros: includeDependenciesOfMacros,
+            toolsVersion: toolsVersion,
+            with: block
+        )
     }
 
     func addParseAsLibrarySettings(to settings: inout BuildSettings, toolsVersion: ToolsVersion, fileSystem: FileSystem) {
-        if toolsVersion > .v5_5 && [.executable, .snippet, .macro].contains(self.type) {
+        if toolsVersion >= .vNext && [.executable, .snippet, .macro].contains(self.type) {
+            // SE-0563: Starting with tools version vNext, SwiftPM no longer inspects the sources for `@main`;
+            settings[.SWIFT_LIBRARIES_ONLY] = "NO"
+            settings[.SWIFT_DISABLE_PARSE_AS_LIBRARY] = "YES"
+        } else if toolsVersion > .v5_5 && [.executable, .snippet, .macro].contains(self.type) {
             let usesAtMainAttr = self.sources.paths.contains { sourcePath in
                 (try? containsAtMain(fileSystem: fileSystem, path: sourcePath)) ?? false
             }
@@ -995,12 +1044,80 @@ extension PackageGraph.ResolvedModule {
     }
 }
 
+private enum PIFDependencyKey: Hashable {
+    case module(PackageGraph.ResolvedModule.ID)
+    case product(PackageGraph.ResolvedProduct.ID)
+}
+
+private enum PIFPlatformReachability: Equatable {
+    case unconditionallyReachable
+    case conditionallyReachable(Set<ProjectModel.PlatformFilter>)
+    case unreachable
+
+    init(filters: Set<ProjectModel.PlatformFilter>) {
+        self = filters.isEmpty ? .unconditionallyReachable : .conditionallyReachable(filters)
+    }
+
+    var platformFilters: Set<ProjectModel.PlatformFilter> {
+        switch self {
+        case .unconditionallyReachable, .unreachable: []
+        case .conditionallyReachable(let filters): filters
+        }
+    }
+
+    func intersection(_ other: Self) -> Self {
+        switch (self, other) {
+        case (.unreachable, _), (_, .unreachable):
+            return .unreachable
+        case (.unconditionallyReachable, let rhs):
+            return rhs
+        case (let lhs, .unconditionallyReachable):
+            return lhs
+        case (.conditionallyReachable(let lhs), .conditionallyReachable(let rhs)):
+            let intersection = lhs.intersection(rhs)
+            return intersection.isEmpty ? .unreachable : .conditionallyReachable(intersection)
+        }
+    }
+
+    func union(_ other: Self) -> Self {
+        switch (self, other) {
+        case (.unconditionallyReachable, _), (_, .unconditionallyReachable):
+            return .unconditionallyReachable
+        case (.unreachable, let rhs):
+            return rhs
+        case (let lhs, .unreachable):
+            return lhs
+        case (.conditionallyReachable(let lhs), .conditionallyReachable(let rhs)):
+            return .conditionallyReachable(lhs.union(rhs))
+        }
+    }
+}
+
 extension Collection<PackageGraph.ResolvedModule> {
-    /// Recursively applies a block to each of the *dependencies* of the given module, in topological sort order.
-    /// Each module or product dependency is visited only once.
-    func recursivelyTraverseDependencies(with block: (ResolvedModule.Dependency) -> Void) {
+    /// Recursively applies a block to each of the linkage dependencies of the given module, in topological sort order.
+    func recursivelyTraverseTransitiveLinkageDependencies(
+        includeDependenciesOfMacros: Set<ResolvedModule.ID>,
+        toolsVersion: ToolsVersion,
+        with block: (ResolvedModule.Dependency, Set<ProjectModel.PlatformFilter>) -> Void
+    ) {
+        // Do not traverse into *macro* or *plugin* dependencies unless explicitly requested.
+        // Macros run at compile time and their dependencies should not be linked into the client, unless a client includes their testable variant.
+        // Plugins run at build time and their dependencies should not be linked into the client.
+        func stopsTraversal(_ moduleDependency: ResolvedModule) -> Bool {
+            switch moduleDependency.type {
+            case .macro:
+                !includeDependenciesOfMacros.contains(moduleDependency.id)
+            case .plugin:
+                true
+            default:
+                false
+            }
+        }
+
+        // First determine the set of transitive linkage dependencies.
         var moduleIDsSeen: Set<ResolvedModule.ID> = []
         var productIDsSeen: Set<ResolvedProduct.ID> = []
+        var visitOrder: [(dependency: ResolvedModule.Dependency, key: PIFDependencyKey)] = []
 
         func visitDependency(_ dependency: ResolvedModule.Dependency) {
             switch dependency {
@@ -1008,32 +1125,86 @@ extension Collection<PackageGraph.ResolvedModule> {
                 let (unseenModule, _) = moduleIDsSeen.insert(moduleDependency.id)
                 guard unseenModule else { return }
 
-                // Do not traverse into *macro* or *plugin* dependencies.
-                // Macros run at compile time and their dependencies should not be linked into the client.
-                // Plugins run at build time and their dependencies should not be linked into the client neither.
-                if ![.macro, .plugin].contains(moduleDependency.underlying.type) {
+                if !stopsTraversal(moduleDependency) {
                     for dependency in moduleDependency.dependencies {
                         visitDependency(dependency)
                     }
                 }
-                block(dependency)
+                visitOrder.append((dependency, .module(moduleDependency.id)))
 
             case .product(let productDependency, let conditions):
                 let (unseenProduct, _) = productIDsSeen.insert(productDependency.id)
                 guard unseenProduct && !productDependency.isBinaryOnlyExecutableProduct else { return }
-                block(dependency)
+                visitOrder.append((dependency, .product(productDependency.id)))
 
                 // We need to visit any binary modules to be able to add direct references to them to any client targets.
                 // This is needed so that XCFramework processing always happens *prior* to building any client targets.
                 for moduleDependency in productDependency.modules where moduleDependency.isBinary {
                     if moduleIDsSeen.contains(moduleDependency.id) { continue }
-                    block(.module(moduleDependency, conditions: conditions))
+                    visitOrder.append((
+                        .module(moduleDependency, conditions: conditions),
+                        .module(moduleDependency.id)
+                    ))
                 }
             }
         }
 
         for dependency in self.flatMap(\.dependencies) {
             visitDependency(dependency)
+        }
+
+        // Next, determine the set of platform filters for the new dependency edges introduced when the transitive dependencies
+        // are flattened.
+        var reachability: [PIFDependencyKey: PIFPlatformReachability] = [:]
+        var worklist: [(dependency: ResolvedModule.Dependency, reachability: PIFPlatformReachability)] = []
+
+        func widenReachability(
+            of dependency: ResolvedModule.Dependency,
+            reachedVia incoming: PIFPlatformReachability
+        ) {
+            // Determine how the dependency is reachable via the current edge. Intersect this with
+            // the reachability along the current path we're traversing.
+            let edge = PIFPlatformReachability(
+                filters: dependency.conditions.toPlatformFilter(toolsVersion: toolsVersion)
+            )
+            let reached = incoming.intersection(edge)
+
+            let key: PIFDependencyKey = switch dependency {
+            case .module(let moduleDependency, _): .module(moduleDependency.id)
+            case .product(let productDependency, _): .product(productDependency.id)
+            }
+
+            // We may reach a dependency via multiple paths, in which case we should union the reachability along each.
+            let widened = reachability[key]?.union(reached) ?? reached
+            guard widened != reachability[key], widened != .unreachable else { return }
+            reachability[key] = widened
+
+            // Add transitive dependencies to the worklist.
+            worklist.append((dependency, widened))
+        }
+
+        for dependency in self.flatMap(\.dependencies) {
+            widenReachability(of: dependency, reachedVia: .unconditionallyReachable)
+        }
+        while let (dependency, reachedVia) = worklist.popLast() {
+            switch dependency {
+            case .module(let moduleDependency, _):
+                guard !stopsTraversal(moduleDependency) else { continue }
+                for dependency in moduleDependency.dependencies {
+                    widenReachability(of: dependency, reachedVia: reachedVia)
+                }
+
+            case .product(let productDependency, _):
+                guard !productDependency.isBinaryOnlyExecutableProduct else { continue }
+                for moduleDependency in productDependency.modules where moduleDependency.isBinary {
+                    widenReachability(of: .module(moduleDependency, conditions: []), reachedVia: reachedVia)
+                }
+            }
+        }
+
+        for (dependency, key) in visitOrder {
+            guard let reached = reachability[key] else { continue }
+            block(dependency, reached.platformFilters)
         }
     }
 }
@@ -1173,6 +1344,13 @@ extension ProjectModel.BuildSettings {
 
         // Are we building a framework?
         if !createDylibForDynamicProducts {
+            // Disambiguate the framework's name for automatic library products so the built.
+            // We deliberately scope this to automatic products to match the
+            // previous PIF builder behavior
+            if let product, product.type == .library(.automatic) {
+                self[.PRODUCT_NAME] = PackagePIFBuilder.computePackageProductFrameworkName(productName: productName)
+            }
+
             // Apply delegate overrides for *executable name* and *bundle identifier prefix* on frameworks.
             // This can be used by SwiftPM clients to disambiguate framework names and bundle IDs, if necessary.
             if let product {
@@ -1213,6 +1391,10 @@ extension ProjectModel.BuildSettings.SingleValueSetting {
         switch declaration {
         case .SWIFT_VERSION:
             self = .SWIFT_VERSION
+        case .SWIFT_OBJC_BRIDGING_HEADER:
+            self = .SWIFT_OBJC_BRIDGING_HEADER
+        case .SWIFT_BRIDGING_HEADER_IS_INTERNAL:
+            self = .SWIFT_BRIDGING_HEADER_IS_INTERNAL
         default:
             return nil
         }
@@ -1230,6 +1412,8 @@ extension ProjectModel.BuildSettings.MultipleValueSetting {
             self = .GCC_PREPROCESSOR_DEFINITIONS
         case .HEADER_SEARCH_PATHS:
             self = .HEADER_SEARCH_PATHS
+        case .SWIFT_INCLUDE_PATHS:
+            self = .SWIFT_INCLUDE_PATHS
         case .OTHER_CFLAGS:
             self = .OTHER_CFLAGS
         case .OTHER_CPLUSPLUSFLAGS:

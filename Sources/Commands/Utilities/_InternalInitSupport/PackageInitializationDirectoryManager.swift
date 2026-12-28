@@ -10,14 +10,11 @@
 //
 //===----------------------------------------------------------------------===//
 
-import Basics
-import CoreCommands
+public import Basics
+public import CoreCommands
 import Foundation
-import Workspace
+public import Workspace
 
-import Basics
-import CoreCommands
-import Foundation
 import PackageModel
 
 public struct TemplateInitializationDirectoryManager {

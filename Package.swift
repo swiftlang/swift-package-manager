@@ -85,13 +85,8 @@ let swiftPMProduct = (
 
 #if os(Windows)
 let includeDynamicLibrary: Bool = false
-let systemSQLitePkgConfig: String? = nil
 #else
 let includeDynamicLibrary: Bool = true
-var systemSQLitePkgConfig: String? = "sqlite3"
-if ProcessInfo.processInfo.environment["SWIFTCI_INSTALL_RPATH_OS"] == "android" {
-    systemSQLitePkgConfig = nil
-}
 #endif
 
 /** An array of products which have two versions listed: one dynamically linked, the other with the
@@ -132,6 +127,34 @@ if shouldUseSwiftBuildFramework {
         .product(name: "LanguageServerProtocolTransport", package: "swift-tools-protocols", condition: .when(platforms: [.macOS, .linux, .windows, .android, .openbsd, .custom("freebsd")])),
     ]
 }
+
+// When set, swift-crypto, swift-system, and swift-toolchain-sqlite are not added to the package
+// dependency graph at all. This is intended for use on macOS builds, where these dependencies are
+// expected to be provided by the OS SDK instead of by the packages themselves.
+let useSystemSDKDeps = (ProcessInfo.processInfo.environment["SWIFTPM_USE_SYSTEM_SDK_DEPS"] != nil)
+
+let swiftCryptoDeps: [Target.Dependency]
+let swiftSystemDeps: [Target.Dependency]
+let swiftToolchainSQLiteDeps: [Target.Dependency]
+
+if useSystemSDKDeps {
+    swiftCryptoDeps = []
+    swiftSystemDeps = []
+    swiftToolchainSQLiteDeps = []
+} else {
+    swiftCryptoDeps = [
+        .product(name: "Crypto", package: "swift-crypto"),
+    ]
+    swiftSystemDeps = [
+        .product(name: "SystemPackage", package: "swift-system"),
+    ]
+    // Apple platforms use the `SQLite3` module provided by the SDK. Everywhere else, SQLite is
+    // provided by swift-toolchain-sqlite, in the same manner as llbuild.
+    swiftToolchainSQLiteDeps = [
+        .product(name: "SwiftToolchainCSQLite", package: "swift-toolchain-sqlite", condition: .when(platforms: [.linux, .windows, .android, .openbsd, .custom("freebsd")])),
+    ]
+}
+
 let package = Package(
     name: "SwiftPM",
     platforms: [
@@ -224,13 +247,9 @@ let package = Package(
 
         // MARK: SwiftPM specific support libraries
 
-        .systemLibrary(name: "SPMSQLite3", pkgConfig: systemSQLitePkgConfig),
-
         .target(
             name: "_AsyncFileSystem",
-            dependencies: [
-                .product(name: "SystemPackage", package: "swift-system"),
-            ],
+            dependencies: swiftSystemDeps,
             exclude: ["CMakeLists.txt"],
             swiftSettings: commonExperimentalFeatures + [
                 .enableExperimentalFeature("StrictConcurrency"),
@@ -243,12 +262,10 @@ let package = Package(
             name: "Basics",
             dependencies: [
                 "_AsyncFileSystem",
-                .target(name: "SPMSQLite3", condition: .when(platforms: [.macOS, .iOS, .tvOS, .watchOS, .visionOS, .macCatalyst, .linux, .openbsd, .custom("freebsd")])),
-                .product(name: "SwiftToolchainCSQLite", package: "swift-toolchain-sqlite", condition: .when(platforms: [.windows, .android])),
                 .product(name: "DequeModule", package: "swift-collections"),
                 .product(name: "OrderedCollections", package: "swift-collections"),
-                .product(name: "SystemPackage", package: "swift-system"),
-            ] + swiftToolsCoreSupportAutoDeps,
+                .product(name: "Subprocess", package: "swift-subprocess"),
+            ] + swiftToolchainSQLiteDeps + swiftSystemDeps + swiftToolsCoreSupportAutoDeps,
             exclude: ["CMakeLists.txt", "Vendor/README.md"],
             swiftSettings: swift6CompatibleExperimentalFeatures + [
                 .enableExperimentalFeature("StrictConcurrency"),
@@ -314,7 +331,8 @@ let package = Package(
             name: "BinarySymbols",
             dependencies: [
                 "Basics",
-            ] + swiftTSCBasicsDeps,
+                .product(name: "Subprocess", package: "swift-subprocess"),
+            ] + swiftSystemDeps + swiftTSCBasicsDeps,
             exclude: ["CMakeLists.txt"],
             swiftSettings: commonExperimentalFeatures
         ),
@@ -398,11 +416,10 @@ let package = Package(
         .target(
             name: "PackageCollectionsSigning",
             dependencies: [
-                .product(name: "Crypto", package: "swift-crypto"),
                 .product(name: "X509", package: "swift-certificates"),
                 "Basics",
                 "PackageCollectionsModel",
-            ],
+            ] + swiftCryptoDeps,
             exclude: ["CMakeLists.txt"],
             swiftSettings: commonExperimentalFeatures
         ),
@@ -420,11 +437,10 @@ let package = Package(
         .target(
             name: "PackageSigning",
             dependencies: [
-                .product(name: "Crypto", package: "swift-crypto"),
                 .product(name: "X509", package: "swift-certificates"),
                 "Basics",
                 "PackageModel",
-            ],
+            ] + swiftCryptoDeps,
             exclude: ["CMakeLists.txt"],
             swiftSettings: commonExperimentalFeatures
         ),
@@ -571,7 +587,7 @@ let package = Package(
             dependencies: [
                 .product(name: "ArgumentParser", package: "swift-argument-parser"),
                 .product(name: "OrderedCollections", package: "swift-collections"),
-                .product(name: "SystemPackage", package: "swift-system"),
+                .product(name: "Subprocess", package: "swift-subprocess"),
                 "Basics",
                 "BinarySymbols",
                 "Build",
@@ -584,7 +600,7 @@ let package = Package(
                 "SwiftBuildSupport",
                 "SwiftFixIt",
                 "SwiftPMBuildServer",
-            ] + swiftSyntaxDependencies(["SwiftIDEUtils", "SwiftRefactor"]),
+            ] + swiftSystemDeps + swiftSyntaxDependencies(["SwiftIDEUtils", "SwiftRefactor"]),
             exclude: ["CMakeLists.txt", "README.md"],
             swiftSettings: swift6CompatibleExperimentalFeatures
         ),
@@ -646,8 +662,7 @@ let package = Package(
             dependencies: [
                 "_AsyncFileSystem",
                 "Basics",
-                .product(name: "Crypto", package: "swift-crypto"),
-            ],
+            ] + swiftCryptoDeps,
             exclude: ["CMakeLists.txt"],
             swiftSettings: [
                 .enableExperimentalFeature("StrictConcurrency=complete"),
@@ -807,17 +822,23 @@ let package = Package(
             name: "_InternalTestSupport",
             dependencies: [
                 "Basics",
+                "Commands",
+                "CoreCommands",
                 "DriverSupport",
                 "PackageFingerprint",
                 "PackageGraph",
                 "PackageLoading",
+                "PackageModel",
                 "PackageRegistry",
                 "PackageSigning",
                 "SourceControl",
-                "CoreCommands",
                 .product(name: "OrderedCollections", package: "swift-collections"),
+                .product(name: "Subprocess", package: "swift-subprocess"),
                 "Workspace",
             ] + swiftTSCTestSupportDeps,
+            resources: [
+                .copy("Fixtures"),
+            ],
         ),
         .target(
             /** SwiftPM internal test suite support library */
@@ -879,7 +900,13 @@ let package = Package(
         ),
         .testTarget(
             name: "BuildTests",
-            dependencies: ["Build", "PackageModel", "Commands", "_InternalTestSupport", "_InternalBuildTestSupport"]
+            dependencies: [
+                "Build",
+                "PackageModel",
+                "Commands",
+                "_InternalTestSupport",
+                "_InternalBuildTestSupport",
+            ]
         ),
         .testTarget(
             name: "LLBuildManifestTests",
@@ -1040,6 +1067,7 @@ if ProcessInfo.processInfo.environment["SWIFTCI_DISABLE_SDK_DEPENDENT_TESTS"] ==
                 "swift-package-manager",
                 "PackageModel",
                 "_InternalTestSupport",
+                .product(name: "Subprocess", package: "swift-subprocess"),
             ]
         ),
         .executableTarget(
@@ -1132,19 +1160,22 @@ if ProcessInfo.processInfo.environment["SWIFTPM_LLBUILD_FWK"] == nil {
 
 if ProcessInfo.processInfo.environment["SWIFTCI_USE_LOCAL_DEPS"] == nil {
     package.dependencies += [
-        // These need to match the versions in the swiftlang/swift repo,
+        // The minimum versions need to match the versions in the swiftlang/swift repo,
         // utils/update_checkout/update-checkout-config.json
         // They are used to build the official swift toolchain.
         .package(url: "https://github.com/swiftlang/swift-syntax.git", branch: relatedDependenciesBranch),
-        .package(url: "https://github.com/apple/swift-argument-parser.git", revision: "1.6.1"),
-        .package(url: "https://github.com/apple/swift-crypto.git", revision: "3.12.5"),
-        .package(url: "https://github.com/apple/swift-system.git", revision: "1.5.0"),
-        .package(url: "https://github.com/apple/swift-collections.git", revision: "1.1.6"),
-        .package(url: "https://github.com/apple/swift-certificates.git", revision: "1.10.1"),
-        .package(url: "https://github.com/swiftlang/swift-toolchain-sqlite.git", revision: "1.0.9"),
-        // Not in toolchain, used for use in previewing documentation
-        .package(url: "https://github.com/swiftlang/swift-docc-plugin", from: "1.1.0"),
+        .package(url: "https://github.com/apple/swift-argument-parser.git", from: "1.8.2"),
+        .package(url: "https://github.com/swiftlang/swift-subprocess.git", from: "1.0.3"),
+        .package(url: "https://github.com/apple/swift-collections.git", from: "1.1.6"),
+        .package(url: "https://github.com/apple/swift-certificates.git", from: "1.10.1"),
     ]
+    if !useSystemSDKDeps {
+        package.dependencies += [
+            .package(url: "https://github.com/apple/swift-crypto.git", from: "3.12.5"),
+            .package(url: "https://github.com/apple/swift-system.git", from: "1.8.1"),
+            .package(url: "https://github.com/swiftlang/swift-toolchain-sqlite.git", from: "1.0.9"),
+        ]
+    }
     if !swiftDriverDeps.isEmpty {
         package.dependencies += [
             .package(url: "https://github.com/swiftlang/swift-tools-support-core.git", branch: relatedDependenciesBranch),
@@ -1154,20 +1185,24 @@ if ProcessInfo.processInfo.environment["SWIFTCI_USE_LOCAL_DEPS"] == nil {
 } else {
     package.dependencies += [
         .package(path: "../swift-argument-parser"),
-        .package(path: "../swift-crypto"),
         .package(path: "../swift-syntax"),
-        .package(path: "../swift-system"),
+        .package(path: "../swift-subprocess"),
         .package(path: "../swift-collections"),
         .package(path: "../swift-certificates"),
-        .package(path: "../swift-toolchain-sqlite"),
     ]
+    if !useSystemSDKDeps {
+        package.dependencies += [
+            .package(path: "../swift-crypto"),
+            .package(path: "../swift-system"),
+            .package(path: "../swift-toolchain-sqlite"),
+        ]
+    }
     if !swiftDriverDeps.isEmpty {
         package.dependencies += [
             .package(path: "../swift-tools-support-core"),
             .package(path: "../swift-driver"),
         ]
     }
-
 }
 
 /// If ENABLE_APPLE_PRODUCT_TYPES is set in the environment, then also define ENABLE_APPLE_PRODUCT_TYPES in each of the regular targets and test targets.
@@ -1175,6 +1210,15 @@ if ProcessInfo.processInfo.environment["ENABLE_APPLE_PRODUCT_TYPES"] == "1" {
     for target in package.targets.filter({ $0.type == .regular || $0.type == .test }) {
         target.swiftSettings = (target.swiftSettings ?? []) + [ .define("ENABLE_APPLE_PRODUCT_TYPES") ]
     }
+}
+
+/// Make imports `internal` by default (with explicit access levels where a wider one is needed) in every target that
+/// contains Swift sources.
+for target in package.targets.filter({ $0.type == .regular || $0.type == .executable || $0.type == .test }) {
+    target.swiftSettings = (target.swiftSettings ?? []) + [
+        .enableExperimentalFeature("AccessLevelOnImport"),
+        .enableExperimentalFeature("InternalImportsByDefault"),
+    ]
 }
 
 if !shouldUseSwiftBuildFramework {

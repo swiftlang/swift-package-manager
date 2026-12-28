@@ -7,6 +7,10 @@
 # See http://swift.org/CONTRIBUTORS.txt for Swift project authors
 
 add_library(Commands
+  Coverage/CoverageError.swift
+  Coverage/CoverageFormatOutput.swift
+  Coverage/CoverageOptions.swift
+  Coverage/XcovArgument.swift
   PackageCommands/AddDependency.swift
   PackageCommands/AddProduct.swift
   PackageCommands/AddTarget.swift
@@ -18,6 +22,7 @@ add_library(Commands
   PackageCommands/AuditBinaryArtifact.swift
   PackageCommands/BuildServer.swift
   PackageCommands/CompletionCommand.swift
+  PackageCommands/BuildCacheCommand.swift
   PackageCommands/ComputeChecksum.swift
   PackageCommands/Config.swift
   PackageCommands/Describe.swift
@@ -34,6 +39,7 @@ add_library(Commands
   PackageCommands/Resolve.swift
   PackageCommands/ShowDependencies.swift
   PackageCommands/ShowExecutables.swift
+  PackageCommands/ShowTemplates.swift
   PackageCommands/ShowTraits.swift
   PackageCommands/SwiftPackageCommand.swift
   PackageCommands/ToolsVersionCommand.swift
@@ -49,6 +55,9 @@ add_library(Commands
   SwiftRunCommand.swift
   SwiftTestCommand.swift
   CommandWorkspaceDelegate.swift
+  FileContentsMerger.swift
+  XUnitXMLMerger.swift
+  TestCommands/TestTemplateCommand.swift
   Utilities/APIDigester.swift
   Utilities/DependenciesSerializer.swift
   Utilities/DescribedPackage.swift
@@ -61,6 +70,7 @@ add_library(Commands
   Utilities/RefactoringSupport.swift
   Utilities/SymbolGraphExtract.swift
   Utilities/TestingSupport.swift
+  Utilities/UTF8StreamDecoder.swift
   Utilities/XCTEvents.swift
   Utilities/_InternalInitSupport/PackageDependencyBuilder.swift
   Utilities/_InternalInitSupport/PackageInitializationDirectoryManager.swift
@@ -98,7 +108,8 @@ target_link_libraries(Commands PUBLIC
   SwiftBuild::SwiftBuild
   SwiftToolsProtocols::BuildServerProtocol
   SwiftToolsProtocols::LanguageServerProtocol
-  SwiftToolsProtocols::LanguageServerProtocolTransport)
+  SwiftToolsProtocols::LanguageServerProtocolTransport
+  SwiftSubprocess::Subprocess)
 target_link_libraries(Commands PRIVATE
   DriverSupport
   $<$<NOT:$<PLATFORM_ID:Darwin>>:FoundationXML>)

@@ -19,6 +19,8 @@ import struct Dispatch.DispatchTime
 import enum PackageGraph.PackageRequirement
 import class PackageGraph.ResolvedPackagesStore
 import struct PackageModel.PackageReference
+import enum PackageModel.MultiMajorVersions
+import struct SourceControl.RepositorySpecifier
 import struct SourceControl.Revision
 import struct TSCUtility.Version
 
@@ -38,14 +40,46 @@ extension Workspace {
     func checkoutRepository(
         package: PackageReference,
         at checkoutState: CheckoutState,
+        isMultipleMajor: Bool,
         observabilityScope: ObservabilityScope
     ) async throws -> AbsolutePath {
         let repository = try package.makeRepositorySpecifier()
 
+        // If the checkout fails because the local object store is incomplete or corrupt, 
+        // `withObjectStoreRecovery` purges the repository and re-fetches from its origin;
+        // `beforeRetry` discards the now-stale working copy so the retry re-clones it from
+        // the re-fetched repository.
+        return try await self.repositoryManager.withObjectStoreRecovery(
+            repository: repository,
+            observabilityScope: observabilityScope,
+            beforeRetry: {
+                let checkoutPath = self.location.repositoriesCheckoutsDirectory.appending(component: repository.basename)
+                try? self.fileSystem.chmod(.userWritable, path: checkoutPath, options: [.recursive, .onlyFiles])
+                try self.fileSystem.removeFileTree(checkoutPath)
+            }
+        ) {
+            try await self.fetchAndCheckoutRepository(
+                package: package,
+                repository: repository,
+                at: checkoutState,
+                isMultipleMajor: isMultipleMajor,
+                observabilityScope: observabilityScope
+            )
+        }
+    }
+
+    private func fetchAndCheckoutRepository(
+        package: PackageReference,
+        repository: SourceControl.RepositorySpecifier,
+        at checkoutState: CheckoutState,
+        isMultipleMajor: Bool,
+        observabilityScope: ObservabilityScope
+    ) async throws -> AbsolutePath {
         // first fetch the repository
         let checkoutPath = try await self.fetchRepository(
             package: package,
             at: checkoutState.revision,
+            isMultipleMajor: isMultipleMajor,
             observabilityScope: observabilityScope
         )
 
@@ -78,6 +112,9 @@ extension Workspace {
                 subpath: checkoutPath.relative(to: self.location.repositoriesCheckoutsDirectory)
             )
         )
+        if isMultipleMajor {
+            await self.state.addMultiMajor(identity: package.identity)
+        }
         try await self.state.save()
 
         // Inform the delegate that we're done.
@@ -105,18 +142,21 @@ extension Workspace {
             return try await self.checkoutRepository(
                 package: package,
                 at: .version(version, revision: .init(identifier: revision!)), // nil checked above
+                isMultipleMajor: false,
                 observabilityScope: observabilityScope
             )
         case .branch(let branch, revision: let revision):
             return try await self.checkoutRepository(
                 package: package,
                 at: .branch(name: branch, revision: .init(identifier: revision)),
+                isMultipleMajor: false,
                 observabilityScope: observabilityScope
             )
         case .revision(let revision):
             return try await self.checkoutRepository(
                 package: package,
                 at: .revision(.init(identifier: revision)),
+                isMultipleMajor: false,
                 observabilityScope: observabilityScope
             )
         default:
@@ -134,6 +174,7 @@ extension Workspace {
     private func fetchRepository(
         package: PackageReference,
         at revision: Revision,
+        isMultipleMajor: Bool,
         observabilityScope: ObservabilityScope
     ) async throws -> AbsolutePath {
         let repository = try package.makeRepositorySpecifier()
@@ -173,14 +214,21 @@ extension Workspace {
 
         // If not, we need to get the repository from the checkouts.
         let handle = try await self.repositoryManager.lookup(
-            package: package.identity,
+            package: package.identityWithoutMajor().identity,
             repository: repository,
             updateStrategy: .never,
             observabilityScope: observabilityScope
         )
 
+        // TODO bp amend the name here; detect if multi major, create new parent directory
+        // with the basename, child directories represent different major version checkouts
         // Clone the repository into the checkouts.
-        let checkoutPath = self.location.repositoriesCheckoutsDirectory.appending(component: repository.basename)
+        let baseRepositoryName = self.location.repositoriesCheckoutsDirectory.appending(component: repository.basename)
+        let checkoutPath = isMultipleMajor ? baseRepositoryName.appending(package.identity.description) : baseRepositoryName
+
+        if isMultipleMajor {
+            MultiMajorVersions.log("[MultiMajor][2-Checkouts] '\(package.identity)' -> \(checkoutPath)")
+        }
 
         // Remove any existing content at that path.
         try self.fileSystem.chmod(.userWritable, path: checkoutPath, options: [.recursive, .onlyFiles])

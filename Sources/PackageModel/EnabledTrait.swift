@@ -10,7 +10,8 @@
 //
 //===----------------------------------------------------------------------===//
 
-import Basics
+public import Basics
+import struct TSCUtility.Version
 
 // MARK: - EnabledTraitsMap
 
@@ -47,6 +48,10 @@ import Basics
 /// Only packages (via `Setter.package`) and trait configurations (via `Setter.traitConfiguration`)
 /// can disable default traits. Traits themselves cannot disable other packages' default traits.
 ///
+/// Disablers, default-setters (below), and explicitly-named traits are tracked as three independent,
+/// order-independent signals (each accumulated via plain Set/union operations) and only combined when
+/// read.
+///
 /// Example:
 /// ```swift
 /// var traits = EnabledTraitsMap()
@@ -70,13 +75,40 @@ import Basics
 /// ## Default Setters
 /// When a parent package or trait configuration explicitly requests  the`default` trait (or leaves the set of
 /// traits unspecified), those setters are tracked separately. Query these using the `defaultSettersFor` subscript.
+/// A default-setter coexisting with a disabler for the same package (and no named traits) resolves to
+/// "defaults are wanted" - regardless of which of the two was registered first.
 public struct EnabledTraitsMap {
     public typealias Key = PackageIdentity
     public typealias Value = EnabledTraits
 
+    struct VersionedTraits {
+        var map: [Version: EnabledTraits] = [:]
+
+        /// Returns the named traits explicitly recorded for this version, or `nil` if none have
+        /// been recorded for it yet.
+        public func traits(at version: Version) -> EnabledTraits? {
+            self.map[version]
+        }
+
+        public mutating func set(_ version: Version, enabledTraits: EnabledTraits) {
+            let oldTraits = self.map[version] ?? []
+            let newTraits = oldTraits.union(enabledTraits)
+            self.map[version] = newTraits
+        }
+    }
+
     private struct Storage {
-        /// Storage for explicitly enabled traits per package. Omits packages with only the "default" trait.
-        var traits: [PackageIdentity: EnabledTraits] = [:]
+        /// Proxy storage for explicitly *named* (non-default) enabled traits per package before
+        /// versions are known.
+        var traits: [Key: EnabledTraits] = [:]
+
+        /// Storage for explicitly *named* (non-default) enabled traits per package wherein the
+        /// package kind is not versionable (e.g. a filesystem package).
+        var unversionedTraits: [Key: EnabledTraits] = [:]
+
+        /// Storage for explicitly *named* (non-default) enabled traits per package wherein the
+        /// package kind is versionable (e.g. a source control package).
+        var versionedTraits: [Key: VersionedTraits] = [:]
 
         /// Tracks setters that explicitly disabled default traits (via []) for each package.
         var _disablers: [PackageIdentity: Set<EnabledTrait.Setter>] = [:]
@@ -88,8 +120,38 @@ public struct EnabledTraitsMap {
 
         init() { }
 
-        init(_ traits: [PackageIdentity: EnabledTraits]) {
+        init(_ traits: [Key: EnabledTraits]) {
             self.traits = traits
+        }
+
+        /// Resolves the externally-visible explicit traits for a package from the three
+        /// independently-tracked signals recorded for it (named traits, disablers, default-setters).
+        ///
+        /// This is computed fresh from those signals, rather than accumulated destructively as each
+        /// write arrives, so the result never depends on the order in which concurrent parents
+        /// register edges onto the same dependency.
+        ///
+        /// Priority:
+        /// 1. Explicit named traits, if any, always win outright - an explicit selection by any
+        ///    parent must be unioned with other parents' request for defaults (whether implicit or explicit).
+        ///    At this stage, default traits will have been flattened out into a list of explicit traits.
+        /// 2. Otherwise, if any parent requested defaults (explicitly, or implicitly by not
+        ///    specifying traits), that request wins over a coexisting disabler: disablers and
+        ///    default-setters are meant to coexist, with the default-setter's request winning if
+        ///    nothing else was explicitly picked.
+        /// 3. Otherwise, if only disablers exist, nothing is enabled (`[]`).
+        /// 4. Otherwise, nothing was recorded at all (`nil`).
+        func resolvedExplicitTraits(named: EnabledTraits?, for identity: PackageIdentity) -> EnabledTraits? {
+            if let named, !named.isEmpty {
+                return named
+            }
+            if let defaultSetters = self._defaultSetters[identity], !defaultSetters.isEmpty {
+                return nil
+            }
+            if let disablers = self._disablers[identity], let firstDisabler = disablers.first {
+                return EnabledTraits([], setBy: firstDisabler)
+            }
+            return nil
         }
     }
 
@@ -97,13 +159,104 @@ public struct EnabledTraitsMap {
 
     public init() { }
 
+    // Using this subscript implies that this has run through resolution
+    // and has found a concrete version for a package; given this information,
+    // we should either store the traits in unversionedTraits for package
+    // kinds that are not versioned themselves or in the versionedTraits,
+    // for packages that can be versioned.
+    public subscript(manifest: Manifest) -> EnabledTraits {
+        get {
+            // A package that declares no traits can only be built with its defaults, whatever its parents
+            // or a trait configuration asked of it.
+            guard manifest.supportsTraits else {
+                return .defaults
+            }
+
+            // use manifest version to acquire per-version traits
+            let identity = manifest.packageIdentity
+            guard let version = manifest.version else {
+                return self[identity]
+            }
+
+            let state = self.storage.get()
+            let named = state.versionedTraits[identity]?.traits(at: version)
+            return state.resolvedExplicitTraits(named: named, for: identity) ?? .defaults
+        }
+        set {
+            self.set(
+                identity: manifest.packageIdentity,
+                value: newValue,
+                version: manifest.version
+            )
+        }
+    }
+
+    private mutating func set(identity: PackageIdentity, value: EnabledTraits, version: Version?) {
+        self.storage.mutate { (state: Storage) -> Storage in
+            var state = state
+            var value = value
+            // Fetch traits from proxy map; this could have been
+            // a package dependency that now has a manifest.
+            if var proxyTraits = state.traits[identity] {
+                // Remove 'default' trait keyword and clear proxy list.
+                _ = proxyTraits.remove("default")
+                value.formUnion(proxyTraits)
+                state.traits[identity] = nil
+            }
+
+            // Omit adding "default" explicitly, since the map returns "default"
+            // if there are no explicit traits enabled. This will allow us to check
+            // for nil entries in the stored dictionary, which tells us whether
+            // traits have been explicitly enabled or not.
+            //
+            // However, if "default" is set by a parent track it in the `defaultSetters` property.
+            guard !(value == .defaults && !value.isExplicitlySetDefault) else {
+                return state
+            }
+
+            // Track default setters.
+            if value.isExplicitlySetDefault {
+                if let defaultSetter = value.first?.setters.first {
+                    state._defaultSetters[identity, default: []].insert(defaultSetter)
+                }
+                return state
+            }
+
+            // Track trait disablers. An empty value always means "disabled" and must always be
+            // attributable to a setter - fall back to `.traitConfiguration` if none was attached.
+            if value.isEmpty {
+                let disabler = value.disabledBy ?? .traitConfiguration
+                state._disablers[identity, default: []].insert(disabler)
+                return state
+            }
+
+            // Union or create; the set of enabled traits is strictly additive.
+            if let version {
+                state.versionedTraits[identity, default: .init()].set(version, enabledTraits: value)
+            } else {
+                state.unversionedTraits[identity, default: []].formUnion(value)
+            }
+
+            // Keep the proxy in sync so PackageIdentity-keyed reads (enabledTraitsMap[identity])
+            // reflect the current named traits after the proxy was cleared above.
+            if state.traits[identity] == nil {
+                state.traits[identity] = value
+            } else {
+                state.traits[identity]?.formUnion(value)
+            }
+
+            return state
+        }
+
+    }
+
     public subscript(key: String) -> EnabledTraits {
         get { self[PackageIdentity(key)] }
         set { self[PackageIdentity(key)] = newValue }
     }
 
     public subscript(key: PackageIdentity) -> EnabledTraits {
-        get { storage.get().traits[key] ?? ["default"] }
+        get { self[explicitlyEnabledTraitsFor: key] ?? .defaults }
         set {
             storage.mutate { (state: Storage) -> Storage in
                 var state = state
@@ -113,26 +266,25 @@ public struct EnabledTraitsMap {
                 // for nil entries in the stored dictionary, which tells us whether
                 // traits have been explicitly enabled or not.
                 //
-                // However, if "default" is explicitly set by a parent (has setters),
-                // track it in the `defaultSetters` property.
+                // However, if "default" is explicitly set by a parent track it in the `defaultSetters` property.
                 guard !(newValue == .defaults && !newValue.isExplicitlySetDefault) else {
                     return state
                 }
 
-                // Track default setters
+                // Track default setters.
                 if newValue.isExplicitlySetDefault {
                     if let defaultSetter = newValue.first?.setters.first {
                         state._defaultSetters[key, default: []].insert(defaultSetter)
                     }
-                    if state.traits[key] == [] {
-                        state.traits[key] = nil
-                    }
                     return state
                 }
 
-                // Track disablers
-                if newValue.isEmpty, let disabler = newValue.disabledBy {
+                // Track disablers. An empty value always means "disabled" and must always be
+                // attributable to a setter - fall back to `.traitConfiguration` if none was attached.
+                if newValue.isEmpty {
+                    let disabler = newValue.disabledBy ?? .traitConfiguration
                     state._disablers[key, default: []].insert(disabler)
+                    return state
                 }
 
                 // Union or create; the set of enabled traits is strictly additive.
@@ -194,7 +346,8 @@ public struct EnabledTraitsMap {
     /// - Parameter key: The package identity to query.
     /// - Returns: The explicitly enabled traits, or `nil` if no traits were explicitly set (meaning the package uses defaults).
     public subscript(explicitlyEnabledTraitsFor key: PackageIdentity) -> EnabledTraits? {
-        storage.get().traits[key]
+        let state = storage.get()
+        return state.resolvedExplicitTraits(named: state.traits[key], for: key)
     }
 
     /// Returns a list of traits that were explicitly enabled for a given package.
@@ -243,9 +396,10 @@ extension EnabledTraitsMap: ExpressibleByDictionaryLiteral {
 /// a parent package that has defined enabled traits for its dependency package, or transitively by another trait (including the default case).
 ///
 /// An `EnabledTrait` is differentiated by its `name`, and all other data stored in this struct is treated as metadata for
-/// convenience. When unifying two `EnabledTrait`s, it will combine the list of setters if the `name`s match.
+/// convenience. When unifying two `EnabledTrait`s, it will combine the list of setters if the `name`s match. This is assuming
+/// that an `EnabledTrait` is correctly associated with the same `PackageIdentity` in the `EnabledTraitsMap`.
 ///
-public struct EnabledTrait: Identifiable {
+public struct EnabledTrait: Identifiable, Sendable {
     /// Convenience typealias for a list of `Setter`
     public typealias Setters = Set<Setter>
 
@@ -302,7 +456,7 @@ public struct EnabledTrait: Identifiable {
 
 extension EnabledTrait {
     /// An enumeration that describes how a given trait was set as enabled.
-    public enum Setter: Hashable, CustomStringConvertible {
+    public enum Setter: Hashable, CustomStringConvertible, Sendable {
         case traitConfiguration
         case package(Manifest.PackageIdentifier)
         case trait(String)
@@ -394,15 +548,17 @@ extension EnabledTrait: ExpressibleByStringLiteral {
 /// convenient set operations like union and intersection, along with collection protocol conformance for
 /// easy iteration and manipulation of enabled traits.
 ///
-/// ## Disabling All Traits
+/// ## Disabling Default Traits
 /// An `EnabledTraits` instance can represent a "disabled" state when created with an empty collection
 /// and a `Setter`. In this case, the `disabledBy` property returns the setter that disabled default traits,
 /// allowing callers to track which parent package or configuration explicitly disabled default traits for a package.
-public struct EnabledTraits: Hashable {
+public struct EnabledTraits: Hashable, Sendable {
     public typealias Element = EnabledTrait
     public typealias Index = IdentifiableSet<Element>.Index
 
-    /// Storage of enabled traits.
+    /// Storage of enabled version-agnostic traits.
+    /// Since trait computation is intertwined with resolution itself, SwiftPM
+    /// won't be able to determine an applicable version until afterwards.
     private var _traits: IdentifiableSet<EnabledTrait> = []
 
     /// This should only ever be set in the case where a parent
@@ -458,6 +614,10 @@ public struct EnabledTraits: Hashable {
 
     public static func ==(_ lhs: EnabledTraits, _ rhs: EnabledTraits) -> Bool {
         lhs._traits.names == rhs._traits.names
+    }
+
+    public func hash(into hasher: inout Hasher) {
+        hasher.combine(self._traits.names)
     }
 }
 
@@ -535,6 +695,12 @@ extension EnabledTraits: Collection {
         return EnabledTraits(transformedTraits)
     }
 
+    public func isSubset<C: Collection>(of other: C) -> Bool where C.Element == Self.Element {
+        self._traits.allSatisfy({ trait in
+            other.contains(trait)
+        })
+    }
+
     public static func ==<C: Collection>(_ lhs: EnabledTraits, _ rhs: C) -> Bool where C.Element == Element {
         lhs._traits.names == rhs.names
     }
@@ -577,7 +743,7 @@ extension Collection where Element == EnabledTrait {
     }
 
     public func joined(separator: String = "") -> String {
-        names.joined(separator: separator)
+        names.sorted().joined(separator: separator)
     }
 }
 

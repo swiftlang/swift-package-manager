@@ -10,8 +10,7 @@
 //
 //===----------------------------------------------------------------------===//
 
-import ArgumentParser
-
+public import ArgumentParser
 import Basics
 
 @_spi(SwiftPMInternal)
@@ -53,16 +52,19 @@ extension SwiftPackageCommand {
         )
         var initMode: String?
 
-        /// Which testing libraries to use (and any related options.)
-        @OptionGroup(visibility: .hidden)
-        var testLibraryOptions: TestLibraryOptions
-
         /// Provide custom package name.
         @Option(name: .customLong("name"), help: "Provide a custom package name.")
         var packageName: String?
 
         @OptionGroup(visibility: .hidden)
         var buildOptions: BuildCommandOptions
+
+        /// Which testing libraries to use (and any related options.)
+        ///
+        /// `BuildCommandOptions` already declares these flags, and declaring them twice fails argument validation.
+        var testLibraryOptions: TestLibraryOptions {
+            self.buildOptions.testLibraryOptions
+        }
 
         /// Path to a local template.
         @Option(name: .customLong("path"), help: "Path to the package containing a template.", completion: .directory)

@@ -51,7 +51,9 @@ internal struct SPDXConverter {
         else {
             return []
         }
-                
+
+        let created = metadata.timestamp ?? Date().ISO8601Format()
+
         var agents: [any SPDXObject] = []
         for creator in creators {
             let creatorID = self.generateSPDXID(creator.id.value)
@@ -61,7 +63,7 @@ internal struct SPDXConverter {
                 type: .CreationInfo,
                 specVersion: creator.version,
                 createdBy: [creatorID],
-                created: "1970-01-01T00:00:00Z"
+                created: created
             )
             let tool = SPDXAgent(
                 id: creatorID,
@@ -117,7 +119,7 @@ internal struct SPDXConverter {
         )
         elements.append(creationInfo)
 
-        let spdxSBOMID = SBOMIdentifier.generate().value
+        let spdxSBOMID = SBOMIdentifier.generate(from: "\(document.id.value):spdx:sbom").value
         let profileConformance = ["core", "software"]
 
         let primaryComponentID = self.generateSPDXID(document.primaryComponent.id.value)

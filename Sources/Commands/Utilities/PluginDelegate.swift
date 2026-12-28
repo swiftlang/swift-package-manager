@@ -2,7 +2,7 @@
 //
 // This source file is part of the Swift open source project
 //
-// Copyright (c) 2014-2022 Apple Inc. and the Swift project authors
+// Copyright (c) 2014-2026 Apple Inc. and the Swift project authors
 // Licensed under Apache License v2.0 with Runtime Library Exception
 //
 // See http://swift.org/LICENSE.txt for license information
@@ -20,8 +20,14 @@ import PackageGraph
 
 import protocol TSCBasic.OutputByteStream
 import class TSCBasic.BufferedOutputByteStream
-import class Basics.AsyncProcess
+import struct TSCBasic.ByteString
 import struct Basics.AsyncProcessResult
+import Subprocess
+#if canImport(System)
+import System
+#else
+import SystemPackage
+#endif
 
 final class PluginDelegate: PluginInvocationDelegate {
     let swiftCommandState: SwiftCommandState
@@ -60,6 +66,12 @@ final class PluginDelegate: PluginInvocationDelegate {
         }
     }
 
+    func flushOutput() {
+        guard !lineBufferedOutput.isEmpty else { return }
+        print(String(decoding: lineBufferedOutput, as: UTF8.self))
+        lineBufferedOutput = Data()
+    }
+
     func pluginEmittedDiagnostic(_ diagnostic: Basics.Diagnostic) {
         swiftCommandState.observabilityScope.emit(diagnostic)
         if diagnostic.severity == .error {
@@ -74,17 +86,9 @@ final class PluginDelegate: PluginInvocationDelegate {
 
     func pluginRequestedBuildOperation(
         subset: PluginInvocationBuildSubset,
-        parameters: PluginInvocationBuildParameters,
-        completion: @escaping (Result<PluginInvocationBuildResult, Error>) -> Void
-    ) {
-        // Run the build in the background and call the completion handler when done.
-        Task {
-            do {
-                try await completion(.success(self.performBuildForPlugin(subset: subset, parameters: parameters)))
-            } catch {
-                completion(.failure(error))
-            }
-        }
+        parameters: PluginInvocationBuildParameters
+    ) async throws -> PluginInvocationBuildResult {
+        try await self.performBuildForPlugin(subset: subset, parameters: parameters)
     }
 
     class TeeOutputByteStream: OutputByteStream {
@@ -198,16 +202,16 @@ final class PluginDelegate: PluginInvocationDelegate {
 
         _ = try await buildSystem.getPackageGraph()
 
-        let builtArtifacts: [PluginInvocationBuildResult.BuiltArtifact] = (result?.builtArtifacts ?? []).filter { (name, _) in
+        let builtArtifacts: [PluginInvocationBuildResult.BuiltArtifact] = (result?.builtArtifacts ?? []).filter { artifact in
             switch subset {
             case .all:
                 return true
             case .product(let productName):
-                return name == productName
+                return artifact.name == productName || artifact.umbrellaTestProductName == productName
             case .target(let targetName):
-                return name == targetName
+                return artifact.name == targetName
             }
-        }.map(\.1)
+        }.map(\.artifact)
 
         return PluginInvocationBuildResult(
             succeeded: success,
@@ -217,17 +221,9 @@ final class PluginDelegate: PluginInvocationDelegate {
 
     func pluginRequestedTestOperation(
         subset: PluginInvocationTestSubset,
-        parameters: PluginInvocationTestParameters,
-        completion: @escaping (Result<PluginInvocationTestResult, Error>
-        ) -> Void) {
-        // Run the test in the background and call the completion handler when done.
-        Task {
-            do {
-                try await completion(.success(self.performTestsForPlugin(subset: subset, parameters: parameters)))
-            } catch {
-                completion(.failure(error))
-            }
-        }
+        parameters: PluginInvocationTestParameters
+    ) async throws -> PluginInvocationTestResult {
+        try await self.performTestsForPlugin(subset: subset, parameters: parameters)
     }
 
     func performTestsForPlugin(
@@ -308,7 +304,7 @@ final class PluginDelegate: PluginInvocationDelegate {
 
                         // Run the test — for now we run the sequentially so we can capture accurate timing results.
                         let startTime = DispatchTime.now()
-                        let result = testRunner.test(outputHandler: { _ in }) // this drops the tests output
+                        let result = await testRunner.test(outputHandler: { _ in }) // this drops the tests output
                         let duration = Double(startTime.distance(to: .now()).milliseconds() ?? 0) / 1000.0
                         numFailedTests += (result != .failure) ? 0 : 1
                         testResults.append(
@@ -355,7 +351,15 @@ final class PluginDelegate: PluginInvocationDelegate {
                 llvmProfCommand.append(filePath.pathString)
             }
             llvmProfCommand += ["-o", mergedCovFile.pathString]
-            try await AsyncProcess.checkNonZeroExit(arguments: llvmProfCommand)
+            let mergeResult = try await Subprocess.run(
+                .path(FilePath(llvmProfCommand[0])),
+                arguments: Subprocess.Arguments(Array(llvmProfCommand.dropFirst())),
+                output: .discarded,
+                error: .string(limit: .max)
+            )
+            guard mergeResult.terminationStatus.isSuccess else {
+                throw CoverageError.llvmProfdataMergeFailed(output: mergeResult.standardError)
+            }
 
             // Use `llvm-cov` to export the merged `.profdata` file contents in JSON form.
             var llvmCovCommand = [try toolchain.getLLVMCov().pathString]
@@ -365,11 +369,19 @@ final class PluginDelegate: PluginInvocationDelegate {
                 llvmCovCommand.append(product.binaryPath.pathString)
             }
             // We get the output on stdout, and have to write it to a JSON ourselves.
-            let jsonOutput = try await AsyncProcess.checkNonZeroExit(arguments: llvmCovCommand)
+            let covResult = try await Subprocess.run(
+                .path(FilePath(llvmCovCommand[0])),
+                arguments: Subprocess.Arguments(Array(llvmCovCommand.dropFirst())),
+                output: .bytes(limit: .max),
+                error: .string(limit: .max)
+            )
+            guard covResult.terminationStatus.isSuccess else {
+                throw CoverageError.llvmCovFailed(format: .json, output: covResult.standardError)
+            }
             let jsonCovFile = mergedCovFile.parentDirectory.appending(
                 component: mergedCovFile.basenameWithoutExt + ".json"
             )
-            try swiftCommandState.fileSystem.writeFileContents(jsonCovFile, string: jsonOutput)
+            try swiftCommandState.fileSystem.writeFileContents(jsonCovFile, bytes: ByteString(covResult.standardOutput))
 
             // Return the path of the exported code coverage data file.
             codeCoverageDataFile = jsonCovFile
@@ -387,17 +399,9 @@ final class PluginDelegate: PluginInvocationDelegate {
 
     func pluginRequestedSymbolGraph(
         forTarget targetName: String,
-        options: PluginInvocationSymbolGraphOptions,
-        completion: @escaping (Result<PluginInvocationSymbolGraphResult, Error>) -> Void
-    ) {
-        // Extract the symbol graph in the background and call the completion handler when done.
-        Task {
-            do {
-                try await completion(.success(self.createSymbolGraphForPlugin(forTarget: targetName, options: options)))
-            } catch {
-                completion(.failure(error))
-            }
-        }
+        options: PluginInvocationSymbolGraphOptions
+    ) async throws -> PluginInvocationSymbolGraphResult {
+        try await self.createSymbolGraphForPlugin(forTarget: targetName, options: options)
     }
 
     private func createSymbolGraphForPlugin(
@@ -410,7 +414,8 @@ final class PluginDelegate: PluginInvocationDelegate {
         // Create a build system for building the target., skipping the the cache because we need the build plan.
         let buildSystem = try await swiftCommandState.createBuildSystem(
             explicitBuildSystem: buildSystem,
-            enableAllTraits: true,
+            // If no traits are defined enable all for dumping the symbol graph.
+            enableAllTraits: swiftCommandState.traitConfiguration == .default,
             cacheBuildManifest: false
         )
 

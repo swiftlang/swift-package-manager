@@ -2,7 +2,7 @@
 //
 // This source file is part of the Swift open source project
 //
-// Copyright (c) 2014-2025 Apple Inc. and the Swift project authors
+// Copyright (c) 2014-2026 Apple Inc. and the Swift project authors
 // Licensed under Apache License v2.0 with Runtime Library Exception
 //
 // See http://swift.org/LICENSE.txt for license information
@@ -804,7 +804,8 @@ struct PackageCommandTests {
                     buildSystem: buildSystem,
                 )
                 let path = try SwiftPM.packagePath(for: "Foo", packageRoot: packageRoot)
-                #expect(try GitRepository(path: path).getTags() == ["1.2.3"])
+                let resolvedTags = try await GitRepository(path: path).getTags()
+                #expect(resolvedTags == ["1.2.3"])
             }
         }
 
@@ -832,7 +833,8 @@ struct PackageCommandTests {
                 do {
                     let checkoutPath = try SwiftPM.packagePath(for: "Foo", packageRoot: packageRoot)
                     let checkoutRepo = GitRepository(path: checkoutPath)
-                    #expect(try checkoutRepo.getTags() == ["1.2.3"])
+                    let checkoutTags = try await checkoutRepo.getTags()
+                    #expect(checkoutTags == ["1.2.3"])
                     _ = try checkoutRepo.revision(forTag: "1.2.3")
                 }
 
@@ -1246,7 +1248,6 @@ struct PackageCommandTests {
             .Feature.Command.Package.DumpSymbolGraph,
         ),
         .issue("https://github.com/swiftlang/swift-package-manager/issues/8848", relationship: .defect),
-        .IssueWindowsLongPath,
         .requiresSymbolgraphExtract,
         arguments: [BuildSystemProvider.Kind.swiftbuild],
         [
@@ -1312,11 +1313,119 @@ struct PackageCommandTests {
     }
 
     @Test(
+        .requiresSymbolgraphExtract,
+        .tags(
+            .Feature.Command.Package.CommandPlugin
+        ),
+        arguments:
+        SupportedBuildSystemOnAllPlatforms,
+        [
+            (["--traits", "Package10Trait1"], false, "TypeGatedByPackage10Trait1", "TypeGatedByPackage10Trait2"),
+            (["--traits", "Package10Trait2"], false, "TypeGatedByPackage10Trait2", "TypeGatedByPackage10Trait1"),
+            (["--disable-default-traits"], false, "hello", "TypeGatedByPackage10Trait1"),
+            (["--traits", "NonExistentTrait"], true, nil, nil),
+        ]
+    )
+    func dumpSymbolGraph_respectsEnabledTraits(
+        buildSystem: BuildSystemProvider.Kind,
+        testCase: (arguments: [String], errorOut: Bool, expected: String?, unexpected: String?)
+    ) async throws {
+        let config = BuildConfiguration.debug
+        try await fixture(
+            name: "Traits",
+            removeFixturePathOnDeinit: true
+        ) { fixturePath in
+            let packagePath = fixturePath.appending("Package10")
+            let symbolGraphExtractorPath = try UserToolchain.default.getSymbolGraphExtract()
+
+            let symbolGraphOutputDir = fixturePath.appending("symbolgraph")
+            if testCase.errorOut {
+                // Enabling a trait the package doesn't define is an error.
+                await #expect(throws: SwiftPMError.self) {
+                    try await execute(
+                        ["dump-symbol-graph"] + testCase.arguments + ["--output-dir", symbolGraphOutputDir.pathString],
+                        packagePath: packagePath,
+                        env: ["SWIFT_SYMBOLGRAPH_EXTRACT": symbolGraphExtractorPath.pathString],
+                        configuration: config,
+                        buildSystem: BuildSystemProvider.Kind.swiftbuild
+                    )
+                }
+                return
+            }
+            await #expect(throws: Never.self) {
+                try await execute(
+                    ["dump-symbol-graph"] + testCase.arguments + ["--output-dir", symbolGraphOutputDir.pathString],
+                    packagePath: packagePath,
+                    env: ["SWIFT_SYMBOLGRAPH_EXTRACT": symbolGraphExtractorPath.pathString],
+                    configuration: config,
+                    buildSystem: BuildSystemProvider.Kind.swiftbuild
+                )
+            }
+            let symbolGraphPath = symbolGraphOutputDir.appending(component: "Package10Library1.symbols.json")
+            try #require(
+                localFileSystem.exists(symbolGraphPath),
+                "Failed to extract symbol graph"
+            )
+            let symbolGraphData = try Data(contentsOf: URL(fileURLWithPath: symbolGraphPath.pathString))
+            #expect(throws: Never.self) {
+                try JSONSerialization.jsonObject(with: symbolGraphData)
+            }
+            let JSONText = String(decoding: symbolGraphData, as: UTF8.self)
+            let expectedTrait = try #require(testCase.expected)
+            let nonExpectedTrait = try #require(testCase.unexpected)
+            #expect(JSONText.contains(expectedTrait))
+            #expect(!JSONText.contains(nonExpectedTrait))
+        }
+    }
+
+    @Test(
+        .requiresSymbolgraphExtract,
+        .tags(
+            .Feature.Command.Package.CommandPlugin
+        ),
+        arguments: SupportedBuildSystemOnAllPlatforms
+    )
+    func commandPluginSymbolGraph_respectsEnabledTraits(
+        buildSystem: BuildSystemProvider.Kind
+    ) async throws {
+        let config = BuildConfiguration.debug
+        try await fixture(
+            name: "Traits",
+            removeFixturePathOnDeinit: true
+        ) { fixturePath in
+            let packagePath = fixturePath.appending("Package10")
+
+            let (stdout, _) = try await execute(
+                ["--traits", "Package10Trait1", "extract"],
+                packagePath: packagePath,
+                configuration: config,
+                buildSystem: buildSystem
+            )
+
+            // The plugin prints the symbol graph directory of the first target.
+            let line = try #require(
+                stdout.split(whereSeparator: \.isNewline).first,
+                "no symbol graph directory in output"
+            )
+            let symbolGraphDirectory = try AbsolutePath(
+                validating: String(line).trimmingCharacters(in: .whitespacesAndNewlines)
+            )
+            let symbolGraphPath = symbolGraphDirectory.appending(component: "Package10Library1.symbols.json")
+            let symbolGraphData = try Data(contentsOf: URL(fileURLWithPath: symbolGraphPath.pathString))
+            #expect(throws: Never.self) {
+                try JSONSerialization.jsonObject(with: symbolGraphData)
+            }
+            let JSONText = String(decoding: symbolGraphData, as: UTF8.self)
+            #expect(JSONText.contains("TypeGatedByPackage10Trait1"))
+            #expect(!JSONText.contains("TypeGatedByPackage10Trait2"))
+        }
+    }
+
+    @Test(
         .requireSwift6_3,
         .tags(
             .Feature.Command.Package.DumpSymbolGraph,
         ),
-        .IssueWindowsLongPath,
         .requiresSymbolgraphExtract,
         arguments: [BuildSystemProvider.Kind.swiftbuild],
     )
@@ -1361,12 +1470,205 @@ struct PackageCommandTests {
         }
     }
 
+    @Test(
+        .requireSwift6_3,
+        .tags(
+            .Feature.Command.Package.DumpSymbolGraph,
+        ),
+        .requiresSymbolgraphExtract,
+        arguments: [BuildSystemProvider.Kind.swiftbuild],
+    )
+    func dumpSymbolGraphForCTargetsWithPrivateHeaders(
+        buildSystem: BuildSystemProvider.Kind,
+    ) async throws {
+        try await testWithTemporaryDirectory { tmpPath in
+            let packageDir = tmpPath.appending(components: "MyPackage")
+            try localFileSystem.createDirectory(packageDir)
+            try localFileSystem.writeFileContents(
+                packageDir.appending(components: "Package.swift"),
+                string: """
+                    // swift-tools-version: 6.0
+                    import PackageDescription
+                    let package = Package(
+                        name: "MyPackage",
+                        targets: [
+                            .target(name: "PrivateHeader"),
+                            .target(name: "CustomModuleMap"),
+                        ]
+                    )
+                    """
+            )
+            let privateHeaderDir = packageDir.appending(components: "Sources", "PrivateHeader")
+            try localFileSystem.createDirectory(privateHeaderDir.appending("include"), recursive: true)
+            try localFileSystem.writeFileContents(privateHeaderDir.appending(components: "include", "PrivateHeader.h"), string: "int scaled(int x);\n")
+            try localFileSystem.writeFileContents(privateHeaderDir.appending("internal.h"), string: "static int unused = SCALE;\n")
+            try localFileSystem.writeFileContents(
+                privateHeaderDir.appending("PrivateHeader.c"),
+                string: "#define SCALE 2\n#include \"internal.h\"\nint scaled(int x) { return x * SCALE; }\n"
+            )
+            let customModuleMapDir = packageDir.appending(components: "Sources", "CustomModuleMap")
+            try localFileSystem.createDirectory(customModuleMapDir.appending("include"), recursive: true)
+            try localFileSystem.writeFileContents(customModuleMapDir.appending(components: "include", "CustomModuleMap.h"), string: "int doubled(int x);\n")
+            try localFileSystem.writeFileContents(customModuleMapDir.appending(components: "include", "excluded.h"), string: "static int unused = SCALE;\n")
+            try localFileSystem.writeFileContents(
+                customModuleMapDir.appending(components: "include", "module.modulemap"),
+                string: "module CustomModuleMap {\n    header \"CustomModuleMap.h\"\n    export *\n}\n"
+            )
+            try localFileSystem.writeFileContents(
+                customModuleMapDir.appending("CustomModuleMap.c"),
+                string: "#define SCALE 2\n#include \"excluded.h\"\nint doubled(int x) { return x * SCALE; }\n"
+            )
+
+            let outputDir = tmpPath.appending(components: "symbolgraphs")
+            try localFileSystem.createDirectory(outputDir)
+
+            try await execute(
+                ["dump-symbol-graph", "--output-dir", outputDir.pathString],
+                packagePath: packageDir,
+                configuration: .debug,
+                buildSystem: buildSystem,
+            )
+
+            let outputFiles = try localFileSystem.getDirectoryContents(outputDir)
+            for (moduleName, symbolName) in [("PrivateHeader", "scaled(_:)"), ("CustomModuleMap", "doubled(_:)")] {
+                let symbolGraphFile = try #require(
+                    outputFiles.first { $0.hasPrefix(moduleName) && $0.hasSuffix(".symbols.json") },
+                    "No symbol graph file found for target '\(moduleName)', dir contains: \(outputFiles)"
+                )
+                let symbolGraph: String = try localFileSystem.readFileContents(outputDir.appending(symbolGraphFile))
+                #expect(symbolGraph.contains(symbolName), "Expected '\(symbolName)' in the symbol graph for '\(moduleName)'")
+            }
+        }
+    }
+
+    @Test(
+        .tags(
+            .Feature.Command.Package.DumpSymbolGraph,
+        ),
+    )
+    func dumpSymbolGraphResolvesRelativeOutputDir() throws {
+        let cwd = try #require(localFileSystem.currentWorkingDirectory)
+        let dumpCommand = try #require(
+            try SwiftPackageCommand.parseAsRoot(
+                ["dump-symbol-graph", "--output-dir", "relative/symbol-graphs"]
+            ) as? DumpSymbolGraph
+        )
+        #expect(dumpCommand.outputDir == cwd.appending(components: "relative", "symbol-graphs"))
+    }
+
+    @Test(
+        .tags(
+            .Feature.Command.Package.DumpSymbolGraph,
+        ),
+    )
+    func dumpSymbolGraphPreservesAbsoluteOutputDir() throws {
+        let cwd = try #require(localFileSystem.currentWorkingDirectory)
+        let absolutePath = cwd.appending(components: "absolute", "symbol-graphs")
+        let dumpCommand = try #require(
+            try SwiftPackageCommand.parseAsRoot(
+                ["dump-symbol-graph", "--output-dir", absolutePath.pathString]
+            ) as? DumpSymbolGraph
+        )
+        #expect(dumpCommand.outputDir == absolutePath)
+    }
+
+    @Test(
+        .requireSwift6_3,
+        .tags(
+            .Feature.Command.Package.DumpSymbolGraph,
+        ),
+        .requiresSymbolgraphExtract,
+        arguments: [BuildSystemProvider.Kind.swiftbuild],
+    )
+    func dumpSymbolGraphOverwritesStaleSGFsInUserDirectory(
+        buildSystem: BuildSystemProvider.Kind,
+    ) async throws {
+        try await testWithTemporaryDirectory { tmpPath in
+            let packageDir = tmpPath.appending(components: "MyPackage")
+            try localFileSystem.createDirectory(packageDir)
+            try localFileSystem.writeFileContents(
+                packageDir.appending(components: "Package.swift"),
+                string: """
+                    // swift-tools-version: 6.3
+                    import PackageDescription
+                    let package = Package(
+                        name: "MyPackage",
+                        targets: [
+                            .target(name: "MyLibrary"),
+                        ]
+                    )
+                    """
+            )
+            let sourcePath = packageDir.appending(components: "Sources", "MyLibrary", "MyLibrary.swift")
+            try localFileSystem.createDirectory(sourcePath.parentDirectory, recursive: true)
+            try localFileSystem.writeFileContents(sourcePath, string: "public struct MyType {}")
+
+            let outputDir = tmpPath.appending(components: "symbolgraphs")
+            try localFileSystem.createDirectory(outputDir)
+
+            let unrelatedFile = outputDir.appending(component: "unrelated.txt")
+            try localFileSystem.writeFileContents(unrelatedFile, string: "keep me")
+
+            let symbolGraphPath = outputDir.appending(component: "MyLibrary.symbols.json")
+
+            func run() async throws {
+                try await execute(
+                    ["dump-symbol-graph", "--output-dir", outputDir.pathString],
+                    packagePath: packageDir,
+                    configuration: .debug,
+                    buildSystem: buildSystem,
+                )
+            }
+
+            try await run()
+            try #require(localFileSystem.exists(symbolGraphPath), "Symbol graph was not generated on the first run")
+
+            try localFileSystem.writeFileContents(symbolGraphPath, string: "stale")
+
+            try await run()
+
+            let symbolGraphData = try Data(contentsOf: URL(fileURLWithPath: symbolGraphPath.pathString))
+            #expect(throws: Never.self) {
+                // The stale file should have been overwritten with the symbol graph
+                try JSONSerialization.jsonObject(with: symbolGraphData)
+            }
+
+            // Other files in the output dir are not touched
+            #expect(localFileSystem.exists(unrelatedFile))
+        }
+    }
+
     @Suite(
         .tags(
             .Feature.Command.Package.CompletionTool,
         ),
     )
     struct CompletionToolCommandTests {
+        @Test(
+            arguments: [
+                "generate-bash-script",
+                "generate-zsh-script",
+                "generate-fish-script",
+            ]
+        )
+        func generateScriptDoesNotCreateScratchDirectory(mode: String) async throws {
+            try await withTemporaryDirectory { temporaryDirectory in
+                let process = AsyncProcess(
+                    arguments: [
+                        SwiftPM.Package.xctestBinaryPath.pathString,
+                        "completion-tool",
+                        mode,
+                    ],
+                    workingDirectory: temporaryDirectory
+                )
+                try process.launch()
+                let result = try await process.waitUntilExit()
+
+                #expect(result.exitStatus == .terminated(code: 0))
+                #expect(!localFileSystem.exists(temporaryDirectory.appending(".build")))
+            }
+        }
+
         @Test(
             arguments: SupportedBuildSystemOnAllPlatforms,
         )
@@ -2300,7 +2602,7 @@ struct PackageCommandTests {
                 .Feature.Command.Package.Init,
                 .Feature.PackageType.LocalTemplate,
             ),
-            .skipHostOS(.windows, "Git operations not fully supported in test environment"),
+            .skipHostOS(.windows, because: "Git operations not fully supported in test environment"),
             .requireUnrestrictedNetworkAccess("Test needs to create and access local git repositories"),
             arguments: getBuildData(for: SupportedBuildSystemOnAllPlatforms),
         )
@@ -3552,10 +3854,7 @@ struct PackageCommandTests {
         let config = BuildConfiguration.debug
         try await withKnownIssue(isIntermittent: true) {
             // Create a temporary directory without Package.swift
-            try await fixture(name: "Miscellaneous") { fixturePath in
-                let tempDir = fixturePath.appending("empty-dir-for-purge-test")
-                try localFileSystem.createDirectory(tempDir, recursive: true)
-
+            try await withTemporaryDirectory(removeTreeOnDeinit: true) { tempDir in
                 // Use a unique temporary cache directory to avoid conflicts with parallel tests
                 try await withTemporaryDirectory(removeTreeOnDeinit: true) { cacheDir in
                     let result = try await executeSwiftPackage(
@@ -3673,7 +3972,7 @@ struct PackageCommandTests {
             let barPath = fixturePath.appending("bar")
             let barRepo = GitRepository(path: barPath)
             try barRepo.checkout(newBranch: "YOLO")
-            let yoloRevision = try barRepo.getCurrentRevision()
+            let yoloRevision = try await barRepo.getCurrentRevision()
 
             // Try to resolve `bar` at a branch.
             do {
@@ -3878,20 +4177,16 @@ struct PackageCommandTests {
     }
 
     @Test(
-        .issue(
-            "error: Package.resolved file is corrupted or malformed, needs investigation",
-            relationship: .defect
-        ),
         .tags(
             .Feature.Command.Package.Resolve,
         ),
+        .issue("https://github.com/swiftlang/swift-package-manager/issues/10688", relationship: .defect),
         arguments: SupportedBuildSystemOnAllPlatforms,
     )
     func onlyUseVersionsFromResolvedFileFetchesWithExistingState(
         buildSystem: BuildSystemProvider.Kind,
     ) async throws {
         let config = BuildConfiguration.debug
-        // try XCTSkipOnWindows(because: "error: Package.resolved file is corrupted or malformed, needs investigation")
         func writeResolvedFile(
             packageDir: AbsolutePath,
             repositoryURL: String,
@@ -3921,7 +4216,11 @@ struct PackageCommandTests {
                     """
             )
         }
-        try await withKnownIssue(isIntermittent: true) {
+
+        try await withKnownIssue(
+            "https://github.com/swiftlang/swift-package-manager/issues/10688",
+            isIntermittent: true,
+        ) {
             try await testWithTemporaryDirectory { tmpPath in
                 let packageDir = tmpPath.appending(components: "library")
                 try localFileSystem.writeFileContents(
@@ -3952,7 +4251,7 @@ struct PackageCommandTests {
                 try depGit.tag(name: "1.0.0")
 
                 let initialRevision = try depGit.revision(forTag: "1.0.0")
-                let repositoryURL = #"file://\#(packageDir.pathString)"#
+                let repositoryURL = packageDir.asURL.absoluteString
 
                 let clientDir = tmpPath.appending(components: "client")
                 try localFileSystem.writeFileContents(
@@ -4131,8 +4430,11 @@ struct PackageCommandTests {
                 let fs = localFileSystem
                 let packageRoot = fixturePath.appending("Foo")
                 let configOverride = fixturePath.appending("configoverride")
-                let configFile = Workspace.DefaultLocations.mirrorsConfigurationFile(
+                let localConfigFile = Workspace.DefaultLocations.mirrorsConfigurationFile(
                     forRootPackage: packageRoot
+                )
+                let sharedConfigFile = Workspace.DefaultLocations.mirrorsConfigurationFile(
+                    at: try fs.swiftPMConfigurationDirectory
                 )
 
                 fs.createEmptyFiles(
@@ -4164,7 +4466,19 @@ struct PackageCommandTests {
                     configuration: config,
                     buildSystem: buildSystem,
                 )
-                #expect(fs.isFile(configFile))
+                #expect(fs.isFile(localConfigFile))
+
+                // Test writing.
+                try await execute(
+                    [
+                        "config", "set-mirror", "--global", "--original", "https://github.com/foo/bar", "--mirror",
+                        "https://globalgithub.com/foo/bar",
+                    ],
+                    packagePath: packageRoot,
+                    configuration: config,
+                    buildSystem: buildSystem,
+                )
+                #expect(fs.isFile(sharedConfigFile))
 
                 // Test env override.
                 try await execute(
@@ -4190,6 +4504,13 @@ struct PackageCommandTests {
                 )
                 #expect(stdout.spm_chomp() == "https://mygithub.com/foo/bar")
                 (stdout, _) = try await execute(
+                    ["config", "get-mirror", "--global", "--original", "https://github.com/foo/bar"],
+                    packagePath: packageRoot,
+                    configuration: config,
+                    buildSystem: buildSystem,
+                )
+                #expect(stdout.spm_chomp() == "https://globalgithub.com/foo/bar")
+                (stdout, _) = try await execute(
                     [
                         "config", "get-mirror", "--original",
                         "git@github.com:swiftlang/swift-package-manager.git",
@@ -4214,6 +4535,14 @@ struct PackageCommandTests {
                         buildSystem: buildSystem,
                     )
                 }
+                await check(stderr: "not found\n") {
+                    try await execute(
+                        ["config", "get-mirror", "--global", "--original", "git@github.com:swiftlang/swift-package-manager.git"],
+                        packagePath: packageRoot,
+                        configuration: config,
+                        buildSystem: buildSystem,
+                    )
+                }
 
                 // Test deletion.
                 try await execute(
@@ -4232,14 +4561,15 @@ struct PackageCommandTests {
                     buildSystem: buildSystem,
                 )
 
-                await check(stderr: "not found\n") {
-                    try await execute(
-                        ["config", "get-mirror", "--original", "https://github.com/foo/bar"],
-                        packagePath: packageRoot,
-                        configuration: config,
-                        buildSystem: buildSystem,
-                    )
-                }
+                // Still found via global
+                (stdout, _) = try await execute(
+                    ["config", "get-mirror", "--original", "https://github.com/foo/bar"],
+                    packagePath: packageRoot,
+                    configuration: config,
+                    buildSystem: buildSystem,
+                )
+                #expect(stdout.spm_chomp() == "https://globalgithub.com/foo/bar")
+
                 await check(stderr: "not found\n") {
                     try await execute(
                         [
@@ -5046,6 +5376,52 @@ struct PackageCommandTests {
                         case .xcode:
                             break
                     }
+                }
+            }
+        }
+
+        @Test(
+            .tags(
+              .Feature.Command.Build,
+              .Feature.PackageType.BuildToolPlugin
+            ),
+            .requiresSwiftConcurrencySupport,
+            arguments: SupportedBuildSystemOnAllPlatforms,
+        )
+        func buildToolPluginCompilerErrorIsVisible(
+            buildSystem: BuildSystemProvider.Kind,
+        ) async throws {
+            let config = BuildConfiguration.debug
+            try await fixture(name: "Miscellaneous/Plugins/BuildToolPluginCompilationError") { packageDir in
+                try localFileSystem.writeFileContents(
+                    packageDir.appending(components: "Plugins", "MyPlugin", "plugin.swift"),
+                    string: """
+                    import PackagePlugin
+
+                    @main
+                    struct MyBuildToolPlugin: BuildToolPlugin {
+                        func createBuildCommands(
+                            context: PluginContext,
+                            target: Target
+                        ) throws -> [Command] {
+                            let _ = intentionalCompilerError
+                            return []
+                        }
+                    }
+                    """
+                )
+
+                await expectThrowsCommandExecutionError(
+                    try await executeSwiftBuild(
+                        packageDir,
+                        configuration: config,
+                        buildSystem: buildSystem,
+                    )
+                ) { error in
+                    #expect(
+                        error.consoleOutput.contains("intentionalCompilerError"),
+                        "Plugin compiler diagnostic was not shown: \(error.consoleOutput)"
+                    )
                 }
             }
         }
@@ -6255,16 +6631,18 @@ struct PackageCommandTests {
                     configuration: config,
                     buildSystem: buildSystem,
                 )
-                #expect(stdout == isEmpty)
+                let filteredStdout = filterSwiftPMOutput(content: stdout)
+                #expect(
+                    filteredStdout.isEmpty,
+                    "stdout: \(stdout)"
+                )
                 // Filter some unrelated output that could show up on stderr.
-                let buidlSystemDeprecationDiag = Basics.Diagnostic.deprecatedBuildSystem(buildSystem: buildSystem)
-                let filteredStderr = stderr.components(separatedBy: "\n")
-                    .filter { !$0.contains("Unable to locate libSwiftScan") }
-                    .filter { !($0.contains("warning: ") && $0.contains("unable to find libclang")) }
-                    .filter { !$0.contains("Build description")}
-                    .filter { !$0.contains(buidlSystemDeprecationDiag.message)}
-                    .joined(separator: "\n")
-                #expect(filteredStderr == isEmpty)
+                let filteredStderr = filterSwiftPMOutput(content: stderr)
+
+                #expect(
+                    filteredStderr.isEmpty,
+                    "stderr: \(stderr)",
+                )
             }
 
             // Check that logs are returned to the plugin when echoLogs is false
@@ -6278,14 +6656,11 @@ struct PackageCommandTests {
                 )
                 #expect(stdout.contains(containsLogtext))
                 // Filter some unrelated output that could show up on stderr.
-                let deprecatedBuildSystemDiag = Basics.Diagnostic.deprecatedBuildSystem(buildSystem: buildSystem)
-                let filteredStderr = stderr.components(separatedBy: "\n")
-                    .filter { !$0.contains("Unable to locate libSwiftScan") }
-                    .filter { !($0.contains("warning: ") && $0.contains("unable to find libclang")) }
-                    .filter { !$0.contains("Build description")}
-                    .filter { !$0.contains(deprecatedBuildSystemDiag.message)}
-                    .joined(separator: "\n")
-                #expect(filteredStderr == isEmpty)
+                let filteredStderr = filterSwiftPMOutput(content: stderr)
+                #expect(
+                    filteredStderr.isEmpty,
+                    "stderr: \(stderr)",
+                )
             }
 
             // Check that logs echoed to the console (on stderr) when echoLogs is true
@@ -6464,9 +6839,6 @@ struct PackageCommandTests {
                 .Feature.Command.Run,
                 .Feature.Command.Package.CommandPlugin,
             ),
-            .IssueWindowsRelativePathAssert,
-            .IssueWindowsLongPath,
-            .IssueWindowsPathLastComponent,
             .issue(
                 "https://github.com/swiftlang/swift-package-manager/issues/9083",
                 relationship: .defect,
@@ -6530,6 +6902,59 @@ struct PackageCommandTests {
                         ProcessInfo.hostOperatingSystem == .windows && buildSystem == .swiftbuild && config == .debug && testData.permissionError == Self.allNetworkConnectionPermissionError
                     }
                 }
+            }
+        }
+
+        @Test(
+            .tags(
+                .Feature.Command.Package.CommandPlugin,
+            ),
+            arguments: SupportedBuildSystemOnAllPlatforms,
+        )
+        func commandPluginOutputWithoutTrailingNewlineIsPrinted(
+            buildSystem: BuildSystemProvider.Kind,
+        ) async throws {
+            try await testWithTemporaryDirectory { tmpPath in
+                let packageDir = tmpPath.appending(components: "MyPackage")
+                try localFileSystem.writeFileContents(
+                    packageDir.appending(components: "Package.swift"),
+                    string:
+                        """
+                        // swift-tools-version: 5.9
+                        import PackageDescription
+                        let package = Package(
+                            name: "MyPackage",
+                            targets: [
+                                .plugin(name: "MyPlugin", capability: .command(intent: .custom(verb: "mycmd", description: "Help description"))),
+                            ]
+                        )
+                        """
+                )
+                try localFileSystem.writeFileContents(
+                    packageDir.appending(components: "Plugins", "MyPlugin", "plugin.swift"),
+                    string:
+                        """
+                        import Foundation
+                        import PackagePlugin
+
+                        @main
+                        struct MyCommandPlugin: CommandPlugin {
+                            func performCommand(context: PluginContext, arguments: [String]) throws {
+                                FileHandle.standardError.write(Data("first line\\n".utf8))
+                                FileHandle.standardError.write(Data("no trailing newline".utf8))
+                            }
+                        }
+                        """
+                )
+
+                let (stdout, _) = try await execute(
+                    ["plugin", "mycmd"],
+                    packagePath: packageDir,
+                    configuration: .debug,
+                    buildSystem: buildSystem,
+                )
+                #expect(stdout.contains("first line"))
+                #expect(stdout.contains("no trailing newline"))
             }
         }
 
@@ -7320,6 +7745,58 @@ struct PackageCommandTests {
             }
             } when: {
                 buildSystem == .swiftbuild && ProcessInfo.hostOperatingSystem == .windows
+            }
+        }
+
+        @Test(
+            .requireHostOS(.linux),
+            .tags(
+                .Feature.Command.Package.CommandPlugin,
+            ),
+        )
+        func commandPluginBuildingTestProductArtifacts() async throws {
+            try await fixture(name: "CommandPluginTestProductArtifacts") { fixturePath in
+                let umbrellaTestProduct = "CommandPluginTestProductArtifactsPackageTests"
+
+                func expectArtifact(_ stdout: String, named name: String, sourceLocation: SourceLocation = #_sourceLocation) {
+                    #expect(stdout.split(separator: "\n").contains {
+                        $0.hasPrefix("artifact-path:") && $0.contains(name)
+                    }, "output did not reference artifact named '\(name)': \(stdout)")
+                }
+
+                do {
+                    let (stdout, _) = try await execute(
+                        ["dump-artifacts-plugin", "all"],
+                        packagePath: fixturePath,
+                        configuration: .debug,
+                        buildSystem: .swiftbuild
+                    )
+                    #expect(stdout.contains("succeeded: true"))
+                    expectArtifact(stdout, named: "MyLibrary")
+                    expectArtifact(stdout, named: "FirstTests")
+                    expectArtifact(stdout, named: "SecondTests")
+                }
+
+                do {
+                    let (stdout, _) = try await execute(
+                        ["dump-artifacts-plugin", "product", umbrellaTestProduct],
+                        packagePath: fixturePath,
+                        configuration: .debug,
+                        buildSystem: .swiftbuild
+                    )
+                    #expect(stdout.contains("succeeded: true"))
+                    expectArtifact(stdout, named: "FirstTests")
+                    expectArtifact(stdout, named: "SecondTests")
+                }
+
+                let (stdout, _) = try await execute(
+                    ["dump-artifacts-plugin", "product", "FirstTests"],
+                    packagePath: fixturePath,
+                    configuration: .debug,
+                    buildSystem: .swiftbuild
+                )
+                #expect(stdout.contains("succeeded: true"))
+                expectArtifact(stdout, named: "FirstTests")
             }
         }
 
@@ -8264,7 +8741,7 @@ struct PackageCommandTests {
         ) async throws {
             try await fixture(name: "DependencyResolution/Internal/Simple") { fixturePath in
                 let config = BuildConfiguration.debug
-                let (stdout, stderr) = try await execute(
+                let (stdout, _) = try await execute(
                     ["generate-sbom", "--sbom-spec", "cyclonedx"],
                     packagePath: fixturePath,
                     configuration: config,
@@ -8292,7 +8769,7 @@ struct PackageCommandTests {
         ) async throws {
             try await fixture(name: "DependencyResolution/Internal/Simple") { fixturePath in
                 let config = BuildConfiguration.debug
-                let (stdout, stderr) = try await execute(
+                let (stdout, _) = try await execute(
                     ["generate-sbom", "--sbom-spec", "spdx"],
                     packagePath: fixturePath,
                     configuration: config,
@@ -8323,7 +8800,7 @@ struct PackageCommandTests {
                 let config = BuildConfiguration.debug
                 let customSBOMDir = fixturePath.appending("custom-sboms")
 
-                let (stdout, stderr) = try await execute(
+                let (stdout, _) = try await execute(
                     ["generate-sbom", "--sbom-spec", "cyclonedx", "--sbom-output-dir", customSBOMDir.pathString],
                     packagePath: fixturePath,
                     configuration: config,
@@ -8345,7 +8822,7 @@ struct PackageCommandTests {
         ) async throws {
             try await fixture(name: "DependencyResolution/Internal/Simple") { fixturePath in
                 let config = BuildConfiguration.debug
-                let (stdout, stderr) = try await execute(
+                let (stdout, _) = try await execute(
                     ["generate-sbom", "--sbom-spec", "cyclonedx", "--product", "Foo"],
                     packagePath: fixturePath,
                     configuration: config,
@@ -8394,7 +8871,7 @@ struct PackageCommandTests {
         ) async throws {
             try await fixture(name: "DependencyResolution/Internal/Simple") { fixturePath in
             let config = BuildConfiguration.debug
-                let (stdout, stderr) = try await execute(
+                let (stdout, _) = try await execute(
                     ["generate-sbom", "--sbom-spec", "spdx", "--product", "Foo"],
                     packagePath: fixturePath,
                     configuration: config,
@@ -8445,7 +8922,7 @@ struct PackageCommandTests {
                 let config = BuildConfiguration.debug
                 let customSBOMDir = fixturePath.appending("custom-sboms")
 
-                let (stdout, stderr) = try await execute(
+                let (stdout, _) = try await execute(
                     ["generate-sbom", "--sbom-spec", "cyclonedx", "--sbom-spec", "spdx", "--sbom-output-dir", customSBOMDir.pathString],
                     packagePath: fixturePath,
                     configuration: config,
@@ -8467,7 +8944,7 @@ struct PackageCommandTests {
         ) async throws {
             try await fixture(name: "DependencyResolution/Internal/Simple") { fixturePath in
                 let config = BuildConfiguration.debug
-                let (stdout, stderr) = try await execute(
+                let (_, stderr) = try await execute(
                     ["generate-sbom", "--sbom-spec", "cyclonedx"],
                     packagePath: fixturePath,
                     configuration: config,

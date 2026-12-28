@@ -15,7 +15,7 @@ import ArgumentParserToolInfo
 import Basics
 import CoreCommands
 import Foundation
-import PackageGraph
+public import PackageGraph
 import SPMBuildCore
 import Workspace
 

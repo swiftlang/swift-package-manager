@@ -10,18 +10,18 @@
 //
 //===----------------------------------------------------------------------===//
 
-import Basics
+public import Basics
 
 import Foundation
-import PackageGraph
+public import PackageGraph
 import PackageLoading
 import TSCUtility
 
 @_spi(SwiftPMInternal)
-import PackageModel
+public import PackageModel
 
 @_spi(SwiftPMInternal)
-import SPMBuildCore
+public import SPMBuildCore
 
 #if USE_IMPL_ONLY_IMPORTS
 @_implementationOnly import DriverSupport
@@ -277,6 +277,11 @@ public final class SwiftModuleBuildDescription {
         // It's an error to contain mixed language source files.
         if target.sources.containsMixedLanguage {
             throw StringError("\(target.name): mixed language source files in Swift targets are not supported by the native build system.")
+        }
+
+        // Bridging headers are only supported by the Swift Build backend.
+        if !buildParameters.createScope(for: target).evaluate(.SWIFT_OBJC_BRIDGING_HEADER).isEmpty {
+            throw StringError("\(target.name): bridging headers are not supported when using the native build system.")
         }
 
         guard let swiftTarget = target.underlying as? SwiftModule else {
@@ -642,7 +647,7 @@ public final class SwiftModuleBuildDescription {
 
         // suppress warnings if the package is remote
         if self.package.isRemote {
-            args = try WarningControlFlags.filterSwiftWarningControlFlags(args)
+            args = WarningControlFlags.filterSwiftWarningControlFlags(args)
             args += ["-suppress-warnings"]
         }
 
@@ -1092,9 +1097,6 @@ public final class SwiftModuleBuildDescription {
 
         // Other C flags.
         flags += scope.evaluate(.OTHER_CFLAGS).flatMap { ["-Xcc", $0] }
-
-        // Prebuilt include paths
-        flags += scope.evaluate(.PREBUILT_INCLUDE_PATHS).flatMap { ["-I", $0] }
 
         // Include path for the toolchain's copy of SwiftSyntax.
         #if BUILD_MACROS_AS_DYLIBS

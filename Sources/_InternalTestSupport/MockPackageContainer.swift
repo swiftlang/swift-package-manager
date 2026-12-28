@@ -10,13 +10,13 @@
 //
 //===----------------------------------------------------------------------===//
 
-import Basics
+public import Basics
 import Dispatch
-import PackageGraph
-import PackageModel
+public import PackageGraph
+public import PackageModel
 import SourceControl
 
-import struct TSCUtility.Version
+public import struct TSCUtility.Version
 
 public class MockPackageContainer: CustomPackageContainer {
     public typealias Constraint = PackageContainerConstraint
@@ -69,6 +69,10 @@ public class MockPackageContainer: CustomPackageContainer {
 
     public func loadPackageReference(at boundVersion: BoundVersion) throws -> PackageReference {
         return self.package
+    }
+
+    public func loadPackageTraits(at boundVersion: BoundVersion) async throws -> Set<TraitDescription> {
+        return []
     }
 
     public func isToolsVersionCompatible(at version: Version) -> Bool {

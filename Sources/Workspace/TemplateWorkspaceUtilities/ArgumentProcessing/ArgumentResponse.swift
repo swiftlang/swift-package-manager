@@ -10,7 +10,7 @@
 //
 //===----------------------------------------------------------------------===//
 
-import ArgumentParserToolInfo
+public import ArgumentParserToolInfo
 
 /// Represents the user-provided or computed response for a command-line argument.
 ///

@@ -10,7 +10,7 @@
 //
 //===----------------------------------------------------------------------===//
 
-import ArgumentParserToolInfo
+public import ArgumentParserToolInfo
 import Foundation
 
 ///  Responsible for interactively prompting user for command-line arguments during template command parsing. The

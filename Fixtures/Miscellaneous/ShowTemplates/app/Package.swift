@@ -23,7 +23,6 @@ let package = Package(
             .product(name: "ArgumentParser", package: "swift-argument-parser"),
             .product(name: "SystemPackage", package: "swift-system"),
         ],
-        initialPackageType: .executable,
         templatePermissions: [
             .allowNetworkConnections(scope: .local(ports: [1200]), reason: ""),
         ],

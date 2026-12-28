@@ -10,8 +10,8 @@
 //
 //===----------------------------------------------------------------------===//
 
-import Basics
-import CoreCommands
+public import Basics
+public import CoreCommands
 import Foundation
 import PackageModel
 import Workspace

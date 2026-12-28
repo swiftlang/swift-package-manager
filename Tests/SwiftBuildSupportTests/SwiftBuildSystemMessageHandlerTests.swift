@@ -16,7 +16,7 @@ import struct SWBUtil.AbsolutePath
 import Testing
 @_spi(Testing)
 import SwiftBuild
-import SwiftBuildSupport
+@testable import SwiftBuildSupport
 
 import TSCBasic
 import _InternalTestSupport
@@ -28,7 +28,7 @@ struct SwiftBuildSystemMessageHandlerTests {
         private let errorMessageHandler: SwiftBuildSystemMessageHandler
         private let debugMessageHandler: SwiftBuildSystemMessageHandler
 
-        public init(
+        init(
             outputStream: BufferedOutputByteStream,
             observabilityScope: ObservabilityScope,
         ) {
@@ -49,15 +49,15 @@ struct SwiftBuildSystemMessageHandlerTests {
             )
         }
 
-        public var warning: SwiftBuildSystemMessageHandler {
+        var warning: SwiftBuildSystemMessageHandler {
             return warningMessageHandler
         }
 
-        public var error: SwiftBuildSystemMessageHandler {
+        var error: SwiftBuildSystemMessageHandler {
             return errorMessageHandler
         }
 
-        public var debug: SwiftBuildSystemMessageHandler {
+        var debug: SwiftBuildSystemMessageHandler {
             return debugMessageHandler
         }
     }
@@ -174,16 +174,18 @@ struct SwiftBuildSystemMessageHandlerTests {
         let messageHandler = self.messageHandler.warning
 
         let events: [SwiftBuildMessage] = [
-            .taskStartedInfo(taskID: 1, taskSignature: "simple-diagnostic"),
+            .taskStartedInfo(taskID: 1, taskSignature: "simple-diagnostic", ruleInfo: "started-simple-diag"),
             .diagnostic(
+                locationContext: .task(taskID: 1, targetID: 1),
                 locationContext2: .init(taskSignature: "simple-diagnostic"),
                 message: "Simple diagnostic",
                 appendToOutputStream: true
             ),
-            .taskStartedInfo(taskID: 2, taskSignature: "another-diagnostic"),
-            .taskStartedInfo(taskID: 3, taskSignature: "warning-diagnostic"),
+            .taskStartedInfo(taskID: 2, taskSignature: "another-diagnostic", ruleInfo: "started-another-diag"),
+            .taskStartedInfo(taskID: 3, taskSignature: "warning-diagnostic", ruleInfo: "started-warning-diag"),
             .diagnostic(
                 kind: .warning,
+                locationContext: .task(taskID: 3, targetID: 1),
                 locationContext2: .init(taskSignature: "warning-diagnostic"),
                 message: "Warning diagnostic",
                 appendToOutputStream: true
@@ -191,6 +193,7 @@ struct SwiftBuildSystemMessageHandlerTests {
             .taskCompleteInfo(taskID: 1, taskSignature: "simple-diagnostic", result: .failed),
             .diagnostic(
                 kind: .warning,
+                locationContext: .task(taskID: 3, targetID: 1),
                 locationContext2: .init(taskSignature: "warning-diagnostic"),
                 message: "Another warning diagnostic",
                 appendToOutputStream: true
@@ -198,6 +201,7 @@ struct SwiftBuildSystemMessageHandlerTests {
             .taskCompleteInfo(taskID: 3, taskSignature: "warning-diagnostic", result: .success),
             .diagnostic(
                 kind: .note,
+                locationContext: .task(taskID: 2, targetID: 1),
                 locationContext2: .init(taskSignature: "another-diagnostic"),
                 message: "Another diagnostic",
                 appendToOutputStream: true
@@ -209,13 +213,18 @@ struct SwiftBuildSystemMessageHandlerTests {
             _ = try messageHandler.emitEvent(event)
         }
 
-        #expect(self.observability.hasErrorDiagnostics)
-
-        try expectDiagnostics(observability.diagnostics) { result in
+        #expect(self.observability.hasErrorDiagnostics, "expected at least 1 error diagnostic")
+        #expect(self.observability.hasWarningDiagnostics, "expected at least 1 warning diagnostic")
+        try expectDiagnostics(
+            observability.diagnostics,
+            problemsOnly: false,
+        ) { result in
             result.check(diagnostic: "Simple diagnostic", severity: .error)
-            result.check(diagnostic: "Another diagnostic", severity: .info)
-            result.check(diagnostic: "Another warning diagnostic", severity: .warning)
+            result.check(diagnostic: .contains("started-simple-diag failed"), severity: .info)
             result.check(diagnostic: "Warning diagnostic", severity: .warning)
+            result.check(diagnostic: "Another warning diagnostic", severity: .warning)
+            result.check(diagnostic: "Another diagnostic", severity: .info)
+            result.check(diagnostic: .contains("started-another-diag failed"), severity: .info)
         }
     }
 
@@ -296,78 +305,150 @@ struct SwiftBuildSystemMessageHandlerTests {
     }
 
     @Test
-    func testDiagnosticOutputWhenOnlyWarnings() throws {
+    func structuredDiagnosticsDontSuppressOutputOnFailure() throws {
         let messageHandler = self.messageHandler.warning
 
         let events: [SwiftBuildMessage] = [
-            .taskStartedInfo(taskID: 1, taskSignature: "simple-warning-diagnostic"),
-            .diagnostic(
-                kind: .warning,
-                locationContext2: .init(taskSignature: "simple-warning-diagnostic"),
-                message: "Simple warning diagnostic",
-                appendToOutputStream: true
-            ),
-            .taskCompleteInfo(taskID: 1, taskSignature: "simple-warning-diagnostic", result: .success)
-        ]
-
-        for event in events {
-            _ = try messageHandler.emitEvent(event)
-        }
-
-        #expect(self.observability.hasWarningDiagnostics)
-    }
-
-    @Test
-    func testDiagnosticOutputWhenOnlyNotes() throws {
-        let messageHandler = self.messageHandler.warning
-
-        let events: [SwiftBuildMessage] = [
-            .taskStartedInfo(taskID: 1, taskSignature: "simple-note-diagnostic"),
+            .taskStartedInfo(taskID: 1, taskSignature: "compile-c", ruleInfo: "CompileC c.o c.c"),
             .diagnostic(
                 kind: .note,
-                locationContext2: .init(taskSignature: "simple-note-diagnostic"),
-                message: "Simple note diagnostic",
+                locationContext: .task(taskID: 1, targetID: 1),
+                locationContext2: .init(taskSignature: "compile-c"),
+                message: "cache miss: mock-cache-key",
                 appendToOutputStream: true
             ),
-            .taskCompleteInfo(taskID: 1, taskSignature: "simple-note-diagnostic", result: .success)
+            .outputInfo(
+                data: data("c.c:1:22: error: use of undeclared identifier 'undeclared_c'\n"),
+                locationContext: .task(taskID: 1, targetID: 1),
+                locationContext2: .init(targetID: 1, taskSignature: "compile-c")
+            ),
+            .taskCompleteInfo(taskID: 1, taskSignature: "compile-c", result: .failed),
         ]
 
         for event in events {
             _ = try messageHandler.emitEvent(event)
         }
-        
-        #expect(!self.observability.hasWarningDiagnostics)
-        #expect(!self.observability.hasErrorDiagnostics)
-        #expect(self.observability.diagnostics.count == 1)
-        try expectDiagnostics(self.observability.diagnostics) { result in
-            result.check(diagnostic: "Simple note diagnostic", severity: .info)
+
+        let outputText = self.outputStream.bytes.description
+        #expect(outputText.contains("use of undeclared identifier 'undeclared_c'"))
+        try expectDiagnostics(observability.diagnostics, problemsOnly: false) { result in
+            result.check(diagnostic: .contains("cache miss: mock-cache-key"), severity: .info)
+            result.check(diagnostic: .contains("CompileC c.o c.c failed"), severity: .info)
         }
     }
 
     @Test
-    func testDiagnosticOutputWhenOnlyDebugs() throws {
+    func structuredDiagnosticsDontSuppressOutputOnSuccess() throws {
         let messageHandler = self.messageHandler.warning
 
         let events: [SwiftBuildMessage] = [
-            .taskStartedInfo(taskID: 1, taskSignature: "simple-debug-diagnostic"),
+            .taskStartedInfo(taskID: 1, taskSignature: "compile-swift"),
             .diagnostic(
-                kind: .remark,
-                locationContext2: .init(taskSignature: "simple-debug-diagnostic"),
-                message: "Simple debug diagnostic",
+                kind: .note,
+                locationContext: .task(taskID: 1, targetID: 1),
+                locationContext2: .init(taskSignature: "compile-swift"),
+                message: "replay cache miss",
                 appendToOutputStream: true
             ),
-            .taskCompleteInfo(taskID: 1, taskSignature: "simple-debug-diagnostic", result: .success)
+            .diagnostic(
+                kind: .warning,
+                locationContext: .task(taskID: 1, targetID: 1),
+                locationContext2: .init(taskSignature: "compile-swift"),
+                message: "variable 'x' was never used",
+                appendToOutputStream: false
+            ),
+            .outputInfo(
+                data: data("a.swift:1:5: warning: variable 'x' was never used\n"),
+                locationContext: .task(taskID: 1, targetID: 1),
+                locationContext2: .init(targetID: 1, taskSignature: "compile-swift")
+            ),
+            .taskCompleteInfo(taskID: 1, taskSignature: "compile-swift", result: .success),
         ]
 
         for event in events {
             _ = try messageHandler.emitEvent(event)
         }
 
-        #expect(!self.observability.hasWarningDiagnostics)
-        #expect(!self.observability.hasErrorDiagnostics)
+        let outputText = self.outputStream.bytes.description
+        #expect(outputText.contains("a.swift:1:5: warning: variable 'x' was never used"))
+        try expectDiagnostics(observability.diagnostics, problemsOnly: false) { result in
+            result.check(diagnostic: .contains("replay cache miss"), severity: .info)
+        }
+    }
+
+    struct DiagnosticsOutputWhenSpeficyDiagnosticIsEmittedData: CustomTestStringConvertible {
+
+        let id: String
+        let severity: SwiftBuildMessage.DiagnosticInfo.Kind
+        let expectedHasWarningDiagnostic: Bool
+        let expectedHasErrorDiagnotic: Bool
+        let expectedSwiftPMSeverity: Basics.Diagnostic.Severity
+
+        var testDescription: String { id}
+    }
+    @Test(
+        arguments: [
+            DiagnosticsOutputWhenSpeficyDiagnosticIsEmittedData(
+                id: "Swift Build error diagnostic emitted by SwiftPM",
+                severity: SwiftBuildMessage.DiagnosticInfo.Kind.error,
+                expectedHasWarningDiagnostic: false,
+                expectedHasErrorDiagnotic: true,
+                expectedSwiftPMSeverity: Basics.Diagnostic.Severity.error,
+            ),
+            DiagnosticsOutputWhenSpeficyDiagnosticIsEmittedData(
+                id: "Swift Build warning diagnostic emitted by SwiftPM",
+                severity: .warning,
+                expectedHasWarningDiagnostic: true,
+                expectedHasErrorDiagnotic: false,
+                expectedSwiftPMSeverity: .warning,
+            ),
+            DiagnosticsOutputWhenSpeficyDiagnosticIsEmittedData(
+                id: "Swift Build note diagnostic emitted by SwiftPM",
+                severity: .note,
+                expectedHasWarningDiagnostic: false,
+                expectedHasErrorDiagnotic: false,
+                expectedSwiftPMSeverity: .info,
+            ),
+            DiagnosticsOutputWhenSpeficyDiagnosticIsEmittedData(
+                id: "Swift Build remark diagnostic emitted by SwiftPM",
+                severity: .remark,
+                expectedHasWarningDiagnostic: false,
+                expectedHasErrorDiagnotic: false,
+                expectedSwiftPMSeverity: .debug,
+            ),
+        ]
+    )
+    func diagnosticsOutputWhenSpeficyDiagnosticIsEmitted(
+        testcase: DiagnosticsOutputWhenSpeficyDiagnosticIsEmittedData
+    ) async throws {
+        let messageHandler = self.messageHandler.warning
+        let diagMessage = "Simple \(testcase.severity) diagnostic"
+        let taskSignatureName = "simple-\(testcase.severity)-diagnostic"
+
+        let events: [SwiftBuildMessage] = [
+            .taskStartedInfo(taskID: 1, taskSignature: taskSignatureName),
+            .diagnostic(
+                kind: testcase.severity,
+                locationContext2: .init(taskSignature: taskSignatureName),
+                message: diagMessage,
+                appendToOutputStream: true
+            ),
+            .taskCompleteInfo(taskID: 1, taskSignature: taskSignatureName, result: .success)
+        ]
+
+        for event in events {
+            _ = try messageHandler.emitEvent(event)
+        }
+
+        #expect(self.observability.hasWarningDiagnostics == testcase.expectedHasWarningDiagnostic)
+        #expect(self.observability.hasErrorDiagnostics == testcase.expectedHasErrorDiagnotic)
         #expect(self.observability.diagnostics.count == 1)
-        try expectDiagnostics(self.observability.diagnostics) { result in
-            result.check(diagnostic: "Simple debug diagnostic", severity: .debug)
+
+        try expectDiagnostics(
+            self.observability.diagnostics,
+            problemsOnly: false,
+        ) { result in
+            result.check(diagnostic: "\(diagMessage)", severity: testcase.expectedSwiftPMSeverity)
         }
     }
 
@@ -485,6 +566,88 @@ struct SwiftBuildSystemMessageHandlerTests {
         #expect(output.contains("[Something useful]"))
         #expect(output.contains("[Complete]"))
     }
+
+    @Test
+    func testDiagnosticReportedErrorLogLevel() throws {
+        let messageHandler = self.messageHandler.error
+
+        let events: [SwiftBuildMessage] = [
+            .taskStartedInfo(taskSignature: "quiet-diagnostic"),
+            .diagnostic(locationContext2: .init(taskSignature: "quiet-diagnostic"), message: "Quiet diagnostic", appendToOutputStream: true),
+        ]
+
+        for event in events {
+            _ = try messageHandler.emitEvent(event)
+        }
+        let completed = try messageHandler.emitEvent(.taskCompleteInfo(taskSignature: "quiet-diagnostic", result: .failed))
+
+        #expect(completed != nil)
+        try expectDiagnostics(observability.diagnostics) { result in
+            result.check(diagnostic: "Quiet diagnostic", severity: .error)
+        }
+    }
+
+    @Test
+    func testBuildProgressMessagesErrorLogLevel() throws {
+        let messageHandler = self.messageHandler.error
+
+        let progress = try messageHandler.emitEvent(.progress(message: "Something useful", percentComplete: 12))
+        let completed = try messageHandler.emitEvent(.buildCompletedInfo())
+
+        let output = self.outputStream.bytes.description
+        #expect(!output.contains("[Something useful]"))
+        #expect(progress != nil)
+        #expect(completed != nil)
+    }
+
+    @Test
+    func testVerboseTaskOutputEndsWithNewline() throws {
+        let messageHandler = self.messageHandler.debug
+
+        let events: [SwiftBuildMessage] = [
+            .taskStartedInfo(executionDescription: "Compile Foo"),
+            .taskCompleteInfo(result: .success)
+        ]
+
+        for event in events {
+            _ = try messageHandler.emitEvent(event)
+        }
+
+        let output = self.outputStream.bytes.description
+        #expect(output.contains("Compile Foo"))
+    }
+
+    @Test
+    func testVerboseTaskOutputIsNotDuplicated() throws {
+        let messageHandler = self.messageHandler.debug
+
+        let events: [SwiftBuildMessage] = [
+            .taskStartedInfo(executionDescription: "Compile Foo"),
+            .taskCompleteInfo(result: .success)
+        ]
+
+        for event in events {
+            _ = try messageHandler.emitEvent(event)
+        }
+
+        let output = self.outputStream.bytes.description
+        let occurrences = output.components(separatedBy: "Compile Foo").count - 1
+        #expect(occurrences == 1)
+    }
+
+    @Test
+    func testDiagnosticBufferStoresAppendByLocationContext2() {
+        let key = SwiftBuildMessage.LocationContext2(targetID: 1, taskSignature: "mock-task-signature")
+        guard case .diagnostic(let diagnostic) = SwiftBuildMessage.diagnostic(locationContext2: key) else {
+            Issue.record("Expected a diagnostic message")
+            return
+        }
+
+        var buffer = SwiftBuildSystemMessageHandler.BuildState.TaskDiagnosticBuffer()
+        buffer[key, default: []].append(diagnostic)
+
+        #expect(buffer[key] == [diagnostic])
+    }
 }
 
 private func data(_ message: String) -> Data {
@@ -494,7 +657,7 @@ private func data(_ message: String) -> Data {
 /// Convenience inits for testing
 extension SwiftBuildMessage {
     /// SwiftBuildMessage.TaskStartedInfo
-    package static func taskStartedInfo(
+    static func taskStartedInfo(
         taskID: Int = 1,
         targetID: Int? = nil,
         taskSignature: String = "mock-task-signature",
@@ -521,7 +684,7 @@ extension SwiftBuildMessage {
     }
 
     /// SwiftBuildMessage.TaskCompletedInfo
-    package static func taskCompleteInfo(
+    static func taskCompleteInfo(
         taskID: Int = 1,
         taskSignature: String = "mock-task-signature",
         result: TaskCompleteInfo.Result = .success,
@@ -540,7 +703,7 @@ extension SwiftBuildMessage {
     }
 
     /// SwiftBuildMessage.DiagnosticInfo
-    package static func diagnostic(
+    static func diagnostic(
         kind: DiagnosticInfo.Kind = .error,
         location: DiagnosticInfo.Location = .unknown,
         locationContext: LocationContext = .task(taskID: 1, targetID: 1),
@@ -571,7 +734,7 @@ extension SwiftBuildMessage {
     }
 
     /// SwiftBuildMessage.BuildStartedInfo
-    package static func buildStartedInfo(
+    static func buildStartedInfo(
         baseDirectory: SwiftBuild.AbsolutePath,
         derivedDataPath: SwiftBuild.AbsolutePath? = nil
     ) -> SwiftBuildMessage.BuildStartedInfo {
@@ -582,7 +745,7 @@ extension SwiftBuildMessage {
     }
 
     /// SwiftBuildMessage.BuildCompleteInfo
-    package static func buildCompletedInfo(
+    static func buildCompletedInfo(
         result: BuildCompletedInfo.Result = .ok,
         metrics: BuildOperationMetrics? = nil
     ) -> SwiftBuildMessage {
@@ -595,7 +758,7 @@ extension SwiftBuildMessage {
     }
 
     /// SwiftBuildMessage.OutputInfo
-    package static func outputInfo(
+    static func outputInfo(
         data: Data,
         locationContext: LocationContext = .task(taskID: 1, targetID: 1),
         locationContext2: LocationContext2 = .init(targetID: 1, taskSignature: "mock-task-signature")
@@ -610,7 +773,7 @@ extension SwiftBuildMessage {
     }
 
     /// SwiftBuildMessage.PlanningOperationStartedInfo
-    package static func planningOperationStartedInfo(
+    static func planningOperationStartedInfo(
         planningOperationID: String = "mock-planning-operation-id"
     ) -> SwiftBuildMessage {
         .planningOperationStarted(
@@ -619,7 +782,7 @@ extension SwiftBuildMessage {
     }
 
     /// SwiftBuildMessage.PlanningOperationCompletedInfo
-    package static func planningOperationCompletedInfo(
+    static func planningOperationCompletedInfo(
         planningOperationID: String = "mock-planning-operation-id"
     ) -> SwiftBuildMessage {
         .planningOperationCompleted(
@@ -628,7 +791,7 @@ extension SwiftBuildMessage {
     }
 
     /// SwiftBuildMessage.TargetUpToDateInfo
-    package static func targetUpToDateInfo(
+    static func targetUpToDateInfo(
         guid: String = "mock-target-guid"
     ) -> SwiftBuildMessage {
         .targetUpToDate(
@@ -637,7 +800,7 @@ extension SwiftBuildMessage {
     }
 
     /// SwiftBuildMessage.DidUpdateProgressInfo
-    package static func progress(
+    static func progress(
         message: String,
         percentComplete: Double,
         showInLog: Bool = false,

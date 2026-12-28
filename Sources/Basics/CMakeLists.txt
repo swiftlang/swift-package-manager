@@ -18,9 +18,11 @@ add_library(Basics
   Collections/IdentifiableSet.swift
   Collections/String+Extensions.swift
   Concurrency/AsyncProcess.swift
+  Concurrency/CancellablePlatformOptions.swift
   Concurrency/ConcurrencyHelpers.swift
   Concurrency/NSLock+Extensions.swift
   Concurrency/SendableBox.swift
+  Concurrency/SerialEventQueue.swift
   Concurrency/ThreadSafeArrayStore.swift
   Concurrency/ThreadSafeBox.swift
   Concurrency/ThreadSafeKeyValueStore.swift
@@ -90,7 +92,9 @@ target_link_libraries(Basics PUBLIC
   TSCUtility)
 target_link_libraries(Basics PRIVATE
   SwiftCollections::DequeModule
-  SPMSQLite3
+  SwiftSubprocess::Subprocess
+  SwiftSystem::SystemPackage
+  ${SwiftPM_SQLite3_TARGET}
   TSCclibc)
 
 # NOTE(compnerd) workaround for CMake not setting up include flags yet
@@ -104,3 +108,6 @@ install(TARGETS Basics
   LIBRARY DESTINATION lib
   RUNTIME DESTINATION bin)
 set_property(GLOBAL APPEND PROPERTY SwiftPM_EXPORTS Basics)
+if(SwiftPM_USE_VENDORED_SQLite3)
+  set_property(GLOBAL APPEND PROPERTY SwiftPM_EXPORTS SQLite3)
+endif()

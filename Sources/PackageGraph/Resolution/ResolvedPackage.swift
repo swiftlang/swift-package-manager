@@ -10,8 +10,8 @@
 //
 //===----------------------------------------------------------------------===//
 
-import Basics
-import PackageModel
+public import Basics
+public import PackageModel
 
 /// A fully resolved package. Contains resolved modules, products and dependencies of the package.
 public struct ResolvedPackage {
@@ -96,6 +96,12 @@ extension ResolvedPackage: CustomStringConvertible {
 
 extension ResolvedPackage: Identifiable {
     public var id: PackageIdentity { self.underlying.identity }
+}
+
+extension ResolvedPackage: Equatable {
+    public static func == (lhs: ResolvedPackage, rhs: ResolvedPackage) -> Bool {
+        return lhs.id == rhs.id
+    }
 }
 
 extension ResolvedPackage: Comparable {

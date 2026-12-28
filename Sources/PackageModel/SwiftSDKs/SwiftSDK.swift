@@ -10,11 +10,11 @@
 //
 //===----------------------------------------------------------------------===//
 
-import Basics
-import Foundation
-import TSCBasic
+public import Basics
+public import Foundation
+public import TSCBasic
 
-import class Basics.AsyncProcess
+public import class Basics.AsyncProcess
 
 import struct TSCUtility.Version
 
@@ -729,7 +729,8 @@ public struct SwiftSDK: Equatable {
         environment: Environment = .current
     ) -> SwiftSDK? {
         #if os(macOS)
-        if let darwinPlatform = targetTriple.darwinPlatform {
+        // Apple firmware SDKs aren't modeled here.
+        if let darwinPlatform = targetTriple.darwinPlatform, darwinPlatform != .Firmware {
             // the Darwin SDKs are trivially available on macOS
             var sdk = try? self.systemSwiftSDK(
                 hostSDK.toolset.rootPaths.first,
@@ -921,7 +922,16 @@ extension SwiftSDK {
                 decoder: decoder,
                 observabilityScope: observabilityScope
             )
-        } catch DecodingError.keyNotFound {
+        } catch let error as FileDecodingError {
+            // A missing key means the description predates the schema version it was looked up by, and
+            // so has to be decoded as a legacy one. Any other reason for not being able to decode it
+            // is a genuine failure to report.
+            guard let decodingError = error.underlyingError as? DecodingError,
+                  case .keyNotFound = decodingError
+            else {
+                throw error
+            }
+
             let version = try decoder.decode(path: path, fileSystem: fileSystem, as: VersionInfo.self)
             return try [SwiftSDK(legacy: version, fromFile: path, fileSystem: fileSystem, decoder: decoder)]
         }

@@ -55,7 +55,6 @@ import protocol ArgumentParser.AsyncParsableCommand
 import class TSCBasic.BufferedOutputByteStream
 
 @Suite(
-    .serialized,  // to limit the number of swift executable running.
     .tags(
         Tag.TestSize.large,
         Tag.Feature.Command.Test,
@@ -116,6 +115,49 @@ struct TestCommandTests {
         )
     }
 
+    @Test( .bug("https://github.com/swiftlang/swift-package-manager/issues/10381", "swift test last subcommand isn't hidden by default"), arguments: SupportedBuildSystemOnAllPlatforms,)
+    func lastSubcommandIsHiddenFromHelp(
+        buildSystem: BuildSystemProvider.Kind,
+    ) async throws {
+        let configuration = BuildConfiguration.debug
+        let stdout = try await execute(
+            ["--help"],
+            configuration: configuration,
+            buildSystem: buildSystem,
+        ).stdout
+        guard let subcommandsHeaderRange = stdout.range(of: "SUBCOMMANDS:") else {
+               Issue.record("Could not locate SUBCOMMANDS: section in --help output:\n\(stdout)"
+               )
+               return
+           }
+           let afterHeader = stdout[subcommandsHeaderRange.upperBound...]
+           let subcommandsSection = afterHeader.components(separatedBy: "\n\n").first ?? String(afterHeader)
+
+           let lastSubcommandRegex = try Regex(#"(?m)^\s*last\s*$"#)
+           #expect(
+               !subcommandsSection.contains(lastSubcommandRegex),
+               "got stdout:\n\(stdout)",
+        )
+    }
+
+    @Test( arguments: SupportedBuildSystemOnAllPlatforms,)
+    func lastSubcommandStillRunsWhenInvokedDirectly(
+        buildSystem: BuildSystemProvider.Kind,
+    ) async throws {
+        let configuration = BuildConfiguration.debug
+        try await fixture(name: "Miscellaneous/TestableExe") { fixturePath in
+            _ = try await execute([],
+                                  packagePath: fixturePath,
+                                  configuration: configuration,
+                                  buildSystem: buildSystem
+            )
+            _ = try await execute(["last"],
+                                  packagePath: fixturePath,
+                                  configuration: configuration, buildSystem: buildSystem
+            )
+        }
+    }
+    
     @Test(
         arguments: SupportedBuildSystemOnAllPlatforms,
     )
@@ -273,6 +315,7 @@ struct TestCommandTests {
         .tags(
             .Feature.TargetType.Executable,
         ),
+        .issue("https://github.com/swiftlang/swift-package-manager/issues/10683", relationship: .defect),
         .SWBINTTODO("Test currently fails due to 'error: build failed'"),
         arguments: SupportedBuildSystemOnAllPlatforms,
     )
@@ -295,10 +338,17 @@ struct TestCommandTests {
                     return
                 }
 
-                #expect(
-                    stderr.contains("was not compiled for testing") || stderr.contains("ignore swiftmodule built without '-enable-testing'"),
-                    "got stdout: \(stdout), stderr: \(stderr)",
-                )
+                withKnownIssue(
+                    "because https://github.com/swiftlang/swift-package-manager/issues/10683",
+                    isIntermittent: true
+                ) {
+                    #expect(
+                        stderr.contains("was not compiled for testing") || stderr.contains("ignore swiftmodule built without '-enable-testing'"),
+                        "got stdout: \(stdout), stderr: \(stderr)",
+                    )
+                } when: {
+                    buildSystem == .swiftbuild && ProcessInfo.hostOperatingSystem == .macOS
+                }
             }
     }
 
@@ -324,7 +374,6 @@ struct TestCommandTests {
     }
 
     @Test(
-        .IssueWindowsLongPath,
         .tags(
             .Feature.TargetType.Executable,
         ),
@@ -334,7 +383,6 @@ struct TestCommandTests {
         buildSystem: BuildSystemProvider.Kind,
     ) async throws {
         let configuration = BuildConfiguration.debug
-        try await withKnownIssue(isIntermittent: true) {
             try await fixture(name: "Miscellaneous/TestableExeWithDifferentProductName") { fixturePath in
                 _ = try await execute(
                     ["--vv"],
@@ -343,9 +391,6 @@ struct TestCommandTests {
                     buildSystem: buildSystem,
                 )
             }
-        } when: {
-            .windows == ProcessInfo.hostOperatingSystem
-        }
     }
 
     @Test(
@@ -385,13 +430,11 @@ struct TestCommandTests {
     }
 
     @Test(
-        .IssueWindowsLongPath,
         arguments: SupportedBuildSystemOnAllPlatforms,
     )
     func testProductFlag(
         buildSystem: BuildSystemProvider.Kind,
     ) async throws {
-        try await withKnownIssue(isIntermittent: true) {
             let configuration = BuildConfiguration.debug
             try await fixture(name: "Miscellaneous/TestDiscovery/Simple") { fixturePath in
                 let (stdout, _) = try await executeSwiftTest(
@@ -403,9 +446,6 @@ struct TestCommandTests {
                 )
                 #expect(stdout.contains("Executed 3 tests"))
             }
-        } when: {
-            buildSystem == .swiftbuild && ProcessInfo.hostOperatingSystem == .windows
-        }
     }
 
     @Test(
@@ -573,7 +613,7 @@ struct TestCommandTests {
     }
 
     /// Regression: `--xunit-output=PATH` must be stripped when forwarding argv to Swift Testing so only
-    /// SPM's suffixed path is passed; otherwise the helper receives duplicate `--xunit-output` flags and
+    /// SwiftPM's suffixed path is passed; otherwise the helper receives duplicate `--xunit-output` flags and
     /// overwrites the XCTest JUnit file. See discussion in swift-package-manager around combined forms.
     @Test(
         .tags(
@@ -629,6 +669,255 @@ struct TestCommandTests {
             }
         } when: {
             ProcessInfo.hostOperatingSystem == .windows
+        }
+    }
+
+    /// Regression: when a package has multiple test products, each Swift Testing binary opens the
+    /// `--xunit-output` path in truncating mode (`fopen(path, "wb")`), so the last product to run
+    /// wipes every prior product's results. All products' Swift Testing results must survive.
+    @Test(
+        .tags(
+            .Feature.CommandLineArguments.TestOutputXunit,
+            .Feature.CommandLineArguments.TestDisableXCTest,
+            .Feature.CommandLineArguments.TestEnableSwiftTesting,
+        ),
+        .issue("https://github.com/swiftlang/swift-package-manager/issues/10261", relationship: .verifies),
+        arguments: SupportedBuildSystemOnAllPlatforms,
+    )
+    func swiftTestXunitOutputAggregatesResultsAcrossMultipleTestProducts(
+        buildSystem: BuildSystemProvider.Kind,
+    ) async throws {
+        let configuration = BuildConfiguration.debug
+        try await fixture(name: "Miscellaneous/TestDebuggingMultiProduct") { fixturePath in
+            let xUnitOutput = fixturePath.appending("result.xml")
+
+            _ = try await execute(
+                [
+                    "--disable-xctest",
+                    "--enable-swift-testing",
+                    "--xunit-output",
+                    xUnitOutput.pathString,
+                ],
+                packagePath: fixturePath,
+                configuration: configuration,
+                buildSystem: buildSystem,
+            )
+
+            try requireFileExists(at: xUnitOutput, "\(xUnitOutput) does not exist")
+            let contents: String = try localFileSystem.readFileContents(xUnitOutput)
+
+            #expect(
+                contents.contains("libAGreeting"),
+                "Swift Testing test from LibATests product must survive the merge; got:\n\(contents)",
+            )
+            #expect(
+                contents.contains("libBGreeting"),
+                "Swift Testing test from LibBTests product must survive the merge; got:\n\(contents)",
+            )
+            let testsuiteCount = contents.components(separatedBy: "<testsuite ").count - 1
+            let expectedMinTestSuites: Int
+            switch buildSystem {
+                case .native: expectedMinTestSuites = 1
+                case .swiftbuild: expectedMinTestSuites = 2
+                case .xcode:
+                    Issue.record("Test exepectation is not set.")
+                    expectedMinTestSuites = -1
+            }
+            #expect(
+                testsuiteCount >= expectedMinTestSuites,
+                "Expected at least \(expectedMinTestSuites) <testsuite> per test product; got \(testsuiteCount) in:\n\(contents)",
+            )
+        }
+    }
+
+    /// Regression: when a package has multiple test products, each Swift Testing binary opens the
+    /// `--event-stream-output-path` file in truncating mode (`fopen(path, "wb")`), so the last
+    /// product to run wipes every prior product's events. All products' events must survive.
+    @Test(
+        .tags(
+            .Feature.CommandLineArguments.TestOutputEventStream,
+            .Feature.CommandLineArguments.TestDisableXCTest,
+            .Feature.CommandLineArguments.TestEnableSwiftTesting,
+        ),
+        .issue("https://github.com/swiftlang/swift-package-manager/issues/10336", relationship: .verifies),
+        arguments: SupportedBuildSystemOnAllPlatforms,
+    )
+    func swiftTestEventStreamOutputAggregatesResultsAcrossMultipleTestProducts(
+        buildSystem: BuildSystemProvider.Kind,
+    ) async throws {
+        let configuration = BuildConfiguration.debug
+        try await fixture(name: "Miscellaneous/TestDebuggingMultiProduct") { fixturePath in
+            let eventStreamOutput = fixturePath.appending("events.jsonl")
+
+            _ = try await execute(
+                [
+                    "--disable-xctest",
+                    "--enable-swift-testing",
+                    "--event-stream-version", "0",
+                    "--event-stream-output-path", eventStreamOutput.pathString,
+                ],
+                packagePath: fixturePath,
+                configuration: configuration,
+                buildSystem: buildSystem,
+            )
+
+            try requireFileExists(at: eventStreamOutput, "\(eventStreamOutput) does not exist")
+            let contents: String = try localFileSystem.readFileContents(eventStreamOutput)
+
+            // Every merged line must remain a self-contained JSON record: a concatenation that
+            // glued records together (or otherwise corrupted the stream) would fail to parse.
+            let lines = contents.split(separator: "\n", omittingEmptySubsequences: true).map(String.init)
+            #expect(!lines.isEmpty, "merged event stream must not be empty")
+            for line in lines {
+                #expect(
+                    (try? JSONSerialization.jsonObject(with: Data(line.utf8))) != nil,
+                    "every merged line must be a valid JSON record; offending line:\n\(line)",
+                )
+            }
+
+            #expect(
+                contents.contains("LibA greeting works"),
+                "Swift Testing event from LibATests product must survive the merge; got:\n\(contents)",
+            )
+            #expect(
+                contents.contains("LibB greeting works"),
+                "Swift Testing event from LibBTests product must survive the merge; got:\n\(contents)",
+            )
+        }
+    }
+
+    /// Multi-product companion to `swiftTestParallelXunitOutputCombinedEqualsForm`: with both
+    /// XCTest and Swift Testing enabled on a package that has multiple test products, the base
+    /// `--xunit-output` file must contain XCTest results from every product and the
+    /// `-swift-testing` suffixed file must contain Swift Testing results from every product.
+    @Test(
+        .tags(
+            .Feature.CommandLineArguments.TestParallel,
+            .Feature.CommandLineArguments.TestOutputXunit,
+            .Feature.CommandLineArguments.TestEnableXCTest,
+            .Feature.CommandLineArguments.TestEnableSwiftTesting,
+        ),
+        .issue("https://github.com/swiftlang/swift-package-manager/issues/10261", relationship: .verifies),
+        arguments: SupportedBuildSystemOnAllPlatforms,
+    )
+    func swiftTestXunitOutputAggregatesXCTestAndSwiftTestingAcrossMultipleTestProducts(
+        buildSystem: BuildSystemProvider.Kind,
+    ) async throws {
+        let configuration = BuildConfiguration.debug
+        try await fixture(name: "Miscellaneous/TestDebuggingMultiProduct") { fixturePath in
+            let xUnitOutput = fixturePath.appending("result.xml")
+            let swiftTestingXUnitOutput = fixturePath.appending("result-swift-testing.xml")
+
+            _ = try await execute(
+                [
+                    "--parallel",
+                    "--enable-xctest",
+                    "--enable-swift-testing",
+                    "--xunit-output",
+                    xUnitOutput.pathString,
+                ],
+                packagePath: fixturePath,
+                configuration: configuration,
+                buildSystem: buildSystem,
+            )
+
+            try requireFileExists(at: xUnitOutput, "\(xUnitOutput) does not exist")
+            try requireFileExists(at: swiftTestingXUnitOutput, "\(swiftTestingXUnitOutput) does not exist")
+
+            // XCTest side: SwiftPM's ParallelTestRunner accumulates results across all products
+            // in memory and writes them to the base xUnit file via XUnitGenerator. Both
+            // products' XCTest cases must land there.
+            let xctestContents: String = try localFileSystem.readFileContents(xUnitOutput)
+            #expect(
+                xctestContents.contains(#"classname="LibATests.LibAXCTests""#),
+                "XCTest case from LibATests product must appear in base xUnit file; got:\n\(xctestContents)",
+            )
+            #expect(
+                xctestContents.contains(#"classname="LibBTests.LibBXCTests""#),
+                "XCTest case from LibBTests product must appear in base xUnit file; got:\n\(xctestContents)",
+            )
+
+            // Swift Testing side: per-product-path + merge must produce a `-swift-testing`
+            // file containing results from every test product.
+            let swiftTestingContents: String = try localFileSystem.readFileContents(swiftTestingXUnitOutput)
+            #expect(
+                swiftTestingContents.contains("libAGreeting"),
+                "Swift Testing test from LibATests product must appear in suffixed xUnit file; got:\n\(swiftTestingContents)",
+            )
+            #expect(
+                swiftTestingContents.contains("libBGreeting"),
+                "Swift Testing test from LibBTests product must appear in suffixed xUnit file; got:\n\(swiftTestingContents)",
+            )
+            let swiftTestingSuiteCount = swiftTestingContents.components(separatedBy: "<testsuite ").count - 1
+            let expectedMinSwiftTestingSuites: Int
+            switch buildSystem {
+                case .native: expectedMinSwiftTestingSuites = 1
+                case .swiftbuild: expectedMinSwiftTestingSuites = 2
+                case .xcode:
+                    Issue.record("Test expectation is not set.")
+                    expectedMinSwiftTestingSuites = -1
+            }
+            #expect(
+                swiftTestingSuiteCount >= expectedMinSwiftTestingSuites,
+                "Expected at least \(expectedMinSwiftTestingSuites) <testsuite> per test product in the Swift Testing merged file; got \(swiftTestingSuiteCount) in:\n\(swiftTestingContents)",
+            )
+        }
+    }
+
+    /// XCTest-only multi-product coverage. SwiftPM's `ParallelTestRunner` collects XCTest results
+    /// across every test product in memory and hands them to `XUnitGenerator` for a single
+    /// write, so all products' XCTest cases must appear in the base xUnit file.
+    @Test(
+        .tags(
+            .Feature.CommandLineArguments.TestParallel,
+            .Feature.CommandLineArguments.TestOutputXunit,
+            .Feature.CommandLineArguments.TestEnableXCTest,
+            .Feature.CommandLineArguments.TestDisableSwiftTesting,
+        ),
+        .issue("https://github.com/swiftlang/swift-package-manager/issues/10261", relationship: .verifies),
+        arguments: SupportedBuildSystemOnAllPlatforms,
+    )
+    func swiftTestXunitOutputAggregatesXCTestOnlyAcrossMultipleTestProducts(
+        buildSystem: BuildSystemProvider.Kind,
+    ) async throws {
+        let configuration = BuildConfiguration.debug
+        try await fixture(name: "Miscellaneous/TestDebuggingMultiProduct") { fixturePath in
+            let xUnitOutput = fixturePath.appending("result.xml")
+            let swiftTestingXUnitOutput = fixturePath.appending("result-swift-testing.xml")
+
+            _ = try await execute(
+                [
+                    "--parallel",
+                    "--enable-xctest",
+                    "--disable-swift-testing",
+                    "--xunit-output",
+                    xUnitOutput.pathString,
+                ],
+                packagePath: fixturePath,
+                configuration: configuration,
+                buildSystem: buildSystem,
+            )
+
+            try requireFileExists(at: xUnitOutput, "\(xUnitOutput) does not exist")
+            // With Swift Testing disabled there should be no `-swift-testing` sibling file.
+            expectFileDoesNotExist(
+                at: swiftTestingXUnitOutput,
+                "\(swiftTestingXUnitOutput) should not exist when --disable-swift-testing is set",
+            )
+            // #expect(
+            //     !localFileSystem.exists(swiftTestingXUnitOutput),
+            //     "\(swiftTestingXUnitOutput) should not exist when --disable-swift-testing is set",
+            // )
+
+            let contents: String = try localFileSystem.readFileContents(xUnitOutput)
+            #expect(
+                contents.contains(#"classname="LibATests.LibAXCTests""#),
+                "XCTest case from LibATests product must appear in xUnit file; got:\n\(contents)",
+            )
+            #expect(
+                contents.contains(#"classname="LibBTests.LibBXCTests""#),
+                "XCTest case from LibBTests product must appear in xUnit file; got:\n\(contents)",
+            )
         }
     }
 
@@ -1213,7 +1502,130 @@ struct TestCommandTests {
                 #expect(stderr.contains("warning: '--enable-test-discovery' option is deprecated") == expected)
             }
         } when: {
-            buildSystem == .swiftbuild && [.linux, .windows].contains(ProcessInfo.hostOperatingSystem)
+            buildSystem == .swiftbuild && [.linux, .windows, .freebsd].contains(ProcessInfo.hostOperatingSystem)
+        }
+    }
+
+    struct DeprecationWarningIsEmittedTestData: CustomTestStringConvertible {
+        var testDescription: String { argument }
+        let argument: String
+        let expectedDiagnostic: Basics.Diagnostic
+        let shouldEmitDiagnostic: Bool
+    }
+    @Test(
+        .tags(
+            .Feature.CodeCoverage,
+        ),
+        arguments: SupportedBuildSystemOnAllPlatforms, [
+            DeprecationWarningIsEmittedTestData(
+                argument: "--disable-code-coverage",
+                expectedDiagnostic: Basics.Diagnostic.deprecatedEnableDisableCoverage,
+                shouldEmitDiagnostic: true,
+            ),
+            DeprecationWarningIsEmittedTestData(
+                argument: "--enable-code-coverage",
+                expectedDiagnostic: Basics.Diagnostic.deprecatedEnableDisableCoverage,
+                shouldEmitDiagnostic: true,
+            ),
+            DeprecationWarningIsEmittedTestData(
+                argument: "--enable-coverage",
+                expectedDiagnostic: Basics.Diagnostic.deprecatedEnableDisableCoverage,
+                shouldEmitDiagnostic: false,
+            ),
+            DeprecationWarningIsEmittedTestData(
+                argument: "--show-code-coverage-path",
+                expectedDiagnostic: Basics.Diagnostic.deprecatedShowCodeCoveragePath,
+                shouldEmitDiagnostic: true,
+            ),
+            DeprecationWarningIsEmittedTestData(
+                argument: "--show-codecov-path",
+                expectedDiagnostic: Basics.Diagnostic.deprecatedShowCodeCoveragePath,
+                shouldEmitDiagnostic: true,
+            ),
+            DeprecationWarningIsEmittedTestData(
+                argument: "--show-coverage-path",
+                expectedDiagnostic: Basics.Diagnostic.deprecatedShowCodeCoveragePath,
+                shouldEmitDiagnostic: false,
+            ),
+        ]
+    )
+    func deprecationWarningIsEmitted(
+        buildSystem: BuildSystemProvider.Kind,
+        testData: DeprecationWarningIsEmittedTestData,
+    ) async throws {
+        let configuration = BuildConfiguration.debug
+        try await fixture(name: "ValidLayouts/SingleModule/ExecutableNew") { fixturePath in
+            let (out, err)  = try await executeSwiftTest(
+                fixturePath,
+                configuration: configuration,
+                extraArgs: [
+                    "--show-coverage-path", // we don't care about the buildgit
+                    testData.argument,
+                ],
+                buildSystem: buildSystem,
+            )
+
+            let diagnosticMessage = "\(testData.expectedDiagnostic.severity): \(testData.expectedDiagnostic.message)"
+            #expect(
+                err.contains(diagnosticMessage) == testData.shouldEmitDiagnostic,
+                "expected diagnostic message >>> \(diagnosticMessage)\n\nstdout: \(out)\n\nstderr: \(err)"
+            )
+        }
+    }
+
+    @Test(
+        .issue("https://github.com/swiftlang/swift-package-manager/issues/9431", relationship: .verifies),
+        arguments: SupportedBuildSystemOnAllPlatforms,
+    )
+    func noTestingIfBuildFails(
+        buildSystem: BuildSystemProvider.Kind,
+    ) async throws {
+        let configuration = BuildConfiguration.debug
+        try await fixture(name: "Miscellaneous/ImportOfMissingDependency") { path in
+            let fullPath = try resolveSymlinks(path)
+            let error = await #expect(throws: SwiftPMError.self ) {
+                try await executeSwiftTest(
+                    fullPath,
+                    configuration: configuration,
+                    // extraArgs: ["--explicit-target-dependency-import-check=warn"],
+                    buildSystem: buildSystem,
+                    throwIfCommandFails: true,
+                )
+            }
+
+            guard case SwiftPMError.executionFailure(_, let stdout, let stderr) = try #require(error) else {
+                Issue.record("Incorrect error was raised.")
+                return
+            }
+
+            #expect(
+                stderr.contains("error: fatalError") == true,
+                "stdout: \(stdout)\n\nstderr: \(stderr)",
+            )
+            #expect(
+                stderr.contains("myTests") == false,
+                "stdout: \(stdout)\n\nstderr: \(stderr)",
+            )
+            #expect(
+                stderr.contains("mySwiftTestingTests (Swift Testing)") == false,
+                "stdout: \(stdout)\n\nstderr: \(stderr)",
+            )
+            #expect(
+                stderr.contains("myXCTests (XCTest)") == false,
+                "stdout: \(stdout)\n\nstderr: \(stderr)",
+            )
+            switch buildSystem {
+                case .native:
+                    break
+                case .swiftbuild:
+                    #expect(
+                        stderr.contains("Build failed"),
+                        "stdout: \(stdout)\n\nstderr: \(stderr)",
+                    )
+                case .xcode:
+                    Issue.record("Test expectation have not been implemented")
+                    break
+            }
         }
     }
 
@@ -1440,7 +1852,7 @@ struct TestCommandTests {
         .tags(
             .Feature.TargetType.Executable,
         ),
-        .skipHostOS(.macOS),  // because this was guarded with `#if !canImport(Darwin)`
+        .skipHostOS(.macOS, because: "This was guarded with `#if !canImport(Darwin)`"),
         .SWBINTTODO("This is a PIF builder missing GUID problem. Further investigation is needed."),
         .IssueWindowsPathNoEntry,
         arguments: SupportedBuildSystemOnAllPlatforms,
@@ -1469,7 +1881,7 @@ struct TestCommandTests {
          .tags(
             .Feature.TargetType.Executable,
         ),
-        .skipHostOS(.macOS),  // because this was guarded with `#if !canImport(Darwin)`
+        .skipHostOS(.macOS, because: "This was guarded with `#if !canImport(Darwin)`"),
         .SWBINTTODO("This is a PIF builder missing GUID problem. Further investigation is needed."),
         .IssueWindowsPathNoEntry,
         arguments: SupportedBuildSystemOnAllPlatforms,
@@ -1698,7 +2110,6 @@ struct TestCommandTests {
     }
 
     @Test(
-        .IssueWindowsLongPath,
             .tags(
                 .Feature.TargetType.Executable,
             ),
@@ -1718,8 +2129,7 @@ struct TestCommandTests {
                     )
                 }
             } when: {
-                .windows == ProcessInfo.hostOperatingSystem
-                || ProcessInfo.processInfo.environment["SWIFTCI_EXHIBITS_GH_9524"] != nil
+                ProcessInfo.processInfo.environment["SWIFTCI_EXHIBITS_GH_9524"] != nil
             }
         }
 
@@ -1789,6 +2199,19 @@ struct TestCommandTests {
             return output.contains("--label")
         }()
 
+        static let lldbCanLaunchProcesses: Bool = {
+            guard ProcessInfo.hostOperatingSystem == .linux else {
+                return true
+            }
+            guard let lldbPath = try? UserToolchain.default.getLLDB().pathString,
+                  let result = try? AsyncProcess.popen(arguments: [lldbPath, "-b", "-o", "run", "--", "/bin/true"])
+            else {
+                return false
+            }
+            let output = ((try? result.utf8Output()) ?? "") + ((try? result.utf8stderrOutput()) ?? "")
+            return !output.contains("personality set failed")
+        }()
+
         private func execute(
             _ args: [String],
             packagePath: AbsolutePath? = nil,
@@ -1820,12 +2243,13 @@ struct TestCommandTests {
 
             #expect(error == ExitCode.failure, "Expected ExitCode.failure, got \(String(describing: error))")
 
-            // The output stream is written to asynchronously on a DispatchQueue and can
-            // receive output after the command has thrown.
-            let found = try await waitForOutputStreamToContain(outputStream, "--debugger")
+            // Diagnostics are written on a background queue; reading the stream before
+            // they drain races the write and can lose it.
+            state.waitForObservabilityEvents(timeout: .now() + .seconds(5))
+            let output = outputStream.bytes.description
             #expect(
-                found,
-                "Expected validation error to surface via the command pipeline, got: \(outputStream.bytes.description)"
+                output.contains("--debugger"),
+                "Expected validation error to surface via the command pipeline, got: \(output)"
             )
         }
 
@@ -1903,10 +2327,14 @@ struct TestCommandTests {
                     )
                 }
             } when: {
+                #if compiler(>=6.4)
+                false
+                #else
                 // Windows lldb ships without python310.dll on PATH, so it crashes
                 // with access violation when the failbreak `command script import`
                 // runs, and swift-test exits abnormally before producing any output.
                 ProcessInfo.hostOperatingSystem == .windows
+                #endif
             }
         }
 
@@ -1947,10 +2375,85 @@ struct TestCommandTests {
                     )
                 }
             } when: {
+                #if compiler(>=6.4)
+                false
+                #else
                 // Windows lldb ships without python310.dll on PATH, so it crashes
                 // with access violation when the failbreak `command script import`
                 // runs, and swift-test exits abnormally before producing any output.
                 ProcessInfo.hostOperatingSystem == .windows
+                #endif
+            }
+        }
+
+        @Test(
+            arguments: SupportedBuildSystemOnAllPlatforms
+        )
+        func debuggerFlagForwardsSkipToSwiftTesting(buildSystem: BuildSystemProvider.Kind) async throws {
+            let configuration = BuildConfiguration.debug
+            try await withKnownIssue {
+                try await fixture(name: "Miscellaneous/TestDebugging") { fixturePath in
+                    let (stdout, stderr) = try await execute(
+                        ["--debugger", "--disable-xctest", "--verbose", "--skip", "calculatorAdditionPasses"],
+                        packagePath: fixturePath,
+                        configuration: configuration,
+                        buildSystem: buildSystem,
+                    )
+
+                    #expect(
+                        !stderr.contains("error: --debugger cannot be used with"),
+                        "got stdout: \(stdout), stderr: \(stderr)",
+                    )
+
+                    #expect(
+                        stdout.contains("settings append target.run-args \"--skip\"") &&
+                        stdout.contains("settings append target.run-args \"calculatorAdditionPasses\""),
+                        "Expected --skip to be forwarded to Swift Testing run-args, got stdout: \(stdout), stderr: \(stderr)",
+                    )
+                }
+            } when: {
+                #if compiler(>=6.4)
+                false
+                #else
+                // Windows lldb ships without python310.dll on PATH, so it crashes
+                // with access violation when the failbreak `command script import`
+                // runs, and swift-test exits abnormally before producing any output.
+                ProcessInfo.hostOperatingSystem == .windows
+                #endif
+            }
+        }
+
+        @Test(
+            arguments: SupportedBuildSystemOnAllPlatforms
+        )
+        func debuggerFlagForwardsFilterToSwiftTesting(buildSystem: BuildSystemProvider.Kind) async throws {
+            let configuration = BuildConfiguration.debug
+            try await withKnownIssue {
+                try await fixture(name: "Miscellaneous/TestDebugging") { fixturePath in
+                    let (stdout, stderr) = try await execute(
+                        ["--debugger", "--disable-xctest", "--verbose", "--filter", "calculatorAdditionPasses"],
+                        packagePath: fixturePath,
+                        configuration: configuration,
+                        buildSystem: buildSystem,
+                    )
+
+                    #expect(
+                        !stderr.contains("error: --debugger cannot be used with"),
+                        "got stdout: \(stdout), stderr: \(stderr)",
+                    )
+
+                    #expect(
+                        stdout.contains("settings append target.run-args \"--filter\"") &&
+                        stdout.contains("settings append target.run-args \"calculatorAdditionPasses\""),
+                        "Expected --filter to be forwarded to Swift Testing run-args, got stdout: \(stdout), stderr: \(stderr)",
+                    )
+                }
+            } when: {
+                #if compiler(>=6.4)
+                false
+                #else
+                ProcessInfo.hostOperatingSystem == .windows
+                #endif
             }
         }
 
@@ -2006,10 +2509,14 @@ struct TestCommandTests {
                     #endif
                 }
             } when: {
+                #if compiler(>=6.4)
+                false
+                #else
                 // Windows lldb ships without python310.dll on PATH, so it crashes
                 // with access violation when the failbreak `command script import`
                 // runs, and swift-test exits abnormally before producing any output.
                 ProcessInfo.hostOperatingSystem == .windows
+                #endif
             }
         }
 
@@ -2051,10 +2558,14 @@ struct TestCommandTests {
                     }
                 }
             } when: {
+                #if compiler(>=6.4)
+                false
+                #else
                 // Windows lldb ships without python310.dll on PATH, so it crashes
                 // with access violation when the failbreak `command script import`
                 // runs, and swift-test exits abnormally before producing any output.
                 ProcessInfo.hostOperatingSystem == .windows
+                #endif
             }
         }
 
@@ -2089,10 +2600,14 @@ struct TestCommandTests {
                     )
                 }
             } when: {
+                #if compiler(>=6.4)
+                false
+                #else
                 // Windows lldb ships without python310.dll on PATH, so it crashes
                 // with access violation when the failbreak `command script import`
                 // runs, and swift-test exits abnormally before producing any output.
                 ProcessInfo.hostOperatingSystem == .windows
+                #endif
             }
         }
 
@@ -2127,14 +2642,25 @@ struct TestCommandTests {
                     )
                 }
             } when: {
+                #if compiler(>=6.4)
+                false
+                #else
                 // Windows lldb ships without python310.dll on PATH, so it crashes
                 // with access violation when the failbreak `command script import`
                 // runs, and swift-test exits abnormally before producing any output.
                 ProcessInfo.hostOperatingSystem == .windows
+                #endif
             }
         }
 
-        @Test(arguments: SupportedBuildSystemOnAllPlatforms, ["XCTestCalculatorTests/testAdditionPasses", "calculatorAdditionPasses()"])
+        @Test(
+            .issue("https://github.com/swiftlang/swift-package-manager/issues/10684", relationship: .defect),
+            .enabled(
+                if: LLDBTests.lldbCanLaunchProcesses,
+                "lldb cannot launch processes in this env"
+            ),
+            arguments: SupportedBuildSystemOnAllPlatforms, ["XCTestCalculatorTests/testAdditionPasses", "calculatorAdditionPasses()"],
+        )
         func lldbRunExecutesTestsSuccessfully(buildSystem: BuildSystemProvider.Kind, test: String) async throws {
             try await fixture(name: "Miscellaneous/TestDebugging") { fixturePath in
                 let (stdout, stderr) = try await executeSwiftTest(
@@ -2147,7 +2673,7 @@ struct TestCommandTests {
                     ] + getBuildSystemArgs(for: buildSystem),
                     env: ["SWIFTPM_TESTS_LLDB_RUN": "1"],
                     buildSystem: buildSystem,
-                    throwIfCommandFails: false
+                    throwIfCommandFails: false,
                 )
 
                 // Probe lldb at runtime; without Python bindings the lldb
@@ -2159,10 +2685,17 @@ struct TestCommandTests {
                     "Expected LLDB to launch the process, got stdout: \(stdout), stderr: \(stderr)"
                 )
 
+                withKnownIssue(
+                    "because https://github.com/swiftlang/swift-package-manager/issues/10684",
+                    isIntermittent: true,
+                ) {
                 #expect(
                     stdout.contains("exited with status = 0"),
                     "Expected process to exit with status 0, got stdout: \(stdout), stderr: \(stderr)"
                 )
+                } when: {
+                    ProcessInfo.hostOperatingSystem == .macOS
+                }
             }
         }
 
@@ -2171,24 +2704,24 @@ struct TestCommandTests {
         /// command pipeline.
         @Suite
         struct ValidationTests {
-            private func expectValidationError(
+            private func requireValidationError(
                 configuration: BuildConfiguration = .debug,
                 shouldRunInParallel: Bool = false,
                 numberOfWorkers: Int? = nil,
                 shouldListTests: Bool = false,
-                shouldPrintCodeCovPath: Bool = false,
-                containing substrings: [String]
-            ) {
-                let error = #expect(throws: StringError.self) {
+                printCodeCovPathMode: CoveragePrintPathMode? = nil,
+                containing substrings: [String],
+            ) throws {
+                let error = try #require(throws: StringError.self) {
                     try SwiftTestCommand.validateLLDBCompatibility(
                         configuration: configuration,
                         shouldRunInParallel: shouldRunInParallel,
                         numberOfWorkers: numberOfWorkers,
                         shouldListTests: shouldListTests,
-                        shouldPrintCodeCovPath: shouldPrintCodeCovPath
+                        printCodeCovPathMode: printCodeCovPathMode,
                     )
                 }
-                let message = error?.description ?? ""
+                let message = error.description
                 for substring in substrings {
                     #expect(
                         message.contains(substring),
@@ -2198,42 +2731,42 @@ struct TestCommandTests {
             }
 
             @Test
-            func releaseConfigurationIsRejected() {
-                expectValidationError(
+            func releaseConfigurationIsRejected() throws {
+                try requireValidationError(
                     configuration: .release,
                     containing: ["--debugger", "release configuration"]
                 )
             }
 
             @Test
-            func parallelFlagIsRejected() {
-                expectValidationError(
+            func parallelFlagIsRejected()  throws{
+                try requireValidationError(
                     shouldRunInParallel: true,
                     containing: ["--debugger", "--parallel"]
                 )
             }
 
             @Test
-            func numWorkersIsRejected() {
-                expectValidationError(
+            func numWorkersIsRejected() throws {
+                try requireValidationError(
                     numberOfWorkers: 2,
                     containing: ["--debugger", "--num-workers"]
                 )
             }
 
             @Test
-            func listTestsIsRejected() {
-                expectValidationError(
+            func listTestsIsRejected() throws {
+                try requireValidationError(
                     shouldListTests: true,
                     containing: ["--debugger", "--list-tests"]
                 )
             }
 
             @Test
-            func showCodeCovPathIsRejected() {
-                expectValidationError(
-                    shouldPrintCodeCovPath: true,
-                    containing: ["--debugger", "--show-codecov-path"]
+            func showCoveragePathIsRejected() throws {
+                try requireValidationError(
+                    printCodeCovPathMode: .text,
+                    containing: ["--debugger", "--show-coverage-path"]
                 )
             }
 
@@ -2244,20 +2777,20 @@ struct TestCommandTests {
                     shouldRunInParallel: false,
                     numberOfWorkers: nil,
                     shouldListTests: false,
-                    shouldPrintCodeCovPath: false
+                    printCodeCovPathMode: nil,
                 )
             }
 
             @Test
-            func configurationIsCheckedBeforeOtherFlags() {
+            func configurationIsCheckedBeforeOtherFlags() throws {
                 // When multiple incompatible flags are set, the release-configuration
                 // check fires first so callers see a single, deterministic error.
-                expectValidationError(
+                try requireValidationError(
                     configuration: .release,
                     shouldRunInParallel: true,
                     numberOfWorkers: 2,
                     shouldListTests: true,
-                    shouldPrintCodeCovPath: true,
+                    printCodeCovPathMode: .text,
                     containing: ["release configuration"]
                 )
             }
@@ -2291,6 +2824,68 @@ struct TestCommandTests {
                 createPackagePath: false
             )
             return (state, outputStream)
+        }
+    }
+    // MARK: - XCTest Filter Normalization Tests
+
+    /// Unit tests for `XCTestCaseSpecifier.normalizedForXCTest()`, which rewrites Swift Testing
+    /// filter/skip prefixes (e.g. `id:`, `tag:`) for XCTest, which only understands test-ID patterns.
+    @Suite
+    struct XCTestFilterNormalizationTests {
+        @Test
+        func idPrefixIsStrippedWhenFiltering() {
+            #expect(XCTestCaseSpecifier.regex(["id:SomeTests/testFoo"]).normalizedForXCTest() == .regex(["SomeTests/testFoo"]))
+        }
+
+        @Test
+        func noPrefixIsLeftUnchangedWhenFiltering() {
+            #expect(XCTestCaseSpecifier.regex(["SomeTests/testFoo"]).normalizedForXCTest() == .regex(["SomeTests/testFoo"]))
+        }
+
+        @Test
+        func tagPrefixFilterMatchesNoXCTests() {
+            #expect(XCTestCaseSpecifier.regex(["tag:integration"]).normalizedForXCTest() == .regex([]))
+        }
+
+        @Test
+        func arbitraryPrefixFilterMatchesNoXCTests() {
+            #expect(XCTestCaseSpecifier.regex(["foo:bar"]).normalizedForXCTest() == .regex([]))
+        }
+
+        @Test
+        func mixedIdAndTagFilterMatchesNoXCTests() {
+            #expect(XCTestCaseSpecifier.regex(["id:SomeTests/testFoo", "tag:integration"]).normalizedForXCTest() == .regex([]))
+        }
+
+        @Test
+        func tagBeforeIdFilterMatchesNoXCTests() {
+            #expect(XCTestCaseSpecifier.regex(["tag:integration", "id:SomeTests/testFoo"]).normalizedForXCTest() == .regex([]))
+        }
+
+        @Test
+        func barePatternWithTagFilterMatchesNoXCTests() {
+            #expect(XCTestCaseSpecifier.regex(["SomeTests/testFoo", "tag:integration"]).normalizedForXCTest() == .regex([]))
+        }
+
+        @Test
+        func idPrefixIsStrippedWhenSkipping() {
+            #expect(XCTestCaseSpecifier.skip(["id:SomeTests/testFoo"]).normalizedForXCTest() == .skip(["SomeTests/testFoo"]))
+        }
+
+        @Test
+        func tagPrefixSkipSkipsNoXCTests() {
+            #expect(XCTestCaseSpecifier.skip(["tag:integration"]).normalizedForXCTest() == .none)
+        }
+
+        @Test
+        func mixedIdAndTagSkipKeepsOnlyIdPatterns() {
+            #expect(XCTestCaseSpecifier.skip(["id:SomeTests/testFoo", "tag:integration"]).normalizedForXCTest() == .skip(["SomeTests/testFoo"]))
+        }
+
+        @Test
+        func noneAndSpecificPassThrough() {
+            #expect(XCTestCaseSpecifier.none.normalizedForXCTest() == .none)
+            #expect(XCTestCaseSpecifier.specific("SomeTests/testFoo").normalizedForXCTest() == .specific("SomeTests/testFoo"))
         }
     }
 }

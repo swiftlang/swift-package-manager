@@ -11,17 +11,17 @@
 //===----------------------------------------------------------------------===//
 
 import _Concurrency
-import Basics
-import PackageGraph
+public import Basics
+public import PackageGraph
 import PackageLoading
-import PackageModel
-import PackageRegistry
-import SourceControl
-import Workspace
-import XCTest
+public import PackageModel
+public import PackageRegistry
+public import SourceControl
+public import Workspace
+public import XCTest
 
-import struct TSCUtility.Version
-import enum TSCBasic.JSON
+public import struct TSCUtility.Version
+package import enum TSCBasic.JSON
 
 extension UserToolchain {
     package static var mockTargetInfo: JSON {
@@ -322,6 +322,7 @@ public final class MockWorkspace {
 
             for version in packageVersions {
                 let v = version.flatMap(Version.init(_:))
+                let traits = package.traitsPerVersion[v?.description ?? ""] ?? package.traits
                 manifests[.init(url: packageLocation, version: v)] = try Manifest.createManifest(
                     displayName: package.name,
                     path: packagePath,
@@ -341,7 +342,7 @@ public final class MockWorkspace {
                         targets: $0.modules
                     ) },
                     targets: package.targets.map { try $0.convert(identityResolver: self.identityResolver) },
-                    traits: package.traits,
+                    traits: traits,
                     pruneDependencies: self.pruneDependencies
                 )
             }

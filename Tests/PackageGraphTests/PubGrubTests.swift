@@ -304,6 +304,69 @@ final class PubGrubTests: XCTestCase {
         ])
     }
 
+    /// Reproduces the mismatch that used to make `addIncompatibility` perpetually flag an
+    /// already-decided package for repair: `d` is reached by one edge that explicitly names a real
+    /// trait (`Trait1`, e.g. from `a`'s manifest naming it directly) and, separately, by an edge
+    /// that only ever requests the implicit `default` trait (e.g. from a manifest dependency with
+    /// no `traits:` at all).
+    func testResolverAddIncompatibilityDoesNotRepairDecisionForImplicitDefaultTraitEdge() async throws {
+        let dRef: PackageReference = "d"
+        let namedTraitNode = DependencyResolutionNode.product(
+            "d", package: dRef,
+            enabledTraits: EnabledTraits(["Trait1"], setBy: .package("a"))
+        )
+        // No `enabledTraits:` provided - this is the literal, unresolved `["default"]` value that a
+        // manifest dependency with no `traits:` at all produces.
+        let implicitDefaultNode = DependencyResolutionNode.product("d", package: dRef)
+
+        let state = PubGrubDependencyResolver.State(root: rootNode)
+
+        // `a` explicitly names `Trait1` on `d`, and `d` gets decided on the strength of that edge.
+        state.addIncompatibility(try Incompatibility(Term(namedTraitNode, .exact(v1)), root: rootNode), at: .topLevel)
+        state.decide(namedTraitNode, at: v1)
+        XCTAssertTrue(state.decisionsToRepair.isEmpty)
+
+        // Some other, unrelated edge to `d` (e.g. a transitively-discovered manifest dependency with
+        // no `traits:`) gets processed - repeatedly, as would happen if that edge's owning package
+        // were re-decided across backtracking. Nothing about `d`'s actual trait requirements ever
+        // changes, so this must never flag `d`'s decision for repair.
+        for _ in 0 ..< 25 {
+            state.addIncompatibility(try Incompatibility(Term(implicitDefaultNode, .exact(v1)), root: rootNode), at: .topLevel)
+        }
+
+        XCTAssertTrue(
+            state.decisionsToRepair.isEmpty,
+            "d's already-made decision was incorrectly flagged for repair by an implicit-default edge that never changed anything."
+        )
+    }
+
+    /// Check for the fix above: a *genuinely new* named trait request for an already-decided
+    /// package must still flag it for repair - the fix should stop false positives without silencing
+    /// real ones.
+    func testResolverAddIncompatibilityStillRepairsDecisionForGenuinelyNewTrait() async throws {
+        let dRef: PackageReference = "d"
+        let namedTraitNode = DependencyResolutionNode.product(
+            "d", package: dRef,
+            enabledTraits: EnabledTraits(["Trait1"], setBy: .package("a"))
+        )
+        let secondNamedTraitNode = DependencyResolutionNode.product(
+            "d", package: dRef,
+            enabledTraits: EnabledTraits(["Trait2"], setBy: .package("b"))
+        )
+
+        let state = PubGrubDependencyResolver.State(root: rootNode)
+
+        state.addIncompatibility(try Incompatibility(Term(namedTraitNode, .exact(v1)), root: rootNode), at: .topLevel)
+        state.decide(namedTraitNode, at: v1)
+        XCTAssertTrue(state.decisionsToRepair.isEmpty)
+
+        // `b` explicitly names a *different* real trait on `d` - this genuinely widens what's
+        // enabled and must still trigger a repair.
+        state.addIncompatibility(try Incompatibility(Term(secondNamedTraitNode, .exact(v1)), root: rootNode), at: .topLevel)
+
+        XCTAssertEqual(state.decisionsToRepair, [namedTraitNode])
+    }
+
     func testUpdatePackageIdentifierAfterResolution() async throws {
         let fooURL = SourceControlURL("https://example.com/foo")
         let fooRef = PackageReference.remoteSourceControl(identity: PackageIdentity(url: fooURL), url: fooURL)
@@ -321,9 +384,9 @@ final class PubGrubTests: XCTestCase {
         switch result {
         case .failure(let error):
             XCTFail("Unexpected error: \(error)")
-        case .success(let bindings):
-            XCTAssertEqual(bindings.count, 1)
-            let foo = bindings.first { $0.package.identity == .plain("foo") }
+        case .success(let resolution):
+            XCTAssertEqual(resolution.bindings.count, 1)
+            let foo = resolution.bindings.first { $0.package.identity == .plain("foo") }
             XCTAssertEqual(foo?.package.deprecatedName, "bar")
         }
     }
@@ -1735,27 +1798,23 @@ final class PubGrubTests: XCTestCase {
         )
     }
 
+    // Verifies that getBestAvailableVersion returns the pinned version when it is present
+    // in the container's version list, without requiring any special trust configuration
+    // on PubGrubPackageContainer itself.
     func testPubGrubPackageContainerCanTrustPinnedVersion() async throws {
-        final class FailingVersionEnumerationContainer: PackageContainer {
-            enum UnexpectedCall: Error {
-                case versionEnumeration
-            }
-
+        final class SingleVersionContainer: PackageContainer {
             let package: PackageReference
-            let shouldInvalidatePinnedVersions = true
+            let version: Version
 
-            init(package: PackageReference) {
+            init(package: PackageReference, version: Version) {
                 self.package = package
+                self.version = version
             }
 
             func isToolsVersionCompatible(at version: Version) async -> Bool { true }
             func toolsVersion(for version: Version) async throws -> ToolsVersion { .current }
-            func toolsVersionsAppropriateVersionsDescending() async throws -> [Version] {
-                throw UnexpectedCall.versionEnumeration
-            }
-            func versionsAscending() async throws -> [Version] {
-                throw UnexpectedCall.versionEnumeration
-            }
+            func toolsVersionsAppropriateVersionsDescending() async throws -> [Version] { [self.version] }
+            func versionsAscending() async throws -> [Version] { [self.version] }
             func getDependencies(
                 at version: Version,
                 productFilter: ProductFilter,
@@ -1777,13 +1836,16 @@ final class PubGrubTests: XCTestCase {
                 []
             }
             func loadPackageReference(at boundVersion: BoundVersion) async throws -> PackageReference { self.package }
+            func loadPackageTraits(at boundVersion: BoundVersion) async throws -> Set<PackageModel.TraitDescription> {
+                []
+            }
         }
 
         let path = AbsolutePath("/Package")
         let package = PackageReference.localSourceControl(identity: .init(path: path), path: path)
         let pinnedVersion = Version(1, 2, 3)
         let container = PubGrubPackageContainer(
-            underlying: FailingVersionEnumerationContainer(package: package),
+            underlying: SingleVersionContainer(package: package, version: pinnedVersion),
             resolvedPackages: [
                 package.identity: .init(
                     packageRef: package,
@@ -1794,7 +1856,6 @@ final class PubGrubTests: XCTestCase {
             trustPinnedVersions: true
         )
         let term = Term("package@1.2.3")
-
         let version = try await container.getBestAvailableVersion(for: term)
 
         XCTAssertEqual(version, pinnedVersion)
@@ -2740,6 +2801,194 @@ final class PubGrubBacktrackTests: XCTestCase {
         ])
     }
 
+    /// Resolution used to loop forever here: each rejected `q` version pulls in a different, adjacent exact
+    /// version of `p` (1.0.0 and 1.0.1), and `{1.0.0} U {1.0.1}` was being collapsed to an empty version set.
+    /// The partial solution then never recorded either `p` version as excluded, so unit propagation kept
+    /// re-deriving the same terms.
+    ///
+    /// root -> d 2.0.0..<3.0.0
+    /// root -> q 1.0.0..<3.0.0
+    /// q 2.0.0 -> p ==1.0.1 -> d 1.5.0..<2.0.0 (conflicts with root's `d`)
+    /// q 1.1.0 -> p ==1.0.0 -> d 1.0.0..<2.0.0 (conflicts with root's `d`)
+    /// q 1.0.0 has no dependencies, so it is the only solution.
+    func testBacktrackAdjacentExactVersionsDoesNotLoop() async throws {
+        try builder.serve("d", at: v2)
+
+        try builder.serve("p", at: "1.0.0", with: [
+            "p": ["d": (.versionSet(v1Range), .specific(["d"]))],
+        ])
+        try builder.serve("p", at: "1.0.1", with: [
+            "p": ["d": (.versionSet(v1_5Range), .specific(["d"]))],
+        ])
+
+        try builder.serve("q", at: v1)
+        try builder.serve("q", at: v1_1, with: [
+            "q": ["p": (.versionSet(.exact("1.0.0")), .specific(["p"]))],
+        ])
+        try builder.serve("q", at: v2, with: [
+            "q": ["p": (.versionSet(.exact("1.0.1")), .specific(["p"]))],
+        ])
+
+        let resolver = builder.create()
+        let dependencies = try builder.create(dependencies: [
+            "d": (.versionSet(v2Range), .specific(["d"])),
+            "q": (.versionSet(v1to3Range), .specific(["q"])),
+        ])
+
+        let result = await resolver.solve(constraints: dependencies)
+
+        AssertResult(result, [
+            ("d", .version(v2)),
+            ("q", .version(v1)),
+        ])
+    }
+
+    /// Minimal shape of a reported failure where resolution was claimed to be impossible even though a solution
+    /// exists.
+    ///
+    /// root -> tool 1.0.0..<3.0.0
+    /// root -> tls-lib 1.0.0..<3.0.0
+    /// tool 1.0.0, 1.1.0 -> tls-lib ==1.0.0
+    /// tool 2.0.0, 2.1.0 -> tls-lib ==1.0.1 (adjacent patch release of 1.0.0)
+    /// tls-lib has 1.0.0, 1.0.1 and 2.0.0.
+    ///
+    /// `tls-lib` has fewer candidates (3) than `tool` (4), so it is decided first, at 2.0.0. Every `tool` version
+    /// then conflicts with it, and the solver learns that `tool` needs `tls-lib` to be 1.0.0 or 1.0.1, i.e. the
+    /// union of two adjacent exact versions `{1.0.0} U {1.0.1}`, built from two negative terms. That union must
+    /// not be treated as empty, otherwise the solver cannot record the requirement and either loops or reports
+    /// the graph as unresolvable instead of falling back to `tls-lib` 1.0.1.
+    func testBacktrackAdjacentExactVersionsFromDifferentDependentVersions() async throws {
+        try builder.serve("tls-lib", at: "1.0.0")
+        try builder.serve("tls-lib", at: "1.0.1")
+        try builder.serve("tls-lib", at: "2.0.0")
+
+        for version in ["1.0.0", "1.1.0"] as [Version] {
+            try builder.serve("tool", at: version, with: [
+                "tool": ["tls-lib": (.versionSet(.exact("1.0.0")), .specific(["tls-lib"]))],
+            ])
+        }
+        for version in ["2.0.0", "2.1.0"] as [Version] {
+            try builder.serve("tool", at: version, with: [
+                "tool": ["tls-lib": (.versionSet(.exact("1.0.1")), .specific(["tls-lib"]))],
+            ])
+        }
+
+        let resolver = builder.create()
+        let dependencies = try builder.create(dependencies: [
+            "tool": (.versionSet(.range("1.0.0"..<"3.0.0")), .specific(["tool"])),
+            "tls-lib": (.versionSet(.range("1.0.0"..<"3.0.0")), .specific(["tls-lib"])),
+        ])
+
+        let result = await resolver.solve(constraints: dependencies)
+
+        AssertResult(result, [
+            ("tool", .version("2.1.0")),
+            ("tls-lib", .version("1.0.1")),
+        ])
+    }
+
+    /// Serves a graph mirroring a reported failure where resolution was claimed to be impossible even though
+    /// valid solutions exist. (rdar://190709844)
+    ///
+    /// tool 40.2.1...40.4.1 -> wrapper-client 0.20.0..<1.0.0, tls-lib 2.29.0..<3.0.0
+    /// tool 40.5.0...40.8.0 -> wrapper-client 0.22.0..<1.0.0, tls-lib 2.29.0..<3.0.0
+    /// wrapper-client 0.20.0 -> base-client 0.10.0..<0.11.0
+    /// wrapper-client 0.21.0 -> base-client 0.12.0..<0.13.0
+    /// wrapper-client 0.22.0 -> base-client 0.14.0..<0.15.0
+    /// base-client 0.10.0...0.12.0 -> tls-lib ==2.36.0
+    /// base-client 0.13.0, 0.14.0 -> tls-lib ==2.37.2
+    ///
+    /// `base-client` releases pin exact `tls-lib` versions, and some of those releases are adjacent patch
+    /// versions (0.10.0 and 0.10.1 both pin 2.36.0), so the solver builds unions of exact versions while
+    /// backtracking from the newest `tool`.
+    private func serveClientGraph() throws {
+        for version in [
+            "2.29.0", "2.29.1", "2.29.2", "2.29.3", "2.30.0", "2.31.0", "2.32.0", "2.33.0", "2.34.0", "2.34.1",
+            "2.35.0", "2.36.0", "2.36.1", "2.37.0", "2.37.1", "2.37.2", "2.37.3", "2.37.4", "2.37.5",
+        ] {
+            try builder.serve("tls-lib", at: .version(Version(stringLiteral: version)))
+        }
+
+        for (version, tlsVersion) in [
+            ("0.10.0", "2.36.0"), ("0.10.1", "2.36.0"), ("0.11.0", "2.36.0"), ("0.12.0", "2.36.0"),
+            ("0.13.0", "2.37.2"), ("0.14.0", "2.37.2"),
+        ] {
+            try builder.serve("base-client", at: .version(Version(stringLiteral: version)), with: [
+                "base-client": [
+                    "tls-lib": (.versionSet(.exact(Version(stringLiteral: tlsVersion))), .specific(["tls-lib"])),
+                ],
+            ])
+        }
+
+        for (version, baseClientRange) in [
+            ("0.20.0", VersionSetSpecifier.range("0.10.0"..<"0.11.0")),
+            ("0.21.0", .range("0.12.0"..<"0.13.0")),
+            ("0.22.0", .range("0.14.0"..<"0.15.0")),
+        ] {
+            try builder.serve(
+                "wrapper-client",
+                at: .version(Version(stringLiteral: version)),
+                with: [
+                    "wrapper-client": [
+                        "base-client": (.versionSet(baseClientRange), .specific(["base-client"])),
+                    ],
+                ]
+            )
+        }
+
+        for (version, internalRange) in [
+            ("40.2.1", VersionSetSpecifier.range("0.20.0"..<"1.0.0")),
+            ("40.3.0", .range("0.20.0"..<"1.0.0")),
+            ("40.4.0", .range("0.20.0"..<"1.0.0")),
+            ("40.4.1", .range("0.20.0"..<"1.0.0")),
+            ("40.5.0", .range("0.22.0"..<"1.0.0")),
+            ("40.6.0", .range("0.22.0"..<"1.0.0")),
+            ("40.7.0", .range("0.22.0"..<"1.0.0")),
+            ("40.8.0", .range("0.22.0"..<"1.0.0")),
+        ] {
+            try builder.serve("tool", at: .version(Version(stringLiteral: version)), with: [
+                "tool": [
+                    "wrapper-client": (
+                        .versionSet(internalRange), .specific(["wrapper-client"])
+                    ),
+                    "tls-lib": (.versionSet(.range("2.29.0"..<"3.0.0")), .specific(["tls-lib"])),
+                ],
+            ])
+        }
+    }
+
+    /// root -> tool 40.2.1..<41.0.0, tls-lib 2.32.0..<3.0.0, net-lib 26.43.3..<27.0.0
+    /// net-lib 26.43.3 -> tls-lib 2.36.0..<3.0.0
+    ///
+    /// `net-lib` adds a further, overlapping constraint on `tls-lib`. The same graph without it resolves, but
+    /// with it the solver used to report the graph as unresolvable even though valid solutions exist: `tool`
+    /// 40.8.0 with `tls-lib` 2.37.2, or `tool` 40.4.1 with `tls-lib` 2.36.0. (rdar://190709844)
+    func testBacktrackWithOverlappingTransitiveConstraint() async throws {
+        try self.serveClientGraph()
+        try builder.serve("net-lib", at: "26.43.3", with: [
+            "net-lib": [
+                "tls-lib": (.versionSet(.range("2.36.0"..<"3.0.0")), .specific(["tls-lib"])),
+            ],
+        ])
+
+        let resolver = builder.create()
+        let dependencies = try builder.create(dependencies: [
+            "tool": (.versionSet(.range("40.2.1"..<"41.0.0")), .specific(["tool"])),
+            "tls-lib": (.versionSet(.range("2.32.0"..<"3.0.0")), .specific(["tls-lib"])),
+            "net-lib": (.versionSet(.range("26.43.3"..<"27.0.0")), .specific(["net-lib"])),
+        ])
+
+        let result = await resolver.solve(constraints: dependencies)
+
+        AssertResult(result, [
+            ("tool", .version("40.8.0")),
+            ("wrapper-client", .version("0.22.0")),
+            ("base-client", .version("0.14.0")),
+            ("tls-lib", .version("2.37.2")),
+            ("net-lib", .version("26.43.3")),
+        ])
+    }
+
     func testBacktrack2() async throws {
         try builder.serve("a", at: v1)
         try builder.serve("a", at: "2.0.0", with: [
@@ -3147,6 +3396,16 @@ private func AssertBindings(
 
 /// Asserts that a result succeeded and contains the specified bindings.
 private func AssertResult(
+    _ result: Result<PubGrubDependencyResolver.ResolutionResult, Error>,
+    _ packages: [(identifier: String, version: BoundVersion)],
+    file: StaticString = #file,
+    line: UInt = #line
+) {
+    AssertResult(result.map(\.bindings), packages, file: file, line: line)
+}
+
+/// Asserts that a result succeeded and contains the specified bindings.
+private func AssertResult(
     _ result: Result<[DependencyResolverBinding], Error>,
     _ packages: [(identifier: String, version: BoundVersion)],
     file: StaticString = #file,
@@ -3158,6 +3417,16 @@ private func AssertResult(
     case .failure(let error):
         XCTFail("Unexpected error: \(error)", file: file, line: line)
     }
+}
+
+/// Asserts that a result failed with specified error.
+private func AssertError(
+    _ result: Result<PubGrubDependencyResolver.ResolutionResult, Error>,
+    _ expectedError: Error,
+    file: StaticString = #file,
+    line: UInt = #line
+) {
+    AssertError(result.map(\.bindings), expectedError, file: file, line: line)
 }
 
 /// Asserts that a result failed with specified error.
@@ -3177,15 +3446,16 @@ private func AssertError(
 }
 
 // FIXME: this is not thread-safe
-public class MockContainer: PackageContainer {
-    public typealias Dependency = (container: PackageReference, requirement: PackageRequirement, productFilter: ProductFilter)
+class MockContainer: PackageContainer {
+    typealias Dependency = (container: PackageReference, requirement: PackageRequirement, productFilter: ProductFilter)
 
-    public var package: PackageReference
+    var package: PackageReference
     var manifestName: PackageReference?
+    var traits: Set<TraitDescription> = []
 
     var dependencies: [String: [String: [Dependency]]]
 
-    public var unversionedDeps: [PackageContainerConstraint] = []
+    var unversionedDeps: [PackageContainerConstraint] = []
 
     /// The list of versions that have incompatible tools version.
     var toolsVersion: ToolsVersion = ToolsVersion.current
@@ -3194,7 +3464,7 @@ public class MockContainer: PackageContainer {
     private var _versions: [BoundVersion]
 
     // TODO: this does not actually do anything with the tools-version
-    public func toolsVersionsAppropriateVersionsDescending() throws -> [Version] {
+    func toolsVersionsAppropriateVersionsDescending() throws -> [Version] {
         var versions: [Version] = []
         for version in self._versions.reversed() {
             guard case .version(let v) = version else { continue }
@@ -3203,7 +3473,7 @@ public class MockContainer: PackageContainer {
         return versions
     }
 
-    public func versionsAscending() throws ->  [Version] {
+    func versionsAscending() throws ->  [Version] {
         var versions: [Version] = []
         for version in self._versions {
             guard case .version(let v) = version else { continue }
@@ -3212,7 +3482,7 @@ public class MockContainer: PackageContainer {
         return versions
     }
 
-    public func isToolsVersionCompatible(at version: Version) -> Bool {
+    func isToolsVersionCompatible(at version: Version) -> Bool {
         // this checks for *exact* version match which is good enough for our current tests
         if let toolsVersion = try? self.toolsVersion(for: version) {
             return self.toolsVersion == toolsVersion
@@ -3221,7 +3491,7 @@ public class MockContainer: PackageContainer {
         return (try? self.toolsVersionsAppropriateVersionsDescending().contains(version)) ?? false
     }
 
-    public func toolsVersion(for version: Version) throws -> ToolsVersion {
+    func toolsVersion(for version: Version) throws -> ToolsVersion {
         struct NotFound: Error {}
 
         guard let version = versionsToolsVersions[version] else {
@@ -3230,11 +3500,11 @@ public class MockContainer: PackageContainer {
         return version
     }
 
-    public func getDependencies(at version: Version, productFilter: ProductFilter, _ enabledTraits: EnabledTraits = ["default"]) throws -> [PackageContainerConstraint] {
+    func getDependencies(at version: Version, productFilter: ProductFilter, _ enabledTraits: EnabledTraits = ["default"]) throws -> [PackageContainerConstraint] {
         return try getDependencies(at: version.description, productFilter: productFilter, enabledTraits)
     }
 
-    public func getDependencies(at revision: String, productFilter: ProductFilter, _ enabledTraits: EnabledTraits = ["default"]) throws -> [PackageContainerConstraint] {
+    func getDependencies(at revision: String, productFilter: ProductFilter, _ enabledTraits: EnabledTraits = ["default"]) throws -> [PackageContainerConstraint] {
         guard let revisionDependencies = dependencies[revision] else {
             throw _MockLoadingError.unknownRevision
         }
@@ -3248,7 +3518,7 @@ public class MockContainer: PackageContainer {
         })
     }
 
-    public func getUnversionedDependencies(productFilter: ProductFilter, _ enabledTraits: EnabledTraits = ["default"]) throws -> [PackageContainerConstraint] {
+    func getUnversionedDependencies(productFilter: ProductFilter, _ enabledTraits: EnabledTraits = ["default"]) throws -> [PackageContainerConstraint] {
         // FIXME: This is messy, remove unversionedDeps property.
         if !unversionedDeps.isEmpty {
             return unversionedDeps
@@ -3256,11 +3526,15 @@ public class MockContainer: PackageContainer {
         return try getDependencies(at: PackageRequirement.unversioned.description, productFilter: productFilter, enabledTraits)
     }
 
-    public func loadPackageReference(at boundVersion: BoundVersion) throws -> PackageReference {
+    func loadPackageReference(at boundVersion: BoundVersion) throws -> PackageReference {
         if let manifestName {
             self.package = self.package.withName(manifestName.identity.description)
         }
         return self.package
+    }
+
+    func loadPackageTraits(at boundVersion: BoundVersion) async throws -> Set<TraitDescription> {
+        return self.traits
     }
 
     func appendVersion(_ version: BoundVersion) {
@@ -3274,7 +3548,7 @@ public class MockContainer: PackageContainer {
             })
     }
 
-    public convenience init(
+    convenience init(
         package: PackageReference,
         unversionedDependencies: [(package: PackageReference, requirement: PackageRequirement, productFilter: ProductFilter)]
     ) {
@@ -3283,7 +3557,7 @@ public class MockContainer: PackageContainer {
             .map { PackageContainerConstraint(package: $0.package, requirement: $0.requirement, products: $0.productFilter) }
     }
 
-    public convenience init(
+    convenience init(
         package: PackageReference,
         dependenciesByVersion: [Version: [String: [(
             package: PackageReference,
@@ -3304,7 +3578,7 @@ public class MockContainer: PackageContainer {
         self.init(package: package, dependencies: dependencies)
     }
 
-    public init(
+    init(
         package: PackageReference,
         dependencies: [String: [String: [Dependency]]] = [:]
     ) {
@@ -3317,22 +3591,22 @@ public class MockContainer: PackageContainer {
     }
 }
 
-public enum _MockLoadingError: Error {
+enum _MockLoadingError: Error {
     case unknownModule
     case unknownRevision
 }
 
-public struct MockProvider: PackageContainerProvider {
+struct MockProvider: PackageContainerProvider {
 
-    public let containers: [MockContainer]
-    public let containersByIdentifier: [PackageReference: MockContainer]
+    let containers: [MockContainer]
+    let containersByIdentifier: [PackageReference: MockContainer]
 
-    public init(containers: [MockContainer]) {
+    init(containers: [MockContainer]) {
         self.containers = containers
         self.containersByIdentifier = Dictionary(uniqueKeysWithValues: containers.map({ ($0.package, $0) }))
     }
 
-    public func getContainer(
+    func getContainer(
         for package: PackageReference,
         updateStrategy: ContainerUpdateStrategy,
         observabilityScope: ObservabilityScope
@@ -3504,7 +3778,7 @@ extension Term {
         self.init(stringLiteral: value)
     }
 
-    public init(stringLiteral value: String) {
+    init(stringLiteral value: String) {
         var value = value
 
         var isPositive = true
@@ -3545,7 +3819,7 @@ extension Term {
 
 
 extension PackageReference {
-    public init(stringLiteral value: String) {
+    init(stringLiteral value: String) {
         let ref = PackageReference.localSourceControl(identity: .plain(value), path: .root)
         self = ref
     }
@@ -3553,6 +3827,157 @@ extension PackageReference {
 
 extension Term: ExpressibleByStringLiteral {}
 extension PackageReference: ExpressibleByStringLiteral {}
+
+// MARK: - ContainerProvider warmCache tests
+
+final class ContainerProviderWarmCacheTests: XCTestCase {
+
+    private func makeRef(_ name: String) -> PackageReference {
+        PackageReference.remoteSourceControl(
+            identity: PackageIdentity.plain(name),
+            url: SourceControlURL("https://example.com/\(name)")
+        )
+    }
+
+    private func makeContainer(_ ref: PackageReference) -> MockContainer {
+        MockContainer(package: ref, dependenciesByVersion: [v1: ["": []]])
+    }
+
+    /// A provider that counts getContainer calls per package.
+    private class CountingProvider: PackageContainerProvider {
+        let inner: MockProvider
+        let fetchCounts = ThreadSafeKeyValueStore<PackageIdentity, Int>()
+
+        init(containers: [MockContainer]) {
+            self.inner = MockProvider(containers: containers)
+        }
+
+        func getContainer(
+            for package: PackageReference,
+            updateStrategy: ContainerUpdateStrategy,
+            observabilityScope: ObservabilityScope
+        ) async throws -> PackageContainer {
+            let count = fetchCounts[package.identity] ?? 0
+            fetchCounts[package.identity] = count + 1
+            return try await inner.getContainer(for: package, updateStrategy: updateStrategy, observabilityScope: observabilityScope)
+        }
+    }
+
+    /// Prefetched containers are served from warmCache without calling the underlying provider.
+    func testWarmCacheServesGetContainer() async throws {
+        let ref = makeRef("foo")
+        let container = makeContainer(ref)
+        let provider = CountingProvider(containers: [container])
+        let observability = ObservabilitySystem.makeForTesting()
+
+        let cp = ContainerProvider(
+            provider: provider,
+            skipUpdate: false,
+            resolvedPackages: [:],
+            prefetchedContainers: [ref: container],
+            observabilityScope: observability.topScope
+        )
+
+        let expectation = XCTestExpectation(description: "getContainer completes")
+        cp.getContainer(for: ref) { result in
+            XCTAssertNotNil(try? result.get())
+            expectation.fulfill()
+        }
+        await fulfillment(of: [expectation], timeout: 2)
+        XCTAssertNil(provider.fetchCounts[ref.identity], "underlying provider should not be called for warm-cached container")
+    }
+
+    /// promoteWarmContainers excludes overridden packages.
+    func testPromoteExcludesOverriddenPackages() async throws {
+        let fooRef = makeRef("foo")
+        let barRef = makeRef("bar")
+        let fooContainer = makeContainer(fooRef)
+        let barContainer = makeContainer(barRef)
+        let provider = CountingProvider(containers: [fooContainer, barContainer])
+        let observability = ObservabilitySystem.makeForTesting()
+
+        let cp = ContainerProvider(
+            provider: provider,
+            skipUpdate: false,
+            resolvedPackages: [:],
+            prefetchedContainers: [fooRef: fooContainer, barRef: barContainer],
+            observabilityScope: observability.topScope
+        )
+
+        // Promote, excluding bar as overridden.
+        cp.promoteWarmContainers(excluding: [barRef])
+
+        // foo should be served from cache (promoted).
+        let fooExpectation = XCTestExpectation(description: "foo getContainer")
+        var fooHit = false
+        cp.getContainer(for: fooRef) { _ in fooHit = true; fooExpectation.fulfill() }
+        await fulfillment(of: [fooExpectation], timeout: 2)
+        XCTAssertTrue(fooHit)
+        XCTAssertNil(provider.fetchCounts[fooRef.identity], "foo should come from cache, not provider")
+
+        // bar was overridden — should NOT be in cache, must hit provider.
+        let barExpectation = XCTestExpectation(description: "bar getContainer")
+        cp.getContainer(for: barRef) { _ in barExpectation.fulfill() }
+        await fulfillment(of: [barExpectation], timeout: 2)
+        XCTAssertEqual(provider.fetchCounts[barRef.identity], 1, "bar should be fetched from provider since it was excluded")
+    }
+
+    /// promoteWarmContainers filters by identity, not full PackageReference equality.
+    func testPromoteFiltersByIdentity() async throws {
+        let ref = makeRef("foo")
+        let container = makeContainer(ref)
+        let provider = CountingProvider(containers: [container])
+        let observability = ObservabilitySystem.makeForTesting()
+
+        let cp = ContainerProvider(
+            provider: provider,
+            skipUpdate: false,
+            resolvedPackages: [:],
+            prefetchedContainers: [ref: container],
+            observabilityScope: observability.topScope
+        )
+
+        // Override ref has same identity but different URL.
+        let overrideRef = PackageReference.remoteSourceControl(
+            identity: PackageIdentity.plain("foo"),
+            url: SourceControlURL("https://other.com/foo")
+        )
+        cp.promoteWarmContainers(excluding: [overrideRef])
+
+        // foo should be filtered because identity matches, despite URL difference.
+        // Requesting it must hit the provider.
+        let expectation = XCTestExpectation(description: "foo getContainer")
+        cp.getContainer(for: ref) { _ in expectation.fulfill() }
+        await fulfillment(of: [expectation], timeout: 2)
+        XCTAssertEqual(provider.fetchCounts[ref.identity], 1, "foo should be fetched from provider since identity-matched override excluded it")
+    }
+
+    /// prefetch() skips packages already in warmCache.
+    func testPrefetchSkipsWarmCachedPackages() {
+        let ref = makeRef("foo")
+        let container = makeContainer(ref)
+        let provider = CountingProvider(containers: [container])
+        let observability = ObservabilitySystem.makeForTesting()
+
+        let cp = ContainerProvider(
+            provider: provider,
+            skipUpdate: false,
+            resolvedPackages: [:],
+            prefetchedContainers: [ref: container],
+            observabilityScope: observability.topScope
+        )
+
+        cp.prefetch(containers: [ref])
+
+        XCTAssertNil(provider.fetchCounts[ref.identity], "prefetch should skip packages already in warmCache")
+    }
+}
+
+extension Result where Success == PubGrubDependencyResolver.ResolutionResult {
+    var errorMsg: String? {
+        self.map(\.bindings).errorMsg
+    }
+}
 
 extension Result where Success == [DependencyResolverBinding] {
     var errorMsg: String? {

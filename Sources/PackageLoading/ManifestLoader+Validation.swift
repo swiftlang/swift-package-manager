@@ -10,10 +10,10 @@
 //
 //===----------------------------------------------------------------------===//
 
-import Basics
+public import Basics
 import Foundation
-import PackageModel
-import TSCBasic
+public import PackageModel
+public import TSCBasic
 import TSCUtility
 
 public struct ManifestValidator {
@@ -70,13 +70,27 @@ public struct ManifestValidator {
             diagnostics.append(.templateTargetWithoutProduct(targetName: target.name))
         }
 
+        for target in self.manifest.targets where !Self.isValidNameComponent(target.name) {
+            diagnostics.append(.invalidTargetName(target.name))
+        }
+
         return diagnostics
+    }
+
+    // A name becomes a path component under shared build directories (e.g. the binary
+    // artifacts and plugin output trees), so a separator or `..` lets it escape them.
+    private static func isValidNameComponent(_ name: String) -> Bool {
+        name != "." && name != ".." && !name.contains("/") && !name.contains(#"\"#)
     }
 
     private func validateProducts()  -> [Basics.Diagnostic] {
         var diagnostics = [Basics.Diagnostic]()
         
         for product in self.manifest.products {
+            if !Self.isValidNameComponent(product.name) {
+                diagnostics.append(.invalidProductName(product.name))
+            }
+
             // Check that the product contains targets.
             guard !product.targets.isEmpty else {
                 diagnostics.append(.emptyProductTargets(productName: product.name))
@@ -161,7 +175,6 @@ public struct ManifestValidator {
     private func validateDependencies() -> [Basics.Diagnostic] {
         var diagnostics = [Basics.Diagnostic]()
 
-        // validate dependency requirements
         for dependency in self.manifest.dependencies {
             switch dependency {
             case .sourceControl(let sourceControl):
@@ -308,8 +321,20 @@ public protocol ManifestSourceControlValidator {
 }
 
 extension Basics.Diagnostic {
+    static func duplicatePackageDependency(identity: PackageIdentity) -> Self {
+        .warning("duplicate dependency '\(identity)'")
+    }
+
     static func duplicateTargetName(targetName: String) -> Self {
         .error("duplicate target named '\(targetName)'")
+    }
+
+    static func invalidTargetName(_ name: String) -> Self {
+        .error("invalid target name '\(name)'; names cannot be '.' or '..' or contain path separators")
+    }
+
+    static func invalidProductName(_ name: String) -> Self {
+        .error("invalid product name '\(name)'; names cannot be '.' or '..' or contain path separators")
     }
 
     static func emptyProductTargets(productName: String) -> Self {
@@ -418,7 +443,47 @@ extension TargetDescription {
     fileprivate var isLocal: Bool { path != nil }
 }
 
+extension Manifest {
+    /// Identities of dependencies that are declared more than once with the same location.
+    ///
+    /// Dependencies that share an identity but point to different locations are a conflict reported
+    /// during graph loading, not a duplicate, so they are keyed by location to avoid a misleading
+    /// warning. This is computed on the authored manifest, before any registry transformation that
+    /// could intentionally collapse a source control dependency onto a registry one.
+    var duplicateDependencyIdentities: [PackageIdentity] {
+        Array(
+            Set(
+                self.dependencies
+                    .map { DependencyLocationKey(identity: $0.identity, location: $0.locationStringForValidation) }
+                    .spm_findDuplicates()
+                    .map(\.identity)
+            )
+        )
+    }
+}
+
+private struct DependencyLocationKey: Hashable {
+    let identity: PackageIdentity
+    let location: String
+}
+
 extension PackageDependency {
+    fileprivate var locationStringForValidation: String {
+        switch self {
+        case .fileSystem(let settings):
+            return settings.path.pathString
+        case .sourceControl(let settings):
+            switch settings.location {
+            case .local(let path):
+                return path.pathString
+            case .remote(let url):
+                return url.absoluteString
+            }
+        case .registry(let settings):
+            return settings.identity.description
+        }
+    }
+
     fileprivate var descriptionForValidation: String {
         var description = "'\(self.nameForModuleDependencyResolutionOnly)'"
 

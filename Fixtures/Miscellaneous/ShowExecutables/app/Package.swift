@@ -19,7 +19,6 @@ let package = Package(
     ] + .template(
         name: "TemplateExample",
         dependencies: [],
-        initialPackageType: .executable,
         description: "Make your own Swift package template."
     ),
 )

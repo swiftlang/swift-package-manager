@@ -10,9 +10,10 @@
 //
 //===----------------------------------------------------------------------===//
 
-import ArgumentParser
+public import ArgumentParser
 import Basics
-import Foundation
+public import Dispatch
+public import Foundation
 
 public struct TestTemplateResult: Encodable {
     public var generationDuration: DispatchTimeInterval

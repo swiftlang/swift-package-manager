@@ -11,26 +11,26 @@
 //===----------------------------------------------------------------------===//
 
 import _Concurrency
-import Basics
+public import Basics
 import Foundation
-import PackageFingerprint
-import PackageGraph
-import PackageLoading
-import PackageModel
-import PackageRegistry
-import PackageSigning
-import SourceControl
+public import PackageFingerprint
+public import PackageGraph
+public import PackageLoading
+public import PackageModel
+public import PackageRegistry
+public import PackageSigning
+public import SourceControl
 
-import func TSCBasic.findCycle
-import protocol TSCBasic.HashAlgorithm
-import struct TSCBasic.KeyedPair
-import struct TSCBasic.SHA256
-import var TSCBasic.stderrStream
-import func TSCBasic.topologicalSort
-import func TSCBasic.transitiveClosure
+public import func TSCBasic.findCycle
+public import protocol TSCBasic.HashAlgorithm
+public import struct TSCBasic.KeyedPair
+public import struct TSCBasic.SHA256
+public import var TSCBasic.stderrStream
+public import func TSCBasic.topologicalSort
+public import func TSCBasic.transitiveClosure
 
-import enum TSCUtility.Diagnostics
-import struct TSCUtility.Version
+public import enum TSCUtility.Diagnostics
+public import struct TSCUtility.Version
 
 /// Enumeration of the different reasons for which the resolver needs to be run.
 public enum WorkspaceResolveReason: Equatable {
@@ -1023,6 +1023,9 @@ extension Workspace {
             observabilityScope: observabilityScope
         )
 
+        // TODO bp -- here, we have finished running the resolver. now we need to carry over the package
+        // major versions and ensure that we created the appropriate nodes.
+
         let binaryArtifacts = await self.state.artifacts
             .reduce(into: [PackageIdentity: [String: BinaryArtifact]]()) { partial, artifact in
                 partial[artifact.packageRef.identity, default: [:]][artifact.targetName] = BinaryArtifact(
@@ -1032,21 +1035,20 @@ extension Workspace {
                 )
             }
 
-        let prebuilts: [PackageIdentity: [String: PrebuiltLibrary]] = await self.state.prebuilts.reduce(into: .init()) {
+        let prebuilts: [PackageIdentity: [PrebuiltLibrary]] = await self.state.prebuilts.reduce(into: .init()) {
             let prebuilt = PrebuiltLibrary(
                 identity: $1.identity,
                 libraryName: $1.libraryName,
                 path: $1.path,
                 checkoutPath: $1.checkoutPath,
                 products: $1.products,
-                includePath: $1.includePath,
-                cModules: $1.cModules)
-            for product in $1.products {
-                $0[$1.identity, default: [:]][product] = prebuilt
-            }
+                includePath: $1.includePath
+            )
+            $0[$1.identity, default: []].append(prebuilt)
         }
 
         // Load the graph.
+        let multiMajorBases = await self.state.multiMajorBases
         let packageGraph = try ModulesGraph.load(
             root: manifests.root,
             identityResolver: self.identityResolver,
@@ -1062,7 +1064,8 @@ extension Workspace {
             testEntryPointPath: testEntryPointPath,
             fileSystem: self.fileSystem,
             observabilityScope: observabilityScope,
-            enabledTraitsMap: self.enabledTraitsMap
+            enabledTraitsMap: self.enabledTraitsMap,
+            multiMajorBases: multiMajorBases
         )
 
         try self.validateSignatures(
@@ -1580,7 +1583,7 @@ extension Workspace {
 extension Workspace.Location {
     /// Returns the path to the dependency's repository checkout directory.
     func repositoriesCheckoutSubdirectory(for dependency: Workspace.ManagedDependency) -> AbsolutePath {
-        self.repositoriesCheckoutsDirectory.appending(dependency.subpath)
+            self.repositoriesCheckoutsDirectory.appending(dependency.subpath)
     }
 
     /// Returns the path to the  dependency's download directory.

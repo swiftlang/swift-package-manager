@@ -11,7 +11,8 @@
 //===----------------------------------------------------------------------===//
 
 import SPMBuildCore
-import PackageModel
+import PackageGraph
+public import PackageModel
 
 extension BuildConfiguration {
     public var swiftbuildName: String {
@@ -23,12 +24,22 @@ extension BuildConfiguration {
 }
 
 extension BuildSubset {
-    var pifTargetName: String {
+    func pifTargetName(for graph: ModulesGraph) -> String {
         switch self {
         case .product(let name, _):
             PackagePIFBuilder.targetName(forProductName: name)
         case .target(let name, _):
-            name
+            // If the named target is the main module of a main-module product (e.g. a test or
+            // executable target), it is represented in the PIF by that product's target.
+            if let product = graph.allProducts.first(where: {
+                $0.isMainModuleProduct
+                    && $0.mainModule?.name == name
+                    && !($0.mainModule?.isTestSupportModule ?? false)
+            }) {
+                PackagePIFBuilder.targetName(forProductName: product.name)
+            } else {
+                name
+            }
         case .allExcludingTests:
             PIFBuilder.allExcludingTestsTargetName
         case .allIncludingTests:

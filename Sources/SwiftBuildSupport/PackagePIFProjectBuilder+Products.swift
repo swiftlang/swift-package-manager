@@ -113,13 +113,21 @@ extension PackagePIFProjectBuilder {
         // Configure the target-wide build settings. The details depend on the kind of product we're building,
         // but are in general the ones that are suitable for end-product artifacts such as executables and test bundles.
         var settings: ProjectModel.BuildSettings = package.underlying.packageBaseBuildSettings
+        var impartedSettings = BuildSettings()
         settings[.TARGET_NAME] = product.name
+        settings[.BUILD_SERVER_PROTOCOL_TARGET_DISPLAY_NAME] = product.name
         settings[.TARGET_TEMP_DIR_SUFFIX] = "-p"
         settings[.PACKAGE_RESOURCE_TARGET_KIND] = "regular"
         settings[.PRODUCT_NAME] = "$(TARGET_NAME)"
         // We must use the main module name here instead of the product name, because they're not guranteed to be the same, and the users may have authored e.g. tests which rely on an executable's module name.
         settings[.PRODUCT_MODULE_NAME] = mainModule.c99name
-        if product.type == .executable {
+
+        if let aliases = mainModule.moduleAliases {
+            let list = aliases.map { $0.0 + "=" + $0.1 }
+            settings[.SWIFT_MODULE_ALIASES] = list.isEmpty ? nil : list
+        }
+
+        if pifProductType == .executable {
             // Don't install the Swift module of the executable product, lest it conflict with the testable variant.
             // The contents of the testable variant's module will exactly match the binary linked by dependencies (test targets).
             // Also, multiple executable products may incorporate sources from the same executable target, while the testable
@@ -134,6 +142,16 @@ extension PackagePIFProjectBuilder {
         if mainModule.type == .test {
             settings[.BUILD_SERVER_PROTOCOL_TARGET_TAGS, default: ["$(inherited)"]].append("test")
 
+            // A C-language test target does not necessarily define a clang module. However, BSP clients
+            // may infer a module name based on -fmodule-name to disambiguate tests, so always pass the
+            // flag.
+            settings[.OTHER_CFLAGS].lazilyInitializeAndMutate(initialValue: ["$(inherited)"]) {
+                $0.append("-fmodule-name=$(PRODUCT_MODULE_NAME)")
+            }
+            settings[.OTHER_CPLUSPLUSFLAGS].lazilyInitializeAndMutate(initialValue: ["$(inherited)"]) {
+                $0.append("-fmodule-name=$(PRODUCT_MODULE_NAME)")
+            }
+
             // FIXME: we shouldn't always include both the deep and shallow bundle paths here, but for that we'll need rdar://31867023
             if pifBuilder.addLocalRpaths != .never {
                 settings[.LD_RUNPATH_SEARCH_PATHS] = [
@@ -141,17 +159,27 @@ extension PackagePIFProjectBuilder {
                     "$(RPATH_ORIGIN)/../Frameworks",
                     "$(inherited)"
                 ]
+
+                // Apple platforms build xctest bundles for tests, so need an rpath relative to the embedded executable
+                // to reach adjacent build products.
+                if product.type == .test {
+                    settings[single: "APPLE_TEST_BUNDLE_RPATH"] = "$(APPLE_TEST_BUNDLE_RPATH_SHALLOW_BUNDLE_$(SHALLOW_BUNDLE:default=NO))"
+                    settings[single: "APPLE_TEST_BUNDLE_RPATH_SHALLOW_BUNDLE_YES"] = "@loader_path/../.."
+                    settings[single: "APPLE_TEST_BUNDLE_RPATH_SHALLOW_BUNDLE_NO"] = "@loader_path/../../.."
+
+                    for platform in [BuildSettings.Platform.macOS, .macCatalyst, .driverKit, .iOS, .watchOS, .tvOS, .xrOS] {
+                        settings[.LD_RUNPATH_SEARCH_PATHS, platform] = [
+                            "$(APPLE_TEST_BUNDLE_RPATH)",
+                            "$(inherited)"
+                        ]
+                    }
+                }
             }
             settings[.GENERATE_INFOPLIST_FILE] = "YES"
             settings[.SKIP_INSTALL] = "NO"
             settings[.SWIFT_ACTIVE_COMPILATION_CONDITIONS].lazilyInitialize { ["$(inherited)"] }
             // Enable index-while building for Swift compilations to facilitate discovery of XCTest tests.
             settings[.INDEX_ENABLE_DATA_STORE] = "YES"
-
-            if mainModule.platformConstraint == .host {
-                // This is a macro test using prebuilts
-                settings[.SUPPORTED_PLATFORMS] = ["$(HOST_PLATFORM)"]
-            }
         } else if mainModule.type == .executable {
             // Setup install path for executables if it's in root of a pure Swift package.
             if pifBuilder.delegate.hostsOnlyPackages && pifBuilder.delegate.isRootPackage {
@@ -202,6 +230,25 @@ extension PackagePIFProjectBuilder {
         settings[.GCC_C_LANGUAGE_STANDARD] = mainModule.cLanguageStandard
         settings[.CLANG_CXX_LANGUAGE_STANDARD] = mainModule.cxxLanguageStandard
         settings[.SWIFT_ENABLE_BARE_SLASH_REGEX] = "NO"
+
+        // A mixed-source main module product (executable/test target) needs its own C sources exposed
+        // for import by its Swift sources. Test targets must also impart settings on the corresponding
+        // test runner.
+        if mainModule.usesSwift && mainModule.isMixedLanguageModule && mainModule.type != .macro {
+            let (moduleMapFileContents, moduleMapPath) = try self.configureSwiftTargetModuleMap(
+                for: mainModule,
+                targetSuffix: nil,
+                settings: &settings,
+                impartedSettings: &impartedSettings
+            )
+            settings[.DEFINES_MODULE] = "YES"
+            if let moduleMapFileContents {
+                settings[.MODULEMAP_FILE_CONTENTS] = moduleMapFileContents
+            }
+            if let moduleMapPath {
+                settings[.MODULEMAP_PATH] = moduleMapPath
+            }
+        }
 
         // Create a group for the source files of the main module
         // For now we use an absolute path for it, but we should really make it
@@ -261,7 +308,7 @@ extension PackagePIFProjectBuilder {
 
         // Add any additional resource files emitted by synthesized build commands
         let generatedResourceFiles: [String] = {
-            var generatedResourceFiles = generatedFiles.resources.keys.map(\.pathString)
+            var generatedResourceFiles = generatedFiles.sortedResourcePaths.map(\.pathString)
             generatedResourceFiles.append(
                 contentsOf: addBuildToolCommands(
                     from: synthesizedResourceGeneratingPluginInvocationResults,
@@ -347,7 +394,7 @@ extension PackagePIFProjectBuilder {
                     sourceModuleTargetKeyPath: mainModuleTargetKeyPath,
                     resourceBundleTargetKeyPath: resourceBundleTargetKeyPath,
                     sourceFilePaths: generatedFiles.sources.map(\.self),
-                    resourceFilePaths: generatedFiles.resources.keys.map(\.pathString)
+                    resourceFilePaths: generatedFiles.sortedResourcePaths.map(\.pathString)
                 )
             } else {
                 // Generated resources always trigger the creation of a bundle accessor.
@@ -364,15 +411,37 @@ extension PackagePIFProjectBuilder {
                     sourceModuleTargetKeyPath: mainModuleTargetKeyPath,
                     resourceBundleTargetKeyPath: mainModuleTargetKeyPath,
                     sourceFilePaths: generatedFiles.sources.map(\.self),
-                    resourceFilePaths: generatedFiles.resources.keys.map(\.pathString)
+                    resourceFilePaths: generatedFiles.sortedResourcePaths.map(\.pathString)
                 )
             }
         }
 
         // Handle the main target's dependencies (and link against them).
-        mainModule.recursivelyTraverseDependencies { dependency in
+        var mainModuleTarget = self.project[keyPath: mainModuleTargetKeyPath]
+
+        // A test target links the testable variant of any macro that is a direct dependency, so that the macro's
+        // implementation can be unit tested. For such macros we also need to traverse into (and link) the macro's own
+        // dependencies. Macros which are transitive dependencies do not link the testable variant.
+        let directMacroDependencyIDs: Set<ResolvedModule.ID>
+        if product.type == .test {
+            directMacroDependencyIDs = Set(mainModule.dependencies.compactMap { dependency in
+                // Macros are always represented by a target in the manifest, so a product dependency can never
+                // be a direct dependency on a macro implementation.
+                guard case .module(let moduleDependency, _) = dependency, moduleDependency.type == .macro else {
+                    return nil
+                }
+                return moduleDependency.id
+            })
+        } else {
+            directMacroDependencyIDs = []
+        }
+
+        mainModule.recursivelyTraverseTransitiveLinkageDependencies(
+            includeDependenciesOfMacros: directMacroDependencyIDs,
+            toolsVersion: self.package.manifest.toolsVersion
+        ) { dependency, dependencyPlatformFilters in
             switch dependency {
-            case .module(let moduleDependency, let packageConditions):
+            case .module(let moduleDependency, _):
                 // This assertion is temporarily disabled since we may see targets from
                 // _other_ packages, but this should be resolved; see rdar://95467710.
                 /* assert(moduleDependency.packageName == self.package.name) */
@@ -386,12 +455,11 @@ extension PackagePIFProjectBuilder {
                     let binaryFileRef = self.binaryGroup.addFileReference { id in
                         Self.createBinaryModuleFileReference(binaryModule, id: id)
                     }
-                    let toolsVersion = self.package.manifest.toolsVersion
-                    self.project[keyPath: mainModuleTargetKeyPath].addLibrary { id in
+                    mainModuleTarget.addLibrary { id in
                         BuildFile(
                             id: id,
                             fileRef: binaryFileRef,
-                            platformFilters: packageConditions.toPlatformFilter(toolsVersion: toolsVersion),
+                            platformFilters: dependencyPlatformFilters,
                             codeSignOnCopy: true,
                             removeHeadersOnCopy: true
                         )
@@ -400,30 +468,26 @@ extension PackagePIFProjectBuilder {
 
                 case .plugin:
                     let dependencyId = moduleDependency.pifTargetGUID
-                    self.project[keyPath: mainModuleTargetKeyPath].common.addDependency(
+                    mainModuleTarget.common.addDependency(
                         on: dependencyId,
-                        platformFilters: packageConditions
-                            .toPlatformFilter(toolsVersion: package.manifest.toolsVersion),
+                        platformFilters: dependencyPlatformFilters,
                         linkProduct: false
                     )
                     log(.debug, indent: 1, "Added use of plugin target '\(dependencyId)'")
 
                 case .macro:
                     let dependencyId = moduleDependency.pifTargetGUID
-                    self.project[keyPath: mainModuleTargetKeyPath].common.addDependency(
+                    mainModuleTarget.common.addDependency(
                         on: dependencyId,
-                        platformFilters: packageConditions
-                            .toPlatformFilter(toolsVersion: package.manifest.toolsVersion),
+                        platformFilters: dependencyPlatformFilters,
                         linkProduct: false
                     )
                     log(.debug, indent: 1, "Added dependency on product '\(dependencyId)'")
 
-                    // Link with a testable version of the macro if appropriate.
-                    if product.type == .test {
-                        self.project[keyPath: mainModuleTargetKeyPath].common.addDependency(
+                    if directMacroDependencyIDs.contains(moduleDependency.id) {
+                        mainModuleTarget.common.addDependency(
                             on: moduleDependency.pifTargetGUID(suffix: .testable),
-                            platformFilters: packageConditions
-                                .toPlatformFilter(toolsVersion: package.manifest.toolsVersion),
+                            platformFilters: dependencyPlatformFilters,
                             linkProduct: true
                         )
                         log(
@@ -431,23 +495,6 @@ extension PackagePIFProjectBuilder {
                             indent: 1,
                             "Added linked dependency on target '\(moduleDependency.pifTargetGUID(suffix: .testable))'"
                         )
-
-                        // FIXME: Manually propagate product dependencies of macros but the build system should really handle this.
-                        moduleDependency.recursivelyTraverseDependencies { dependency in
-                            switch dependency {
-                            case .product(let productDependency, let packageConditions):
-                                let isLinkable = productDependency.isLinkable
-                                self.handleProduct(
-                                    productDependency,
-                                    with: packageConditions,
-                                    isLinkable: isLinkable,
-                                    targetKeyPath: mainModuleTargetKeyPath,
-                                    settings: &settings
-                                )
-                            case .module:
-                                break
-                            }
-                        }
                     }
 
                 case .executable, .snippet:
@@ -456,10 +503,9 @@ extension PackagePIFProjectBuilder {
                     let productDependency = modulesGraph.allProducts.only { $0.mainModule?.name == moduleDependency.name }
                     if let productDependency {
                         let productDependencyGUID = productDependency.pifTargetGUID
-                        self.project[keyPath: mainModuleTargetKeyPath].common.addDependency(
+                        mainModuleTarget.common.addDependency(
                             on: productDependencyGUID,
-                            platformFilters: packageConditions
-                                .toPlatformFilter(toolsVersion: package.manifest.toolsVersion),
+                            platformFilters: dependencyPlatformFilters,
                             linkProduct: false
                         )
                         log(.debug, indent: 1, "Added dependency on product '\(productDependencyGUID)'")
@@ -469,46 +515,59 @@ extension PackagePIFProjectBuilder {
                     // we also link against a testable version of the executable.
                     if product.type == .test, self.package.manifest.toolsVersion >= .v5_5 {
                         let moduleDependencyGUID = moduleDependency.pifTargetGUID(suffix: .testable)
-                        self.project[keyPath: mainModuleTargetKeyPath].common.addDependency(
+                        mainModuleTarget.common.addDependency(
                             on: moduleDependencyGUID,
-                            platformFilters: packageConditions
-                                .toPlatformFilter(toolsVersion: package.manifest.toolsVersion),
+                            platformFilters: dependencyPlatformFilters,
                             // Only link the testable version of executables which use Swift, as we do not currently support renaming entrypoints written in other languages.
                             linkProduct: moduleDependency.usesSwift
                         )
                         log(.debug, indent: 1, "Added linked dependency on target '\(moduleDependencyGUID)'")
                     }
 
-                case .library, .systemModule, .test:
-                    let shouldLinkProduct = moduleDependency.type != .systemModule
+                case .library, .test:
                     let dependencyGUID = moduleDependency.pifTargetGUID
-                    self.project[keyPath: mainModuleTargetKeyPath].common.addDependency(
+                    mainModuleTarget.common.addDependency(
                         on: dependencyGUID,
-                        platformFilters: packageConditions
-                            .toPlatformFilter(toolsVersion: package.manifest.toolsVersion),
-                        linkProduct: shouldLinkProduct
+                        platformFilters: dependencyPlatformFilters,
+                        linkProduct: true
                     )
                     log(
                         .debug,
                         indent: 1,
-                        "Added \(shouldLinkProduct ? "linked " : "")dependency on target '\(dependencyGUID)'"
+                        "Added linked dependency on target '\(dependencyGUID)'"
+                    )
+
+                case .systemModule, .prebuilt:
+                    let dependencyGUID = moduleDependency.pifTargetGUID
+                    mainModuleTarget.common.addDependency(
+                        on: dependencyGUID,
+                        platformFilters: dependencyPlatformFilters,
+                        linkProduct: false
+                    )
+                    log(
+                        .debug,
+                        indent: 1,
+                        "Added dependency on target '\(dependencyGUID)'"
                     )
                 }
 
-            case .product(let productDependency, let packageConditions):
+            case .product(let productDependency, _):
                 let isLinkable = productDependency.isLinkable
                 self.handleProduct(
                     productDependency,
-                    with: packageConditions,
+                    platformFilters: dependencyPlatformFilters,
                     isLinkable: isLinkable,
-                    targetKeyPath: mainModuleTargetKeyPath,
+                    target: &mainModuleTarget,
                     settings: &settings
                 )
             }
         }
+        self.project[keyPath: mainModuleTargetKeyPath] = mainModuleTarget
 
         // Custom source module build settings, if any.
         pifBuilder.delegate.configureSourceModuleBuildSettings(sourceModule: mainModule, settings: &settings)
+
+        self.addCxxStandardLibraryLinkSettings(for: mainModule, to: &settings)
 
         // Until this point the build settings for the target have been the same between debug and release
         // configurations.
@@ -517,16 +576,16 @@ extension PackagePIFProjectBuilder {
         var releaseSettings: ProjectModel.BuildSettings = settings
 
         // Apply target-specific build settings defined in the manifest.
-        let allBuildSettings = mainModule.computeAllBuildSettings(observabilityScope: pifBuilder.observabilityScope, forRemotePackage: pifBuilder.delegate.isRemote)
+        let allBuildSettings = try mainModule.computeAllBuildSettings(observabilityScope: pifBuilder.observabilityScope, forRemotePackage: pifBuilder.delegate.isRemote)
 
         // Apply settings using the convenience methods
         allBuildSettings.apply(to: &debugSettings, for: .debug)
         allBuildSettings.apply(to: &releaseSettings, for: .release)
         self.project[keyPath: mainModuleTargetKeyPath].common.addBuildConfig { id in
-            BuildConfig(id: id, name: "Debug", settings: debugSettings)
+            BuildConfig(id: id, name: "Debug", settings: debugSettings, impartedBuildSettings: impartedSettings)
         }
         self.project[keyPath: mainModuleTargetKeyPath].common.addBuildConfig { id in
-            BuildConfig(id: id, name: "Release", settings: releaseSettings)
+            BuildConfig(id: id, name: "Release", settings: releaseSettings, impartedBuildSettings: impartedSettings)
         }
 
         // Collect linked binaries.
@@ -534,13 +593,20 @@ extension PackagePIFProjectBuilder {
             PackagePIFBuilder.LinkedPackageBinary(dependency: $0)
         }
 
+        let buildToolPluginInputs = Set(
+            (pifBuilder.buildToolPluginResultsByTargetName[mainModule.name] ?? [])
+                .flatMap(\.buildCommands)
+                .flatMap(\.inputPaths)
+        )
+
         let moduleOrProduct = PackagePIFBuilder.ModuleOrProduct(
             type: moduleOrProductType,
             name: product.name,
-            moduleName: product.c99name,
+            moduleName: mainModule.c99name,
             pifTarget: .target(self.project[keyPath: mainModuleTargetKeyPath]),
             indexableFileURLs: indexableFileURLs,
             headerFiles: headerFiles,
+            buildToolPluginInputs: buildToolPluginInputs,
             doccCatalogs: doccCatalogs,
             linkedPackageBinaries: linkedPackageBinaries,
             swiftLanguageVersion: mainModule.packageSwiftLanguageVersion(manifest: packageManifest),
@@ -551,15 +617,15 @@ extension PackagePIFProjectBuilder {
         self.builtModulesAndProducts.append(moduleOrProduct)
 
         if moduleOrProductType == .unitTest {
-            try makeTestRunnerProduct(for: moduleOrProduct)
+            try makeTestRunnerProduct(for: moduleOrProduct, unitTestModule: mainModule)
         }
     }
 
-    private mutating func handleProduct(
+    private func handleProduct(
         _ product: PackageGraph.ResolvedProduct,
-        with packageConditions: [PackageModel.PackageCondition],
+        platformFilters: Set<ProjectModel.PlatformFilter>,
         isLinkable: Bool,
-        targetKeyPath: WritableKeyPath<ProjectModel.Project, ProjectModel.Target>,
+        target: inout ProjectModel.Target,
         settings: inout ProjectModel.BuildSettings
     ) {
         // Do not add a dependency for binary-only executable products since they are not part of the build.
@@ -569,9 +635,9 @@ extension PackagePIFProjectBuilder {
 
         if !pifBuilder.delegate.shouldSuppressProductDependency(product: product.underlying, buildSettings: &settings) {
             let shouldLinkProduct = isLinkable
-            self.project[keyPath: targetKeyPath].common.addDependency(
+            target.common.addDependency(
                 on: product.pifTargetGUID,
-                platformFilters: packageConditions.toPlatformFilter(toolsVersion: package.manifest.toolsVersion),
+                platformFilters: platformFilters,
                 linkProduct: shouldLinkProduct
             )
             log(
@@ -617,6 +683,10 @@ extension PackagePIFProjectBuilder {
                 fatalError("Could not assign dynamic PIF target")
             }
             self.project[keyPath: pifTargetKeyPath].dynamicTargetVariantId = dynamicPifTarget.id
+
+            for module in libraryProduct.modules where module.isSourceModule {
+                self.modulesInPromotableAutomaticLibraries[module.name, default: []].insert(pifTarget.id)
+            }
         }
     }
 
@@ -673,33 +743,42 @@ extension PackagePIFProjectBuilder {
         }
 
         // Add linked dependencies on the *targets* that comprise the product.
+        var libraryUmbrellaTargetForModules = self.project[keyPath: libraryUmbrellaTargetKeyPath]
         for module in product.modules {
             // Binary targets are special in that they are just linked, not built.
             if let binaryTarget = module.underlying as? BinaryModule {
                 let binaryFileRef = self.binaryGroup.addFileReference { id in
                     FileReference(id: id, path: binaryTarget.artifactPath.pathString)
                 }
-                self.project[keyPath: libraryUmbrellaTargetKeyPath].addLibrary { id in
+                libraryUmbrellaTargetForModules.addLibrary { id in
                     BuildFile(id: id, fileRef: binaryFileRef, codeSignOnCopy: true, removeHeadersOnCopy: true)
                 }
                 log(.debug, indent: 1, "Added use of binary library '\(binaryTarget.artifactPath)'")
-                continue
+            } else if module.type == .prebuilt {
+                // Do not link prebuilt targets. That is handled in their imparted settings.
+                libraryUmbrellaTargetForModules.common.addDependency(
+                    on: module.pifTargetGUID,
+                    platformFilters: [],
+                    linkProduct: false
+                )
+                log(.debug, indent: 1, "Added dependency on target '\(module.pifTargetGUID)'")
+            } else {
+                // We add these as linked dependencies; because the product type is `.packageProduct`,
+                // SwiftBuild won't actually link them, but will instead impart linkage to any clients that
+                // link against the package product.
+                libraryUmbrellaTargetForModules.common.addDependency(
+                    on: module.pifTargetGUID,
+                    platformFilters: [],
+                    linkProduct: true
+                )
+                log(.debug, indent: 1, "Added linked dependency on target '\(module.pifTargetGUID)'")
             }
-            // We add these as linked dependencies; because the product type is `.packageProduct`,
-            // SwiftBuild won't actually link them, but will instead impart linkage to any clients that
-            // link against the package product.
-            self.project[keyPath: libraryUmbrellaTargetKeyPath].common.addDependency(
-                on: module.pifTargetGUID,
-                platformFilters: [],
-                linkProduct: true
-            )
-            log(.debug, indent: 1, "Added linked dependency on target '\(module.pifTargetGUID)'")
         }
 
         for module in product.modules where module.underlying.isSourceModule && module.resources.hasContent {
             // FIXME: Find a way to determine whether a module has generated resources
             // here so that we can embed resources into dynamic targets.
-            self.project[keyPath: libraryUmbrellaTargetKeyPath].common.addDependency(
+            libraryUmbrellaTargetForModules.common.addDependency(
                 on: pifTargetIdForResourceBundle(module.name),
                 platformFilters: []
             )
@@ -709,7 +788,7 @@ extension PackagePIFProjectBuilder {
                 FileReference(id: id, path: "$(CONFIGURATION_BUILD_DIR)/\(packageName)_\(module.name).bundle")
             }
             if embedResources {
-                self.project[keyPath: libraryUmbrellaTargetKeyPath].addResourceFile { id in
+                libraryUmbrellaTargetForModules.addResourceFile { id in
                     BuildFile(id: id, fileRef: fileRef)
                 }
                 log(.debug, indent: 1, "Added use of resource bundle '\(fileRef.path)'")
@@ -721,8 +800,10 @@ extension PackagePIFProjectBuilder {
                 )
             }
         }
+        self.project[keyPath: libraryUmbrellaTargetKeyPath] = libraryUmbrellaTargetForModules
 
         var settings: ProjectModel.BuildSettings = package.underlying.packageBaseBuildSettings
+        settings[.BUILD_SERVER_PROTOCOL_TARGET_DISPLAY_NAME] = product.name
 
         // Add other build settings when we're building an actual dylib.
         if desiredProductType == .dynamic {
@@ -744,8 +825,13 @@ extension PackagePIFProjectBuilder {
             // For dynamic libraries, track which source modules are DIRECT dependencies so we can set
             // SWIFT_COMPILE_FOR_STATIC_LINKING=NO on Windows for those modules.
             // Collect only DIRECT module dependencies (not recursive)
-            for module in product.modules where module.isSourceModule {
-                self.modulesInDynamicLibraries.insert(module.name)
+            //
+            // Skip the synthesized dynamic variant of an `.automatic` product: its modules are still
+            // linked statically by default, so flagging them here would compile them incorrectly.
+            if targetSuffix != .dynamic {
+                for module in product.modules where module.isSourceModule {
+                    self.modulesInDynamicLibraries.insert(module.name)
+                }
             }
         } else if productType == .staticArchive {
             settings[.TARGET_NAME] = product.targetName()
@@ -780,9 +866,14 @@ extension PackagePIFProjectBuilder {
         // Handle the dependencies of the targets in the product
         // (and link against them, which in the case of a package product, really just means that clients should link
         // against them).
-        product.modules.recursivelyTraverseDependencies { dependency in
+        var libraryUmbrellaTarget = self.project[keyPath: libraryUmbrellaTargetKeyPath]
+        let mainModuleProducts = package.products.filter(\.isMainModuleProduct)
+        product.modules.recursivelyTraverseTransitiveLinkageDependencies(
+            includeDependenciesOfMacros: [],
+            toolsVersion: package.manifest.toolsVersion
+        ) { dependency, dependencyPlatformFilters in
             switch dependency {
-            case .module(let moduleDependency, let packageConditions):
+            case .module(let moduleDependency, _):
                 // This assertion is temporarily disabled since we may see targets from
                 // _other_ packages, but this should be resolved; see rdar://95467710.
                 /* assert(moduleDependency.packageName == self.package.name) */
@@ -796,12 +887,11 @@ extension PackagePIFProjectBuilder {
                     let binaryFileRef = self.binaryGroup.addFileReference { id in
                         FileReference(id: id, path: binaryTarget.artifactPath.pathString)
                     }
-                    let toolsVersion = package.manifest.toolsVersion
-                    self.project[keyPath: libraryUmbrellaTargetKeyPath].addLibrary { id in
+                    libraryUmbrellaTarget.addLibrary { id in
                         BuildFile(
                             id: id,
                             fileRef: binaryFileRef,
-                            platformFilters: packageConditions.toPlatformFilter(toolsVersion: toolsVersion),
+                            platformFilters: dependencyPlatformFilters,
                             codeSignOnCopy: true,
                             removeHeadersOnCopy: true
                         )
@@ -812,10 +902,9 @@ extension PackagePIFProjectBuilder {
 
                 if moduleDependency.type == .plugin {
                     let dependencyId = moduleDependency.pifTargetGUID
-                    self.project[keyPath: libraryUmbrellaTargetKeyPath].common.addDependency(
+                    libraryUmbrellaTarget.common.addDependency(
                         on: dependencyId,
-                        platformFilters: packageConditions
-                            .toPlatformFilter(toolsVersion: package.manifest.toolsVersion),
+                        platformFilters: dependencyPlatformFilters,
                         linkProduct: false
                     )
                     log(.debug, indent: 1, "Added use of plugin target '\(dependencyId)'")
@@ -828,15 +917,12 @@ extension PackagePIFProjectBuilder {
                 // For executable targets, add a build time dependency on the product.
                 // FIXME: Maybe we should we do this at the libSwiftPM level.
                 if moduleDependency.isExecutable {
-                    let mainModuleProducts = package.products.filter(\.isMainModuleProduct)
-
                     if let product = moduleDependency
                         .productRepresentingDependencyOfBuildPlugin(in: mainModuleProducts)
                     {
-                        self.project[keyPath: libraryUmbrellaTargetKeyPath].common.addDependency(
+                        libraryUmbrellaTarget.common.addDependency(
                             on: product.pifTargetGUID,
-                            platformFilters: packageConditions
-                                .toPlatformFilter(toolsVersion: package.manifest.toolsVersion),
+                            platformFilters: dependencyPlatformFilters,
                             linkProduct: false
                         )
                         log(.debug, indent: 1, "Added dependency on product '\(product.pifTargetGUID)'")
@@ -850,14 +936,14 @@ extension PackagePIFProjectBuilder {
                     }
                 }
 
-                self.project[keyPath: libraryUmbrellaTargetKeyPath].common.addDependency(
+                libraryUmbrellaTarget.common.addDependency(
                     on: moduleDependency.pifTargetGUID,
-                    platformFilters: packageConditions.toPlatformFilter(toolsVersion: package.manifest.toolsVersion),
+                    platformFilters: dependencyPlatformFilters,
                     linkProduct: true
                 )
                 log(.debug, indent: 1, "Added linked dependency on target '\(moduleDependency.pifTargetGUID)'")
 
-            case .product(let productDependency, let packageConditions):
+            case .product(let productDependency, _):
                 // Do not add a dependency for binary-only executable products since they are not part of the build.
                 if productDependency.isBinaryOnlyExecutableProduct {
                     return
@@ -868,10 +954,9 @@ extension PackagePIFProjectBuilder {
                     buildSettings: &settings
                 ) {
                     let shouldLinkProduct = productDependency.isLinkable
-                    self.project[keyPath: libraryUmbrellaTargetKeyPath].common.addDependency(
+                    libraryUmbrellaTarget.common.addDependency(
                         on: productDependency.pifTargetGUID,
-                        platformFilters: packageConditions
-                            .toPlatformFilter(toolsVersion: package.manifest.toolsVersion),
+                        platformFilters: dependencyPlatformFilters,
                         linkProduct: shouldLinkProduct
                     )
                     log(
@@ -882,6 +967,7 @@ extension PackagePIFProjectBuilder {
                 }
             }
         }
+        self.project[keyPath: libraryUmbrellaTargetKeyPath] = libraryUmbrellaTarget
 
         // For *registry* packages, vend any registry release metadata to the build system.
         if let metadata = package.registryMetadata,
@@ -903,12 +989,14 @@ extension PackagePIFProjectBuilder {
             settings[.PACKAGE_REGISTRY_SIGNATURE] = String(data: data, encoding: .utf8)
         }
 
-        self.project[keyPath: libraryUmbrellaTargetKeyPath].common.addBuildConfig { id in
+        var libraryUmbrellaTargetForConfigs = self.project[keyPath: libraryUmbrellaTargetKeyPath]
+        libraryUmbrellaTargetForConfigs.common.addBuildConfig { id in
             BuildConfig(id: id, name: "Debug", settings: settings)
         }
-        self.project[keyPath: libraryUmbrellaTargetKeyPath].common.addBuildConfig { id in
+        libraryUmbrellaTargetForConfigs.common.addBuildConfig { id in
             BuildConfig(id: id, name: "Release", settings: settings)
         }
+        self.project[keyPath: libraryUmbrellaTargetKeyPath] = libraryUmbrellaTargetForConfigs
 
         // Collect linked binaries.
         let linkedPackageBinaries = product.modules.compactMap {
@@ -968,7 +1056,7 @@ extension PackagePIFProjectBuilder {
         }
 
         self.project[keyPath: systemLibraryTargetKeyPath].common.addDependency(
-            on: product.systemModule!.pifTargetGUID,
+            on: product.modules.only!.pifTargetGUID,
             platformFilters: [],
             linkProduct: false
         )
@@ -1055,7 +1143,7 @@ extension PackagePIFProjectBuilder {
     }
 
     // MARK: - Test Runners
-    mutating func makeTestRunnerProduct(for unitTestProduct: PackagePIFBuilder.ModuleOrProduct) throws {
+    mutating func makeTestRunnerProduct(for unitTestProduct: PackagePIFBuilder.ModuleOrProduct, unitTestModule: ResolvedModule) throws {
         // Only generate a test runner for root packages with tests.
         guard pifBuilder.delegate.isRootPackage else {
             return
@@ -1088,7 +1176,6 @@ extension PackagePIFProjectBuilder {
         settings[.PRODUCT_BUNDLE_IDENTIFIER] = "\(self.package.identity).\(name)"
             .spm_mangledToBundleIdentifier()
         settings[.SKIP_INSTALL] = "NO"
-        settings[.SWIFT_VERSION] = "5.0"
         // This should eventually be set universally for all package targets/products.
         settings[.LINKER_DRIVER] = "swiftc"
 
@@ -1126,11 +1213,22 @@ extension PackagePIFProjectBuilder {
             linkProduct: true
         )
 
+        // Apply user-specified settings on the test target to the test runner. This is especially important
+        // of e.g. linker settings specify a linked library external to the package.
+        var debugSettings: ProjectModel.BuildSettings = settings
+        var releaseSettings: ProjectModel.BuildSettings = settings
+        let allBuildSettings = try unitTestModule.computeAllBuildSettings(observabilityScope: pifBuilder.observabilityScope, forRemotePackage: pifBuilder.delegate.isRemote)
+        allBuildSettings.apply(to: &debugSettings, for: .debug)
+        allBuildSettings.apply(to: &releaseSettings, for: .release)
+
+        debugSettings[.SWIFT_VERSION] = "5.0"
+        releaseSettings[.SWIFT_VERSION] = "5.0"
+
         self.project[keyPath: testRunnerTargetKeyPath].common.addBuildConfig { id in
             BuildConfig(
                 id: id,
                 name: "Debug",
-                settings: settings,
+                settings: debugSettings,
                 impartedBuildSettings: impartedSettings
             )
         }
@@ -1138,7 +1236,7 @@ extension PackagePIFProjectBuilder {
             BuildConfig(
                 id: id,
                 name: "Release",
-                settings: settings,
+                settings: releaseSettings,
                 impartedBuildSettings: impartedSettings
             )
         }

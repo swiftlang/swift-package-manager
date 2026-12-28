@@ -11,6 +11,7 @@
 //===----------------------------------------------------------------------===//
 
 import Foundation
+import struct TSCBasic.OrderedSet
 import TSCUtility
 
 import struct Basics.AbsolutePath
@@ -22,6 +23,8 @@ import struct Basics.SourceControlURL
 import class PackageModel.Manifest
 import class PackageModel.Module
 import class PackageModel.BinaryModule
+import struct PackageModel.Platform
+import class PackageModel.PrebuiltTarget
 import enum PackageModel.PrebuiltsPlatform
 import class PackageModel.Product
 import class PackageModel.SystemLibraryModule
@@ -61,26 +64,27 @@ extension PackagePIFProjectBuilder {
         var buildSettings: ProjectModel.BuildSettings = self.package.underlying.packageBaseBuildSettings
 
         // Add the dependencies.
-        pluginModule.recursivelyTraverseDependencies { dependency in
+        var pluginTarget = self.project[keyPath: pluginTargetKeyPath]
+        let mainModuleProducts = self.package.products.filter(\.isMainModuleProduct)
+        pluginModule.recursivelyTraverseTransitiveLinkageDependencies(
+            includeDependenciesOfMacros: [],
+            toolsVersion: self.package.manifest.toolsVersion
+        ) { dependency, dependencyPlatformFilters in
             switch dependency {
-            case .module(let moduleDependency, let packageConditions):
+            case .module(let moduleDependency, _):
                 // This assertion is temporarily disabled since we may see targets from
                 // _other_ packages, but this should be resolved; see rdar://95467710.
                 /* assert(moduleDependency.packageName == self.package.name) */
-
-                let dependencyPlatformFilters = packageConditions
-                    .toPlatformFilter(toolsVersion: self.package.manifest.toolsVersion)
 
                 switch moduleDependency.type {
                 case .executable, .snippet:
                     // For executable targets, add a build time dependency on the product.
                     // FIXME: Maybe we should we do this at the libSwiftPM level.
-                    let moduleProducts = self.package.products.filter(\.isMainModuleProduct)
                     let productDependency = moduleDependency
-                        .productRepresentingDependencyOfBuildPlugin(in: moduleProducts)
+                        .productRepresentingDependencyOfBuildPlugin(in: mainModuleProducts)
 
                     if let productDependency {
-                        self.project[keyPath: pluginTargetKeyPath].common.addDependency(
+                        pluginTarget.common.addDependency(
                             on: productDependency.pifTargetGUID,
                             platformFilters: dependencyPlatformFilters
                         )
@@ -93,16 +97,17 @@ extension PackagePIFProjectBuilder {
                         )
                     }
 
-                case .library, .systemModule, .test, .binary, .plugin, .macro:
+                case .library, .systemModule, .test, .binary, .plugin, .macro, .prebuilt:
                     let dependencyGUID = moduleDependency.pifTargetGUID
-                    self.project[keyPath: pluginTargetKeyPath].common.addDependency(
+                    pluginTarget.common.addDependency(
                         on: dependencyGUID,
                         platformFilters: dependencyPlatformFilters
                     )
                     log(.debug, indent: 1, "Added dependency on target '\(dependencyGUID)'")
+
                 }
 
-            case .product(let productDependency, let packageConditions):
+            case .product(let productDependency, _):
                 // Do not add a dependency for binary-only executable products since they are not part of the build.
                 if productDependency.isBinaryOnlyExecutableProduct {
                     break
@@ -113,10 +118,8 @@ extension PackagePIFProjectBuilder {
                     buildSettings: &buildSettings
                 ) {
                     let dependencyGUID = productDependency.pifTargetGUID
-                    let dependencyPlatformFilters = packageConditions
-                        .toPlatformFilter(toolsVersion: self.package.manifest.toolsVersion)
 
-                    self.project[keyPath: pluginTargetKeyPath].common.addDependency(
+                    pluginTarget.common.addDependency(
                         on: dependencyGUID,
                         platformFilters: dependencyPlatformFilters
                     )
@@ -128,12 +131,13 @@ extension PackagePIFProjectBuilder {
         // Any dependencies of plugin targets need to be built for the host.
         buildSettings[.SUPPORTED_PLATFORMS] = ["$(HOST_PLATFORM)"]
 
-        self.project[keyPath: pluginTargetKeyPath].common.addBuildConfig { id in
+        pluginTarget.common.addBuildConfig { id in
             BuildConfig(id: id, name: "Debug", settings: buildSettings)
         }
-        self.project[keyPath: pluginTargetKeyPath].common.addBuildConfig { id in
+        pluginTarget.common.addBuildConfig { id in
             BuildConfig(id: id, name: "Release", settings: buildSettings)
         }
+        self.project[keyPath: pluginTargetKeyPath] = pluginTarget
 
         let pluginModuleMetadata = PackagePIFBuilder.ModuleOrProduct(
             type: .plugin,
@@ -254,6 +258,108 @@ extension PackagePIFProjectBuilder {
         return FileReference(id: id, path: binaryModule.artifactPath.pathString, fileType: fileTypeIdentifier)
     }
 
+    /// Configures module map settings for a Swift-only or mixed-source source target.
+    func configureSwiftTargetModuleMap(
+        for sourceModule: PackageGraph.ResolvedModule,
+        targetSuffix: TargetSuffix?,
+        settings: inout BuildSettings,
+        impartedSettings: inout BuildSettings
+    ) throws -> (contents: String?, path: String?) {
+        // The generated header should be adjacent to the generated module map.
+        settings[.SWIFT_OBJC_INTERFACE_HEADER_DIR] = "$(GENERATED_MODULEMAP_DIR)"
+        settings[.SWIFT_OBJC_INTERFACE_HEADER_NAME] = "\(sourceModule.name)-Swift.h"
+
+        // Ensure the generated module map of the testable variant of an executable/macro does not conflict with the
+        // primary copy.
+        let moduleMapSuffix: TargetSuffix? = targetSuffix == .testable ? targetSuffix : nil
+        let moduleMapFileName = "\(sourceModule.name)\(moduleMapSuffix.uniqueDescription(forName: sourceModule.name)).modulemap"
+        let generatedModuleMapPath = try RelativePath(
+            validating: "$(GENERATED_MODULEMAP_DIR)/\(moduleMapFileName)"
+        ).pathString
+
+        var cUmbrellaDeclaration: String? = nil
+        switch sourceModule.moduleMapType {
+        case .umbrellaHeader(let path):
+            log(.debug, "\(package.name).\(sourceModule.name) generated umbrella header")
+            cUmbrellaDeclaration = "umbrella header \"\(path.escapedPathString)\""
+        case .umbrellaDirectory(let path):
+            log(.debug, "\(package.name).\(sourceModule.name) generated umbrella directory")
+            cUmbrellaDeclaration = "umbrella \"\(path.escapedPathString)\""
+        case .custom(let customModuleMapPath):
+            let customModuleMapPathString = customModuleMapPath.pathString
+            settings[.OTHER_SWIFT_FLAGS].lazilyInitializeAndMutate(initialValue: ["$(inherited)"]) {
+                $0.append(contentsOf: [
+                    "-import-underlying-module",
+                    "-Xcc", "-fmodule-map-file=\(customModuleMapPathString)",
+                ])
+            }
+            self.impartModuleMap(at: customModuleMapPathString, to: &impartedSettings)
+            return (nil, customModuleMapPathString)
+        case nil, .some(.none):
+            break
+        }
+
+        let moduleMapFileContents: String
+        if let cUmbrellaDeclaration {
+            // If the target has a public C interface, set the top-level module map contents and allow
+            // Swift Build to inject the submodule for the generated header.
+            settings[.SWIFT_INSTALL_OBJC_HEADER] = "YES"
+            // Opt into Swift Build extending these provided module map contents (the underlying C
+            // module) with the generated `.Swift` submodule, forming a single mixed-language module.
+            settings[.SWIFT_EXTEND_MODULEMAP_FILE_CONTENTS] = "YES"
+            moduleMapFileContents = """
+            module \(sourceModule.c99name) {
+            \(cUmbrellaDeclaration)
+            export *
+            }
+            """
+            // The target must be able to load its own underlying Clang module when compiling Swift sources.
+            settings[.OTHER_SWIFT_FLAGS].lazilyInitializeAndMutate(initialValue: ["$(inherited)"]) {
+                $0.append(contentsOf: ["-Xcc", "-fmodule-map-file=\(generatedModuleMapPath)"])
+            }
+        } else {
+            // In a target with no public C interface, only the generated header is exposed via the Clang module.
+            moduleMapFileContents = """
+            module \(sourceModule.c99name) {
+            header "\(sourceModule.name)-Swift.h"
+            export *
+            }
+            """
+        }
+
+        if let includeDirAbsolutePath = sourceModule.includeDirAbsolutePath {
+            settings[.GENERATED_HEADER_UNDERLYING_MODULE_INCLUDE_BASE] =
+                includeDirAbsolutePath.pathString
+        }
+
+        self.impartModuleMap(at: generatedModuleMapPath, to: &impartedSettings)
+
+        return (moduleMapFileContents, generatedModuleMapPath)
+    }
+
+    private func impartModuleMap(at moduleMapPath: String, to impartedSettings: inout BuildSettings) {
+        // Impart the module map to Clang clients.
+        impartedSettings[.OTHER_CFLAGS].lazilyInitializeAndMutate(initialValue: ["$(inherited)"]) {
+            $0.append("-fmodule-map-file=\(moduleMapPath)")
+        }
+
+        // Whether to impart the module map to Swift dependents in addition to Clang dependents.
+        // Previously, SwiftPM would only impart the module map for the Swift-generated header on the clang
+        // compiles of transitive dependencies. This prevented use of generated C/ObjC interfaces in the API
+        // of a Clang target imported by Swift. For example, if:
+        // - TargetA is Swift-only and produces a generated header exposing type Foo
+        // - TargetB is Clang-only and exposes a function bar which returns a value of type Foo
+        // - TargetC is Swift-only and calls bar
+        // then TargetA must impart settings on TargetC allowing it to load the underlying Clang module of TargetA. When
+        // using a new enough tools version, we impart settings such that this now works.
+        let impartsModuleMapToSwiftClients = self.package.manifest.toolsVersion >= .v6_5
+        if impartsModuleMapToSwiftClients {
+            impartedSettings[.OTHER_SWIFT_FLAGS].lazilyInitializeAndMutate(initialValue: ["$(inherited)"]) {
+                $0.append(contentsOf: ["-Xcc", "-fmodule-map-file=\(moduleMapPath)"])
+            }
+        }
+    }
+
     /// Constructs a *PIF target* for building a *module* as a particular type.
     /// An optional target identifier suffix is passed when building variants of a target.
     @discardableResult
@@ -267,6 +373,7 @@ extension PackagePIFProjectBuilder {
         precondition(sourceModule.isSourceModule)
 
         let productType: ProjectModel.Target.ProductType
+        var productName = "$(EXECUTABLE_NAME)"
 
         switch desiredModuleType {
         case .dynamicLibrary:
@@ -274,6 +381,7 @@ extension PackagePIFProjectBuilder {
             if pifBuilder.createDylibForDynamicProducts {
                 productType = .dynamicLibrary
             } else {
+                productName = "$(WRAPPER_NAME)"
                 productType = .framework
             }
 
@@ -303,7 +411,7 @@ extension PackagePIFProjectBuilder {
                 id: sourceModule.pifTargetGUID(suffix: targetSuffix),
                 productType: productType,
                 name: sourceModule.name,
-                productName: "$(EXECUTABLE_NAME)",
+                productName: productName,
                 approvedByUser: approvedByUser
             )
         }
@@ -334,7 +442,7 @@ extension PackagePIFProjectBuilder {
             let (result, resourceBundle) = try addResourceBundle(
                 for: sourceModule,
                 targetKeyPath: sourceModuleTargetKeyPath,
-                generatedResourceFiles: generatedFiles.resources.keys.map(\.pathString)
+                generatedResourceFiles: generatedFiles.sortedResourcePaths.map(\.pathString)
             )
             if let resourceBundle { self.builtModulesAndProducts.append(resourceBundle) }
 
@@ -372,7 +480,7 @@ extension PackagePIFProjectBuilder {
                 sourceModuleTargetKeyPath: sourceModuleTargetKeyPath,
                 resourceBundleTargetKeyPath: resourceBundleTargetKeyPath,
                 sourceFilePaths: generatedFiles.sources.map(\.self),
-                resourceFilePaths: generatedFiles.resources.keys.map(\.pathString)
+                resourceFilePaths: generatedFiles.sortedResourcePaths.map(\.pathString)
             )
         }
 
@@ -385,9 +493,6 @@ extension PackagePIFProjectBuilder {
         // Ensure the intermediates for this target don't clash with the intermediates of a target representing a package product with the same name
         settings[.TARGET_TEMP_DIR_SUFFIX] = "-t"
 
-        if sourceModule.platformConstraint == .host {
-            settings[.SUPPORTED_PLATFORMS] = ["$(HOST_PLATFORM)"]
-        }
         if shouldGenerateBundleAccessor {
             settings[.GENERATE_RESOURCE_ACCESSORS] = "YES"
         }
@@ -399,21 +504,13 @@ extension PackagePIFProjectBuilder {
         let moduleMapFileContents: String?
         let moduleMapPath: String?
 
-        if sourceModule.usesSwift && desiredModuleType != .macro {
-            // Generate ObjC compatibility header for Swift library targets.
-            settings[.SWIFT_OBJC_INTERFACE_HEADER_DIR] = "$(GENERATED_MODULEMAP_DIR)"
-            settings[.SWIFT_OBJC_INTERFACE_HEADER_NAME] = "\(sourceModule.name)-Swift.h"
-
-            moduleMapFileContents = """
-            module \(sourceModule.c99name) {
-            header "\(sourceModule.name)-Swift.h"
-            export *
-            }
-            """
-            let generatedModuleMapPath = try RelativePath(validating:"$(GENERATED_MODULEMAP_DIR)/\(sourceModule.name).modulemap").pathString
-            moduleMapPath = generatedModuleMapPath
-            // We only need to impart this to C clients.
-            impartedSettings[.OTHER_CFLAGS] = ["-fmodule-map-file=\(generatedModuleMapPath)", "$(inherited)"]
+        if sourceModule.usesSwift {
+            (moduleMapFileContents, moduleMapPath) = try self.configureSwiftTargetModuleMap(
+                for: sourceModule,
+                targetSuffix: targetSuffix,
+                settings: &settings,
+                impartedSettings: &impartedSettings
+            )
         } else {
             // Otherwise, this is a C library module and we generate a modulemap if one is already not provided.
             if let pluginGeneratedModuleMapPath = generatedFiles.moduleMaps.first {
@@ -474,6 +571,13 @@ extension PackagePIFProjectBuilder {
             }
         }
 
+        // Module aliases apply to every variant of the module, including the dynamic library variant.
+        if let aliases = sourceModule.moduleAliases {
+            // Format each entry as "original_name=alias"
+            let list = aliases.map { $0.0 + "=" + $0.1 }
+            settings[.SWIFT_MODULE_ALIASES] = list.isEmpty ? nil : list
+        }
+
         if desiredModuleType == .dynamicLibrary {
             settings.configureDynamicSettings(
                 product: nil,
@@ -496,10 +600,19 @@ extension PackagePIFProjectBuilder {
 
             settings[.SWIFT_PACKAGE_NAME] = sourceModule.packageName
 
-            // On Windows, disable static linking mode when this module is a dependency of a dynamic library.
-            // This ensures the module is compiled correctly for linking into a dynamic library.
+            // On Windows, disable static linking mode when this module is a dependency of a dynamic library,
+            // or conditionally disable it when this module is a dependency of an automatic libray which can
+            // be promoted to dynamic. This ensures the module is compiled correctly for linking into a
+            // dynamic library.
             if self.modulesInDynamicLibraries.contains(sourceModule.name) {
                 settings[.SWIFT_COMPILE_FOR_STATIC_LINKING, .windows] = "NO"
+            }
+
+            if let promotableProductTargetIds = self.modulesInPromotableAutomaticLibraries[sourceModule.name] {
+                settings[
+                    .SWIFT_DISABLE_COMPILATION_FOR_STATIC_LINKING_WHEN_ANY_TARGET_IS_PROMOTED_TO_DYNAMIC,
+                    .windows
+                ] = promotableProductTargetIds.map(\.value).sorted()
             }
 
             // This entrypoint is only used for the testable variant of executable and macro targets. The primary PIF generation
@@ -523,12 +636,23 @@ extension PackagePIFProjectBuilder {
 
                 // on windows modules are libraries, so we need to add a search path so the linker finds them
                 impartedSettings[.LIBRARY_SEARCH_PATHS, .windows] = ["$(inherited)", "$(TARGET_BUILD_DIR)/ExecutableModules"]
-            }
 
-            if let aliases = sourceModule.moduleAliases {
-                // Format each entry as "original_name=alias"
-                let list = aliases.map { $0.0 + "=" + $0.1 }
-                settings[.SWIFT_MODULE_ALIASES] = list.isEmpty ? nil : list
+                // If the executable is promoted to a non-executable PIF product (e.g. a Swift Playgrounds
+                // application), the product target installs the Swift module itself, so suppress this testable
+                // variant's copy to avoid both writing BUILT_PRODUCTS_DIR/<module>.swiftmodule, which produces
+                // a build error of "Multiple commands produce...".
+                let productInstallsOwnModule = self.package.products.contains { product in
+                    guard product.isMainModuleProduct,
+                          product.mainModule?.name == sourceModule.name,
+                          [.executable, .snippet].contains(product.type) else {
+                        return false
+                    }
+                    let pifType = pifBuilder.delegate.customProductType(forExecutable: product.underlying) ?? .executable
+                    return pifType != .executable
+                }
+                if productInstallsOwnModule {
+                    settings[.SWIFT_INSTALL_MODULE] = "NO"
+                }
             }
 
             // We mark in the PIF that we are intentionally not offering a dynamic target here,
@@ -578,6 +702,13 @@ extension PackagePIFProjectBuilder {
             }
         }
 
+        // A mixed-language target's Objective-C sources may import its own Swift-generated header, which is emitted into `$(GENERATED_MODULEMAP_DIR)`.
+        if sourceModule.usesSwift && sourceModule.isMixedLanguageModule {
+            settings[.HEADER_SEARCH_PATHS].lazilyInitializeAndMutate(initialValue: ["$(inherited)"]) {
+                $0.append("$(GENERATED_MODULEMAP_DIR)")
+            }
+        }
+
         // Additional settings for the linker.
         let enableDuplicateLinkageCulling = UserDefaults.standard.bool(
             forKey: "IDESwiftPackagesEnableDuplicateLinkageCulling",
@@ -586,19 +717,7 @@ extension PackagePIFProjectBuilder {
         if enableDuplicateLinkageCulling {
             impartedSettings[.LD_WARN_DUPLICATE_LIBRARIES] = "NO"
         }
-        if sourceModule.isCxx {
-            for platform in ProjectModel.BuildSettings.Platform.allCases {
-                // darwin & freebsd
-                switch platform {
-                    case .macOS, .macCatalyst, .iOS, .watchOS, .tvOS, .xrOS, .driverKit, .freebsd:
-                        impartedSettings[.OTHER_LDFLAGS, platform] = ["-lc++", "$(inherited)"]
-                    case .android, .linux, .wasi, .openbsd:
-                        impartedSettings[.OTHER_LDFLAGS, platform] = ["-lstdc++", "$(inherited)"]
-                    case .windows, ._iOSDevice:
-                        break
-                }
-            }
-        }
+        self.addCxxStandardLibraryLinkSettings(for: sourceModule, to: &impartedSettings)
         // This should be only for dynamic targets, but that isn't possible today.
         // Improvement is tracked by rdar://77403529 (Only impart `PackageFrameworks` search paths to clients of dynamic
         // package targets and products).
@@ -618,14 +737,27 @@ extension PackagePIFProjectBuilder {
         // Create a group for the target's source files.
         //
         // For now we use an absolute path for it, but we should really make it be container-relative,
-        // since it's always inside the package directory. Resolve symbolic links otherwise there will
-        // be a mismatch between the paths that the index service is using for Swift Build queries,
-        // and what paths Swift Build uses in its build description; such a mismatch would result
-        // in the index service failing to get compiler arguments for source files of the target.
+        // since it's always inside the package directory.
+        //
+        // By default (for historical reasons) we resolve symbolic links,
+        // otherwise there will be a mismatch between the paths some indexing clients are using for
+        // Swift Build queries, and what paths Swift Build uses in its build description; such a
+        // mismatch would result in the index service failing to get compiler arguments for source
+        // files of the target.
+        //
+        // If a client is using `--experimental-skip-resolving-package-paths`, the path is used
+        // as-is.
+        //
+        // Ideally, we could get all known clients to use one mode or the other, but the migration story
+        // is tricky.
+        let sourceDirGroupPath =
+            pifBuilder.shouldPreserveSymlinks
+            ? sourceModule.sourceDirAbsolutePath
+            : (try! resolveSymlinks(sourceModule.sourceDirAbsolutePath))
         let targetSourceFileGroupKeyPath = self.project.mainGroup.addGroup { id in
             ProjectModel.Group(
                 id: id,
-                path: try! resolveSymlinks(sourceModule.sourceDirAbsolutePath).pathString,
+                path: sourceDirGroupPath.pathString,
                 pathBase: .absolute
             )
         }
@@ -639,11 +771,13 @@ extension PackagePIFProjectBuilder {
         //
         // Symlinks should be resolved externally.
         var indexableFileURLs: [SourceControlURL] = []
+        var sourceFileGroup = self.project.mainGroup[keyPath: targetSourceFileGroupKeyPath]
+        var moduleTargetForSources = self.project[keyPath: sourceModuleTargetKeyPath]
         for sourcePath in sourceModule.sourceFileRelativePaths {
-            let sourceFileRef = self.project.mainGroup[keyPath: targetSourceFileGroupKeyPath].addFileReference { id in
+            let sourceFileRef = sourceFileGroup.addFileReference { id in
                 FileReference(id: id, path: sourcePath.pathString, pathBase: .groupDir)
             }
-            self.project[keyPath: sourceModuleTargetKeyPath].addSourceFile { id in
+            moduleTargetForSources.addSourceFile { id in
                 BuildFile(id: id, fileRef: sourceFileRef)
             }
             indexableFileURLs.append(
@@ -656,19 +790,19 @@ extension PackagePIFProjectBuilder {
             indexableFileURLs.append(SourceControlURL(fileURLWithPath: resource.path))
         }
 
-        let headerFiles = Set(sourceModule.headerFileAbsolutePaths)
+        let headerFiles = OrderedSet(sourceModule.headerFileAbsolutePaths)
 
         // Add the header files with project visibility for the purpose of exposing them
         // for symbol graph generation. For non-swift API that will be done using TAPI and
         // a build setting to instruct it to use project visible header files. In the future
         // it may be possible to add public header files with public header visibility.
         for headerPath in headerFiles {
-            let headerFileRef = self.project.mainGroup[keyPath: targetSourceFileGroupKeyPath]
+            let headerFileRef = sourceFileGroup
                 .addFileReference { id in
                     FileReference(id: id, path: headerPath.pathString, pathBase: .absolute)
                 }
 
-            self.project[keyPath: sourceModuleTargetKeyPath].common.withHeadersBuildPhase { phase in
+            moduleTargetForSources.common.withHeadersBuildPhase { phase in
                 phase.common.addBuildFile { id in
                     BuildFile(id: id, fileRef: headerFileRef)
                     // headerVisibility: nil (omitted) = "project" visibility
@@ -680,14 +814,16 @@ extension PackagePIFProjectBuilder {
 
         // Add any additional source files emitted by custom build commands.
         for path in generatedFiles.sources {
-            let sourceFileRef = self.project.mainGroup[keyPath: targetSourceFileGroupKeyPath].addFileReference { id in
+            let sourceFileRef = sourceFileGroup.addFileReference { id in
                 FileReference(id: id, path: path.pathString, pathBase: .absolute)
             }
-            self.project[keyPath: sourceModuleTargetKeyPath].addSourceFile { id in
+            moduleTargetForSources.addSourceFile { id in
                 BuildFile(id: id, fileRef: sourceFileRef)
             }
             log(.debug, indent: 2, "Added generated source file '\(path)'")
         }
+        self.project.mainGroup[keyPath: targetSourceFileGroupKeyPath] = sourceFileGroup
+        self.project[keyPath: sourceModuleTargetKeyPath] = moduleTargetForSources
 
         if let resourceBundle = resourceBundleName {
             impartedSettings[.EMBED_PACKAGE_RESOURCE_BUNDLE_NAMES] = ["$(inherited)", resourceBundle]
@@ -726,25 +862,26 @@ extension PackagePIFProjectBuilder {
 
         // Handle the target's dependencies (but only link against them if needed).
         let shouldLinkProduct = (desiredModuleType == .dynamicLibrary) || (desiredModuleType == .macro)
-        sourceModule.recursivelyTraverseDependencies { dependency in
+        var moduleTarget = self.project[keyPath: sourceModuleTargetKeyPath]
+        let moduleMainProducts = self.package.products.filter(\.isMainModuleProduct)
+        sourceModule.recursivelyTraverseTransitiveLinkageDependencies(
+            includeDependenciesOfMacros: [],
+            toolsVersion: self.package.manifest.toolsVersion
+        ) { dependency, dependencyPlatformFilters in
             switch dependency {
-            case .module(let moduleDependency, let packageConditions):
+            case .module(let moduleDependency, _):
                 // This assertion is temporarily disabled since we may see targets from
                 // _other_ packages, but this should be resolved; see rdar://95467710.
                 /* assert(moduleDependency.packageName == self.package.name) */
-
-                let dependencyPlatformFilters = packageConditions
-                    .toPlatformFilter(toolsVersion: self.package.manifest.toolsVersion)
 
                 switch moduleDependency.type {
                 case .executable, .snippet:
                     // Always depend on product of executable targets (if available).
                     // FIXME: Maybe we should we do this at the libSwiftPM level.
-                    let moduleMainProducts = self.package.products.filter(\.isMainModuleProduct)
                     if let product = moduleDependency
                         .productRepresentingDependencyOfBuildPlugin(in: moduleMainProducts)
                     {
-                        self.project[keyPath: sourceModuleTargetKeyPath].common.addDependency(
+                        moduleTarget.common.addDependency(
                             on: product.pifTargetGUID,
                             platformFilters: dependencyPlatformFilters,
                             linkProduct: false
@@ -767,7 +904,7 @@ extension PackagePIFProjectBuilder {
                         return Self.createBinaryModuleFileReference(binaryModule, id: id)
                     }
                     if shouldLinkProduct {
-                        self.project[keyPath: sourceModuleTargetKeyPath].addLibrary { id in
+                        moduleTarget.addLibrary { id in
                             BuildFile(
                                 id: id,
                                 fileRef: binaryReference,
@@ -779,7 +916,7 @@ extension PackagePIFProjectBuilder {
                     } else {
                         // If we are producing a single ".o", don't link binaries since they
                         // could be static which would cause them to become part of the ".o".
-                        self.project[keyPath: sourceModuleTargetKeyPath].addResourceFile { id in
+                        moduleTarget.addResourceFile { id in
                             BuildFile(
                                 id: id,
                                 fileRef: binaryReference,
@@ -791,15 +928,15 @@ extension PackagePIFProjectBuilder {
 
                 case .plugin:
                     let dependencyGUID = moduleDependency.pifTargetGUID
-                    self.project[keyPath: sourceModuleTargetKeyPath].common.addDependency(
+                    moduleTarget.common.addDependency(
                         on: dependencyGUID,
                         platformFilters: dependencyPlatformFilters,
                         linkProduct: false
                     )
                     log(.debug, indent: 1, "Added use of plugin target '\(dependencyGUID)'")
 
-                case .library, .test, .macro, .systemModule:
-                    self.project[keyPath: sourceModuleTargetKeyPath].common.addDependency(
+                case .library, .test, .macro, .systemModule, .prebuilt:
+                    moduleTarget.common.addDependency(
                         on: moduleDependency.pifTargetGUID,
                         platformFilters: dependencyPlatformFilters,
                         linkProduct: shouldLinkProduct
@@ -811,7 +948,7 @@ extension PackagePIFProjectBuilder {
                     )
                 }
 
-            case .product(let productDependency, let packageConditions):
+            case .product(let productDependency, _):
                 // Do not add a dependency for binary-only executable products since they are not part of the build.
                 if productDependency.isBinaryOnlyExecutableProduct {
                     return
@@ -821,11 +958,9 @@ extension PackagePIFProjectBuilder {
                     product: productDependency.underlying,
                     buildSettings: &settings
                 ) {
-                    let dependencyPlatformFilters = packageConditions
-                        .toPlatformFilter(toolsVersion: self.package.manifest.toolsVersion)
                     let shouldLinkProduct = shouldLinkProduct && productDependency.isLinkable
 
-                    self.project[keyPath: sourceModuleTargetKeyPath].common.addDependency(
+                    moduleTarget.common.addDependency(
                         on: productDependency.pifTargetGUID,
                         platformFilters: dependencyPlatformFilters,
                         linkProduct: shouldLinkProduct
@@ -838,6 +973,7 @@ extension PackagePIFProjectBuilder {
                 }
             }
         }
+        self.project[keyPath: sourceModuleTargetKeyPath] = moduleTarget
 
         // Custom source module build settings, if any.
         pifBuilder.delegate.configureSourceModuleBuildSettings(sourceModule: sourceModule, settings: &settings)
@@ -850,14 +986,11 @@ extension PackagePIFProjectBuilder {
         var debugSettings = settings
         var releaseSettings = settings
 
-        let allBuildSettings = sourceModule.computeAllBuildSettings(observabilityScope: pifBuilder.observabilityScope, forRemotePackage: pifBuilder.delegate.isRemote)
+        let allBuildSettings = try sourceModule.computeAllBuildSettings(observabilityScope: pifBuilder.observabilityScope, forRemotePackage: pifBuilder.delegate.isRemote)
 
         // Apply target-specific build settings defined in the manifest.
         allBuildSettings.apply(to: &debugSettings, for: .debug)
         allBuildSettings.apply(to: &releaseSettings, for: .release)
-
-        // Apply imparted settings
-        allBuildSettings.applyImparted(to: &impartedSettings)
 
         // Set the **imparted** settings, which are ones that clients (both direct and indirect ones) use.
         // For instance, given targets A, B, C with the following dependency graph:
@@ -880,8 +1013,14 @@ extension PackagePIFProjectBuilder {
             rpaths.append("$(BUILT_PRODUCTS_DIR)/PackageFrameworks")
             impartedDebugSettings[.LD_RUNPATH_SEARCH_PATHS] = rpaths + ["$(inherited)"]
         }
+        var impartedReleaseSettings = impartedSettings
 
-        self.project[keyPath: sourceModuleTargetKeyPath].common.addBuildConfig { id in
+        // Apply the imparted settings declared in the manifest, which may differ per configuration.
+        allBuildSettings.applyImparted(to: &impartedDebugSettings, for: .debug)
+        allBuildSettings.applyImparted(to: &impartedReleaseSettings, for: .release)
+
+        var moduleTargetForConfigs = self.project[keyPath: sourceModuleTargetKeyPath]
+        moduleTargetForConfigs.common.addBuildConfig { id in
             BuildConfig(
                 id: id,
                 name: "Debug",
@@ -889,14 +1028,15 @@ extension PackagePIFProjectBuilder {
                 impartedBuildSettings: impartedDebugSettings
             )
         }
-        self.project[keyPath: sourceModuleTargetKeyPath].common.addBuildConfig { id in
+        moduleTargetForConfigs.common.addBuildConfig { id in
             BuildConfig(
                 id: id,
                 name: "Release",
                 settings: releaseSettings,
-                impartedBuildSettings: impartedSettings
+                impartedBuildSettings: impartedReleaseSettings
             )
         }
+        self.project[keyPath: sourceModuleTargetKeyPath] = moduleTargetForConfigs
 
         // Collect linked binaries.
         let linkedPackageBinaries: [PackagePIFBuilder.LinkedPackageBinary] = sourceModule.dependencies.compactMap {
@@ -911,13 +1051,22 @@ extension PackagePIFProjectBuilder {
             .module
         }
 
+        // The input files of any build tool plugin commands (which may live outside the target
+        // directory).
+        let buildToolPluginInputs = Set(
+            (pifBuilder.buildToolPluginResultsByTargetName[sourceModule.name] ?? [])
+                .flatMap(\.buildCommands)
+                .flatMap(\.inputPaths)
+        )
+
         let moduleOrProduct = PackagePIFBuilder.ModuleOrProduct(
             type: productOrModuleType,
             name: sourceModule.name,
             moduleName: sourceModule.c99name,
             pifTarget: .target(self.project[keyPath: sourceModuleTargetKeyPath]),
             indexableFileURLs: indexableFileURLs,
-            headerFiles: headerFiles,
+            headerFiles: Set(headerFiles.contents),
+            buildToolPluginInputs: buildToolPluginInputs,
             doccCatalogs: doccCatalogs,
             linkedPackageBinaries: linkedPackageBinaries,
             swiftLanguageVersion: sourceModule.packageSwiftLanguageVersion(manifest: packageManifest),
@@ -927,6 +1076,29 @@ extension PackagePIFProjectBuilder {
         )
 
         return (moduleOrProduct, resourceBundleName)
+    }
+
+    func addCxxStandardLibraryLinkSettings(
+        for module: ResolvedModule,
+        to settings: inout ProjectModel.BuildSettings
+    ) {
+        guard module.isCxx else { return }
+
+        for platform in ProjectModel.BuildSettings.Platform.allCases {
+            let standardLibraryFlag: String
+            switch platform {
+                case .macOS, .macCatalyst, .iOS, .watchOS, .tvOS, .xrOS, .driverKit, .freebsd:
+                    // darwin & freebsd
+                    standardLibraryFlag = "-lc++"
+                case .android, .linux, .wasi, .openbsd:
+                    standardLibraryFlag = "-lstdc++"
+                case .windows, ._iOSDevice:
+                    continue
+            }
+            settings[.OTHER_LDFLAGS, platform].lazilyInitializeAndMutate(initialValue: ["$(inherited)"]) {
+                $0.append(standardLibraryFlag)
+            }
+        }
     }
 
     private func applyPackageCompatibilityWorkarounds(for sourceModule: ResolvedModule, to settings: inout BuildSettings) {
@@ -1013,5 +1185,88 @@ extension PackagePIFProjectBuilder {
             toolsVersion: pifBuilder.packageManifest.toolsVersion
         )
         self.builtModulesAndProducts.append(systemModule)
+    }
+
+    mutating func makePrebuiltTarget(_ resolvedPrebuilt: PackageGraph.ResolvedModule) throws {
+        guard let prebuiltTarget = resolvedPrebuilt.underlying as? PrebuiltTarget else {
+            fatalError("Not a prebuilt target")
+        }
+
+        guard let host = PackageModel.Platform.prebuiltsHost else {
+            fatalError("Host platform is nil")
+        }
+
+        let prebuiltTargetKeyPath = try self.project.addAggregateTarget { _ in
+            ProjectModel.AggregateTarget(
+                id: resolvedPrebuilt.pifTargetGUID,
+                name: resolvedPrebuilt.name
+            )
+        }
+        do {
+            let prebuiltLibraryTarget = self.project[keyPath: prebuiltTargetKeyPath]
+            log(
+                .debug,
+                "Created aggregate target '\(prebuiltLibraryTarget.id)' with name '\(prebuiltLibraryTarget.name)'"
+            )
+        }
+
+        let allBuildSettings = try resolvedPrebuilt.computeAllBuildSettings(observabilityScope: pifBuilder.observabilityScope, forRemotePackage: pifBuilder.delegate.isRemote)
+
+        let buildSettings = self.package.underlying.packageBaseBuildSettings
+        var debugSettings = buildSettings
+        var releaseSettings = buildSettings
+        let impartedSettings = BuildSettings()
+        var debugImpartedSettings = impartedSettings
+        var releaseImpartedSettings = impartedSettings
+
+        allBuildSettings.apply(to: &debugSettings, for: .debug)
+        allBuildSettings.apply(to: &releaseSettings, for: .release)
+        allBuildSettings.applyImparted(to: &debugImpartedSettings, for: .debug)
+        allBuildSettings.applyImparted(to: &releaseImpartedSettings, for: .release)
+
+        self.project[keyPath: prebuiltTargetKeyPath].common.addBuildConfig { id in
+            BuildConfig(id: id, name: "Debug", settings: debugSettings, impartedBuildSettings: debugImpartedSettings)
+        }
+        self.project[keyPath: prebuiltTargetKeyPath].common.addBuildConfig { id in
+            BuildConfig(id: id, name: "Release", settings: releaseSettings, impartedBuildSettings: releaseImpartedSettings)
+        }
+
+        // Add in the copy of the library file to the product dir
+        let lib: String
+        if host == .windows {
+            lib = "\(prebuiltTarget.prebuilt.libraryName).lib"
+        } else {
+            lib = "lib\(prebuiltTarget.prebuilt.libraryName).a"
+        }
+        let libFile = prebuiltTarget.path.appending("lib").appending(lib)
+
+        let fileRef = self.binaryGroup.addFileReference { id in
+            FileReference(id: id, path: libFile.pathString)
+        }
+
+        self.project[keyPath: prebuiltTargetKeyPath].common.addCopyFilesBuildPhase { id in
+            var phase = ProjectModel.CopyFilesBuildPhase(common: .init(id: id), destinationSubfolder: .builtProductsDir)
+
+            phase.common.addBuildFile { id in
+                BuildFile(id: id, fileRef: fileRef)
+            }
+
+            return phase
+        }
+
+        let prebuiltPIFTarget = PackagePIFBuilder.ModuleOrProduct(
+            type: .module,
+            name: resolvedPrebuilt.name,
+            moduleName: nil,
+            pifTarget: .aggregate(self.project[keyPath: prebuiltTargetKeyPath]),
+            indexableFileURLs: [],
+            headerFiles: [],
+            linkedPackageBinaries: [],
+            swiftLanguageVersion: nil,
+            declaredPlatforms: self.declaredPlatforms,
+            deploymentTargets: self.deploymentTargets,
+            toolsVersion: pifBuilder.packageManifest.toolsVersion
+        )
+        self.builtModulesAndProducts.append(prebuiltPIFTarget)
     }
 }

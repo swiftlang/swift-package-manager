@@ -10,7 +10,7 @@
 //
 //===----------------------------------------------------------------------===//
 
-import Foundation
+public import Foundation
 
 enum TemplateError: Error, Equatable {
     case unexpectedArguments([String])

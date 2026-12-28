@@ -2389,6 +2389,77 @@ struct ModulesGraphTests {
         }
     }
 
+    @Test
+    func isInRootPackagesHonoursConditionsPerBuildEnvironment() throws {
+        let fs = InMemoryFileSystem(
+            emptyFiles:
+                "/Foo/Sources/Foo/source.swift",
+            "/Foo/Sources/Bar/source.swift",
+            "/Foo/Sources/Baz/source.swift",
+            "/Foo/Sources/Qux/source.swift",
+            "/Biz/Sources/Biz/source.swift"
+        )
+
+        let observability = ObservabilitySystem.makeForTesting()
+        let graph = try loadModulesGraph(
+            fileSystem: fs,
+            manifests: [
+                Manifest.createRootManifest(
+                    displayName: "Foo",
+                    path: "/Foo",
+                    dependencies: [
+                        .fileSystem(path: "/Biz"),
+                    ],
+                    targets: [
+                        TargetDescription(name: "Foo", dependencies: [
+                            .target(name: "Bar", condition: PackageConditionDescription(platformNames: ["linux"], config: nil)),
+                            .target(name: "Baz", condition: PackageConditionDescription(platformNames: [], config: "debug")),
+                            .product(name: "Biz", package: "Biz"),
+                        ]),
+                        TargetDescription(name: "Bar"),
+                        TargetDescription(name: "Baz"),
+                        TargetDescription(name: "Qux", dependencies: ["Baz"]),
+                    ],
+                    traits: []
+                ),
+                Manifest.createLocalSourceControlManifest(
+                    displayName: "Biz",
+                    path: "/Biz",
+                    products: [
+                        ProductDescription(name: "Biz", type: .library(.automatic), targets: ["Biz"]),
+                    ],
+                    targets: [
+                        TargetDescription(name: "Biz"),
+                    ]
+                ),
+            ],
+            observabilityScope: observability.topScope
+        )
+        expectNoDiagnostics(observability.diagnostics)
+
+        func module(_ name: String) throws -> ResolvedModule {
+            try #require(graph.module(for: name))
+        }
+        let linuxDebug = BuildEnvironment(platform: .linux, configuration: .debug)
+        let macOSDebug = BuildEnvironment(platform: .macOS, configuration: .debug)
+        let macOSRelease = BuildEnvironment(platform: .macOS, configuration: .release)
+        let expected: [(BuildEnvironment, [String: Bool])] = [
+            (linuxDebug, ["Foo": true, "Bar": true, "Baz": true, "Qux": true, "Biz": false]),
+            (macOSDebug, ["Foo": true, "Bar": false, "Baz": true, "Qux": true, "Biz": false]),
+            (macOSRelease, ["Foo": true, "Bar": false, "Baz": false, "Qux": true, "Biz": false]),
+        ]
+
+        let copy = graph
+        for _ in 0..<2 {
+            for (environment, modules) in expected + expected.reversed() {
+                for (name, isRoot) in modules {
+                    #expect(graph.isInRootPackages(try module(name), satisfying: environment) == isRoot, "\(name) in \(environment)")
+                    #expect(copy.isInRootPackages(try module(name), satisfying: environment) == isRoot, "\(name) in \(environment) (copy)")
+                }
+            }
+        }
+    }
+
     @Test(
         .requiresTargetBasedDependencyResolution,
     )
@@ -3248,24 +3319,25 @@ struct ModulesGraphTests {
 
         let defaultDerivedPlatforms = [
             "linux": "0.0",
-            "macos": "10.13",
-            "maccatalyst": "13.0",
-            "ios": "12.0",
-            "tvos": "12.0",
-            "driverkit": "19.0",
-            "watchos": "4.0",
+            "macos": "12.0",
+            "maccatalyst": "15.0",
+            "ios": "15.0",
+            "tvos": "15.0",
+            "driverkit": "21.0",
+            "watchos": "9.0",
             "visionos": "1.0",
             "android": "0.0",
             "windows": "0.0",
             "wasi": "0.0",
             "openbsd": "0.0",
+            "freebsd": "0.0",
         ]
 
         let customXCTestMinimumDeploymentTargets = [
-            PackageModel.Platform.macOS: PlatformVersion("10.15"),
-            PackageModel.Platform.iOS: PlatformVersion("12.0"),
-            PackageModel.Platform.tvOS: PlatformVersion("12.0"),
-            PackageModel.Platform.watchOS: PlatformVersion("4.0"),
+            PackageModel.Platform.macOS: PlatformVersion("14.0"),
+            PackageModel.Platform.iOS: PlatformVersion("15.0"),
+            PackageModel.Platform.tvOS: PlatformVersion("15.0"),
+            PackageModel.Platform.watchOS: PlatformVersion("9.0"),
             PackageModel.Platform.visionOS: PlatformVersion("1.0"),
         ]
 
@@ -3283,7 +3355,7 @@ struct ModulesGraphTests {
             let manifest = try Manifest.createRootManifest(
                 displayName: "pkg",
                 platforms: [
-                    PlatformDescription(name: "macos", version: "10.14", options: ["option1"]),
+                    PlatformDescription(name: "macos", version: "13.0", options: ["option1"]),
                 ],
                 products: [
                     ProductDescription(name: "foo", type: .library(.automatic), targets: ["foo"]),
@@ -3318,7 +3390,7 @@ struct ModulesGraphTests {
 
             try PackageGraphTester(graph) { result in
                 let expectedDeclaredPlatforms = [
-                    "macos": "10.14",
+                    "macos": "13.0",
                 ]
 
                 // default platforms will be auto-added during package build
@@ -3389,8 +3461,8 @@ struct ModulesGraphTests {
             let manifest = try Manifest.createRootManifest(
                 displayName: "pkg",
                 platforms: [
-                    PlatformDescription(name: "macos", version: "10.14"),
-                    PlatformDescription(name: "tvos", version: "12.0"),
+                    PlatformDescription(name: "macos", version: "13.0"),
+                    PlatformDescription(name: "tvos", version: "16.0"),
                 ],
                 products: [
                     ProductDescription(name: "foo", type: .library(.automatic), targets: ["foo"]),
@@ -3414,8 +3486,8 @@ struct ModulesGraphTests {
 
             try PackageGraphTester(graph) { result in
                 let expectedDeclaredPlatforms = [
-                    "macos": "10.14",
-                    "tvos": "12.0",
+                    "macos": "13.0",
+                    "tvos": "16.0",
                 ]
 
                 // default platforms will be auto-added during package build
@@ -3520,17 +3592,18 @@ struct ModulesGraphTests {
 
         let defaultDerivedPlatforms = [
             "linux": "0.0",
-            "macos": "10.13",
-            "maccatalyst": "13.0",
-            "ios": "12.0",
-            "tvos": "12.0",
-            "driverkit": "19.0",
-            "watchos": "4.0",
+            "macos": "12.0",
+            "maccatalyst": "15.0",
+            "ios": "15.0",
+            "tvos": "15.0",
+            "driverkit": "21.0",
+            "watchos": "9.0",
             "visionos": "1.0",
             "android": "0.0",
             "windows": "0.0",
             "wasi": "0.0",
             "openbsd": "0.0",
+            "freebsd": "0.0",
         ]
 
         do {

@@ -10,11 +10,12 @@
 //
 //===----------------------------------------------------------------------===//
 
-import enum PackageModel.ProductFilter
-import struct PackageModel.PackageReference
+public import enum PackageModel.ProductFilter
+public import struct PackageModel.PackageReference
 
 public struct DependencyResolverBinding {
     public let package: PackageReference
     public let boundVersion: BoundVersion
     public let products: ProductFilter
+    public let traits: Set<String>
 }

@@ -59,7 +59,7 @@ struct TemplateTests {
                 try await withTaskLocalWorkingDirectory(tempDir) {
                     let options = try GlobalOptions.parse([])
 
-                    let tool = try SwiftCommandState.makeMockState(options: options)
+                    let tool = try SwiftCommandState.makeMockState(options: options, hostTriple: hostTriple)
 
                     guard let cwd = tool.fileSystem.currentWorkingDirectory else {
                         Issue.record("Could not find working directory")
@@ -231,7 +231,7 @@ struct TemplateTests {
                 try await withTaskLocalWorkingDirectory(tempDir) {
                     let options = try GlobalOptions.parse([])
 
-                    let tool = try SwiftCommandState.makeMockState(options: options)
+                    let tool = try SwiftCommandState.makeMockState(options: options, hostTriple: hostTriple)
 
                     let lowerBoundVersion = Version(stringLiteral: "1.2.0")
                     let higherBoundVersion = Version(stringLiteral: "3.0.0")
@@ -416,7 +416,7 @@ struct TemplateTests {
                 try await withTaskLocalWorkingDirectory(tempDir) {
                     let options = try GlobalOptions.parse([])
 
-                    let tool = try SwiftCommandState.makeMockState(options: options)
+                    let tool = try SwiftCommandState.makeMockState(options: options, hostTriple: hostTriple)
 
                     let lowerBoundVersion = Version(stringLiteral: "1.2.0")
                     let higherBoundVersion = Version(stringLiteral: "3.0.0")
@@ -749,7 +749,7 @@ struct TemplateTests {
             try await withTaskLocalWorkingDirectory(mockTemplatePath){
                 let options = try GlobalOptions.parse([])
 
-                let tool = try SwiftCommandState.makeMockState(options: options, fileSystem: InMemoryFileSystem())
+                let tool = try SwiftCommandState.makeMockState(options: options, hostTriple: hostTriple, fileSystem: InMemoryFileSystem())
 
                 let path = try await TemplatePathResolver(
                     source: .local,
@@ -766,7 +766,7 @@ struct TemplateTests {
         }
 
         @Test(
-            .skipHostOS(.windows, "Git operations not fully supported in test environment"),
+            .skipHostOS(.windows, because: "Git operations not fully supported in test environment"),
             .requireUnrestrictedNetworkAccess("Test needs to create and access local git repositories"),
         )
         func resolveGitTemplatePath() async throws {
@@ -782,7 +782,7 @@ struct TemplateTests {
 
                 try await withTaskLocalWorkingDirectory(templateRepoPath) {
                     let options = try GlobalOptions.parse([])
-                    let tool = try SwiftCommandState.makeMockState(options: options)
+                    let tool = try SwiftCommandState.makeMockState(options: options, hostTriple: hostTriple)
 
                     let resolver = try TemplatePathResolver(
                         source: .git,
@@ -803,7 +803,7 @@ struct TemplateTests {
         }
 
         @Test(
-            .skipHostOS(.windows, "Git operations not fully supported in test environment"),
+            .skipHostOS(.windows, because: "Git operations not fully supported in test environment"),
             .requireUnrestrictedNetworkAccess("Test needs to attempt git clone operations"),
         )
         func resolveGitTemplatePathWithInvalidURL() async throws {
@@ -812,7 +812,7 @@ struct TemplateTests {
                     .branch("main")
                 let options = try GlobalOptions.parse([])
 
-                let tool = try SwiftCommandState.makeMockState(options: options)
+                let tool = try SwiftCommandState.makeMockState(options: options, hostTriple: hostTriple)
 
                 let templateRepoPath = path.appending(component: "template-repo")
                 try! makeDirectories(templateRepoPath)
@@ -862,7 +862,7 @@ struct TemplateTests {
             let fileSystem = InMemoryFileSystem()
             try fileSystem.createDirectory(AbsolutePath("/tmp"), recursive: true)
 
-            let tool = try SwiftCommandState.makeMockState(options: options, fileSystem: fileSystem)
+            let tool = try SwiftCommandState.makeMockState(options: options, hostTriple: hostTriple, fileSystem: fileSystem)
 
             let (stagingPath, cleanupPath, tempDir) = try TemplateInitializationDirectoryManager(
                 fileSystem: tool.fileSystem,
@@ -914,7 +914,7 @@ struct TemplateTests {
 
                 try await withTaskLocalWorkingDirectory(fixturePath) {
                     let options = try GlobalOptions.parse([])
-                    let tool = try SwiftCommandState.makeMockState(options: options)
+                    let tool = try SwiftCommandState.makeMockState(options: options, hostTriple: hostTriple)
 
                     try await TemplateInitializationDirectoryManager(
                         fileSystem: tool.fileSystem,
@@ -942,7 +942,7 @@ struct TemplateTests {
                 try await withTaskLocalWorkingDirectory(fixturePath) {
                     let pathToRemove = fixturePath.appending("cwd")
                     let options = try GlobalOptions.parse([])
-                    let tool = try SwiftCommandState.makeMockState(options: options)
+                    let tool = try SwiftCommandState.makeMockState(options: options, hostTriple: hostTriple)
 
                     try TemplateInitializationDirectoryManager(
                         fileSystem: tool.fileSystem,
@@ -957,7 +957,7 @@ struct TemplateTests {
                 try await withTaskLocalWorkingDirectory(fixturePath) {
                     let pathToRemove = fixturePath.appending("clean-up")
                     let options = try GlobalOptions.parse([])
-                    let tool = try SwiftCommandState.makeMockState(options: options)
+                    let tool = try SwiftCommandState.makeMockState(options: options, hostTriple: hostTriple)
 
                     try TemplateInitializationDirectoryManager(
                         fileSystem: tool.fileSystem,
@@ -972,7 +972,7 @@ struct TemplateTests {
                 try await withTaskLocalWorkingDirectory(fixturePath) {
                     let pathToRemove = fixturePath.appending("clean-up")
                     let options = try GlobalOptions.parse([])
-                    let tool = try SwiftCommandState.makeMockState(options: options)
+                    let tool = try SwiftCommandState.makeMockState(options: options, hostTriple: hostTriple)
 
                     try TemplateInitializationDirectoryManager(
                         fileSystem: tool.fileSystem,
@@ -997,7 +997,7 @@ struct TemplateTests {
         @Test
         func buildDependenciesFromTemplateSource() async throws {
             let options = try GlobalOptions.parse([])
-            let tool = try SwiftCommandState.makeMockState(options: options, fileSystem: InMemoryFileSystem())
+            let tool = try SwiftCommandState.makeMockState(options: options, hostTriple: hostTriple, fileSystem: InMemoryFileSystem())
 
             let packageName = "foo"
             let templateURL = "git@github.com:foo/bar"
@@ -1149,7 +1149,7 @@ struct TemplateTests {
                     let testLibraryOptions = try TestLibraryOptions.parse([])
                     let buildOptions = try BuildCommandOptions.parse([])
                     let directoryPath = AbsolutePath("/")
-                    let tool = try SwiftCommandState.makeMockState(options: globalOptions)
+                    let tool = try SwiftCommandState.makeMockState(options: globalOptions, hostTriple: hostTriple)
 
                     let templatePackageInitializer = try PackageInitConfiguration(
                         swiftCommandState: tool,
@@ -1216,7 +1216,7 @@ struct TemplateTests {
                 )
 
                 let globalOptions = try GlobalOptions.parse(["--package-path", workingDir.pathString])
-                let swiftCommandState = try SwiftCommandState.makeMockState(options: globalOptions)
+                let swiftCommandState = try SwiftCommandState.makeMockState(options: globalOptions, hostTriple: hostTriple)
 
                 let testLibraryOptions = try TestLibraryOptions.parse([])
 
@@ -1252,7 +1252,7 @@ struct TemplateTests {
          func inferPackageTypeFromTemplate() async throws {
          try await fixture(name: "Miscellaneous/InferPackageType") { fixturePath in
          let options = try GlobalOptions.parse([])
-         let tool = try SwiftCommandState.makeMockState(options: options)
+         let tool = try SwiftCommandState.makeMockState(options: options, hostTriple: hostTriple)
 
          let libraryType = try await TemplatePackageInitializer.inferPackageType(
          from: fixturePath,
@@ -1286,6 +1286,7 @@ struct TemplateTests {
                 superCommands: [],
                 shouldDisplay: true,
                 commandName: name,
+                aliases: nil,
                 abstract: "Test template command",
                 discussion: "A command for testing template prompting",
                 defaultSubcommand: nil,
@@ -2992,6 +2993,7 @@ struct TemplateTests {
                 superCommands: [],
                 shouldDisplay: true,
                 commandName: "no-args-template",
+                aliases: nil,
                 abstract: "Template with no arguments",
                 discussion: "A template that requires no user input",
                 defaultSubcommand: nil,
@@ -3022,6 +3024,7 @@ struct TemplateTests {
                 superCommands: [],
                 shouldDisplay: true,
                 commandName: "empty-args-template",
+                aliases: nil,
                 abstract: "Template with empty arguments array",
                 discussion: "A template with an empty arguments array",
                 defaultSubcommand: nil,
@@ -3052,7 +3055,7 @@ struct TemplateTests {
             try await testWithTemporaryDirectory { tempDir in
                 try await withTaskLocalWorkingDirectory(tempDir) {
                     let options = try GlobalOptions.parse([])
-                    let tool = try SwiftCommandState.makeMockState(options: options, fileSystem: InMemoryFileSystem())
+                    let tool = try SwiftCommandState.makeMockState(options: options, hostTriple: hostTriple, fileSystem: InMemoryFileSystem())
 
                     let coordinator = TemplatePluginCoordinator(
                         buildSystem: .native,
@@ -3076,7 +3079,7 @@ struct TemplateTests {
                 try await testWithTemporaryDirectory { tempDir in
                     let options = try GlobalOptions.parse([])
                     let tool = try SwiftCommandState.makeMockState(
-                        options: options,
+                        options: options, hostTriple: hostTriple,
                         fileSystem: InMemoryFileSystem()
                     )
                     let workspaceDir = tempDir.appending("workspace")
@@ -3103,7 +3106,7 @@ struct TemplateTests {
             try await testWithTemporaryDirectory { tempDir in
                 try await withTaskLocalWorkingDirectory(tempDir) {
                     let options = try GlobalOptions.parse([])
-                    let tool = try SwiftCommandState.makeMockState(options: options)
+                    let tool = try SwiftCommandState.makeMockState(options: options, hostTriple: hostTriple)
 
                     let coordinator = TemplatePluginCoordinator(
                         buildSystem: .native,
@@ -3137,7 +3140,7 @@ struct TemplateTests {
             try await fixture(name: "Miscellaneous/InitTemplates/ExecutableTemplate") { templatePath in
                 try await testWithTemporaryDirectory { _ in
                     let options = try GlobalOptions.parse([])
-                    let tool = try SwiftCommandState.makeMockState(options: options)
+                    let tool = try SwiftCommandState.makeMockState(options: options, hostTriple: hostTriple)
 
                     // Test that TemplatePluginRunner can handle static execution
                     try await withTaskLocalWorkingDirectory(templatePath) {
@@ -3162,7 +3165,7 @@ struct TemplateTests {
                     try makeDirectories(packagePath)
 
                     let options = try GlobalOptions.parse([])
-                    let tool = try SwiftCommandState.makeMockState(options: options)
+                    let tool = try SwiftCommandState.makeMockState(options: options, hostTriple: hostTriple)
 
                     // Test that TemplatePluginRunner static API works with valid input
                     try await withTaskLocalWorkingDirectory(templatePath) {
@@ -3201,7 +3204,7 @@ struct TemplateTests {
 
                     try await withTaskLocalWorkingDirectory(tempDir) {
                         let options = try GlobalOptions.parse([])
-                        let tool = try SwiftCommandState.makeMockState(options: options)
+                        let tool = try SwiftCommandState.makeMockState(options: options, hostTriple: hostTriple)
 
                         // Create package dependency for template
                         let dependency = SwiftRefactor.PackageDependency.fileSystem(
@@ -3234,7 +3237,7 @@ struct TemplateTests {
 
                     try await withTaskLocalWorkingDirectory(tempDir) {
                         let options = try GlobalOptions.parse([])
-                        let tool = try SwiftCommandState.makeMockState(options: options)
+                        let tool = try SwiftCommandState.makeMockState(options: options, hostTriple: hostTriple)
 
                         let dependency = SwiftRefactor.PackageDependency.fileSystem(
                             SwiftRefactor.PackageDependency.FileSystem(
@@ -3266,7 +3269,7 @@ struct TemplateTests {
                 try await withTaskLocalWorkingDirectory(tempDir) {
                     let invalidTemplatePath = tempDir.appending("NonexistentTemplate")
                     let options = try GlobalOptions.parse([])
-                    let tool = try SwiftCommandState.makeMockState(options: options)
+                    let tool = try SwiftCommandState.makeMockState(options: options, hostTriple: hostTriple)
 
                     // Should handle invalid template path gracefully
                     await #expect(throws: (any Error).self) {
@@ -3292,7 +3295,7 @@ struct TemplateTests {
     )
     struct TemplateWorkflowIntegrationTests {
         @Test(
-            .skipHostOS(.windows, "Template operations not fully supported in test environment"),
+            .skipHostOS(.windows, because: "Template operations not fully supported in test environment"),
             arguments: getBuildData(for: SupportedBuildSystemOnAllPlatforms),
         )
         func templateResolutionToPackageCreationWorkflow(
@@ -3304,7 +3307,7 @@ struct TemplateTests {
 
                     try await withTaskLocalWorkingDirectory(tempDir) {
                         let options = try GlobalOptions.parse([])
-                        let tool = try SwiftCommandState.makeMockState(options: options)
+                        let tool = try SwiftCommandState.makeMockState(options: options, hostTriple: hostTriple)
 
                         // Test complete workflow: Template Resolution → Package Creation
                         let resolver = try TemplatePathResolver(
@@ -3372,7 +3375,7 @@ struct TemplateTests {
         }
 
         @Test(
-            .skipHostOS(.windows, "Git operations not fully supported in test environment"),
+            .skipHostOS(.windows, because: "Git operations not fully supported in test environment"),
             .requireUnrestrictedNetworkAccess("Test needs to create and access local git repositories"),
         )
         func gitTemplateResolutionAndBuildWorkflow() async throws {
@@ -3389,7 +3392,7 @@ struct TemplateTests {
                 try await withTaskLocalWorkingDirectory(templateRepoPath) {
                     let sourceControlURL = SourceControlURL(stringLiteral: templateRepoPath.pathString)
                     let options = try GlobalOptions.parse([])
-                    let tool = try SwiftCommandState.makeMockState(options: options)
+                    let tool = try SwiftCommandState.makeMockState(options: options, hostTriple: hostTriple)
 
                     // Test Git template resolution
                     let sourceControlRequirement = SwiftRefactor.PackageDependency.SourceControl.Requirement
@@ -3420,7 +3423,7 @@ struct TemplateTests {
             try await testWithTemporaryDirectory { tempDir in
                 try await withTaskLocalWorkingDirectory(tempDir) {
                     let options = try GlobalOptions.parse([])
-                    let tool = try SwiftCommandState.makeMockState(options: options)
+                    let tool = try SwiftCommandState.makeMockState(options: options, hostTriple: hostTriple)
 
                     let lowerBoundVersion = Version(stringLiteral: "1.2.0")
                     let higherBoundVersion = Version(stringLiteral: "3.0.0")
@@ -3493,7 +3496,7 @@ struct TemplateTests {
                     )
                     let nonexistentPath = tempDir.appending("nonexistent-template")
                     let options = try GlobalOptions.parse(["--package-path", packagePath.pathString])
-                    let tool = try SwiftCommandState.makeMockState(options: options)
+                    let tool = try SwiftCommandState.makeMockState(options: options, hostTriple: hostTriple)
 
                     // Test complete error handling workflow
                     await #expect(throws: (any Error).self) {
@@ -3537,7 +3540,7 @@ struct TemplateTests {
                 try localFileSystem.createDirectory(packagePath)
 
                 let options = try GlobalOptions.parse(["--package-path", packagePath.pathString])
-                let tool = try SwiftCommandState.makeMockState(options: options)
+                let tool = try SwiftCommandState.makeMockState(options: options, hostTriple: hostTriple)
 
                 // Test fallback to standard initializer when no template is specified
                 let configuration = try PackageInitConfiguration(
@@ -3598,7 +3601,7 @@ struct TemplateTests {
                 let fileSystem = InMemoryFileSystem()
                 try fileSystem.createDirectory(AbsolutePath("/tmp"), recursive: true)
 
-                let tool = try SwiftCommandState.makeMockState(options: options, fileSystem: fileSystem)
+                let tool = try SwiftCommandState.makeMockState(options: options, hostTriple: hostTriple, fileSystem: fileSystem)
 
                 let tempDirectoryPath = AbsolutePath("/tmp/test")
                 try tool.fileSystem.createDirectory(tempDirectoryPath)
@@ -3623,7 +3626,7 @@ struct TemplateTests {
                 let fileSystem = InMemoryFileSystem()
                 try fileSystem.createDirectory(AbsolutePath("/tmp"), recursive: true)
 
-                let tool = try SwiftCommandState.makeMockState(options: options, fileSystem: fileSystem)
+                let tool = try SwiftCommandState.makeMockState(options: options, hostTriple: hostTriple, fileSystem: fileSystem)
 
                 let tempDirectory = AbsolutePath("/tmp/test")
                 try tool.fileSystem.createDirectory(tempDirectory)
@@ -3657,7 +3660,7 @@ struct TemplateTests {
                 try fileSystem.createDirectory(outputDirectory)
                 fileSystem.createEmptyFiles(at: outputDirectory, files: "/Package.swift")
 
-                let tool = try SwiftCommandState.makeMockState(options: options, fileSystem: fileSystem)
+                let tool = try SwiftCommandState.makeMockState(options: options, hostTriple: hostTriple, fileSystem: fileSystem)
 
                 let templateTestingDirectoryManager = TemplateTestingDirectoryManager(
                     fileSystem: tool.fileSystem, observabilityScope: tool.observabilityScope

@@ -35,6 +35,56 @@ struct EnvironmentTests {
     }
 
     @Test
+    func removingKeysInvalidForSubprocess() {
+        var environment: Environment = [
+            "PATH": "/usr/bin",
+            "FOO1": "ok",
+            "": "empty key is accepted",
+        ]
+        environment[EnvironmentKey("A=B")] = "equals in key"
+        environment[EnvironmentKey("NUL\0KEY")] = "nul in key"
+        environment[EnvironmentKey("NULVALUE")] = "nul\0value"
+
+        let filtered = environment.removingKeysInvalidForSubprocess
+
+        #expect(filtered["PATH"] == "/usr/bin")
+        #expect(filtered["FOO1"] == "ok")
+        #expect(filtered[EnvironmentKey("")] == "empty key is accepted")
+        #expect(filtered[EnvironmentKey("A=B")] == nil)
+        #expect(filtered[EnvironmentKey("NUL\0KEY")] == nil)
+        #expect(filtered[EnvironmentKey("NULVALUE")] == nil)
+    }
+
+    #if os(Windows)
+    @Test
+    func removingKeysInvalidForSubprocessDropsOversizedEntries() {
+        // key + "=" + value + NUL must fit in 32,767 UTF-16 code units.
+        var environment = Environment()
+        environment[EnvironmentKey("FITS")] = String(repeating: "x", count: 32767 - "FITS".count - 2)
+        environment[EnvironmentKey("TOOLONG")] = String(repeating: "x", count: 32767)
+        let filtered = environment.removingKeysInvalidForSubprocess
+        #expect(filtered[EnvironmentKey("FITS")] != nil)
+        #expect(filtered[EnvironmentKey("TOOLONG")] == nil)
+    }
+    #endif
+
+    #if !os(Windows)
+    @Test
+    func removingKeysInvalidForSubprocessDropsDigitLeadingKeys() {
+        let environment: Environment = ["1FOO": "x", "FOO": "y"]
+        let filtered = environment.removingKeysInvalidForSubprocess
+        #expect(filtered[EnvironmentKey("1FOO")] == nil)
+        #expect(filtered["FOO"] == "y")
+    }
+    #else
+    @Test
+    func removingKeysInvalidForSubprocessKeepsDigitLeadingKeys() {
+        let environment: Environment = ["1FOO": "x"]
+        #expect(environment.removingKeysInvalidForSubprocess["1FOO"] == "x")
+    }
+    #endif
+
+    @Test
     func initDictionaryFromSelf() {
         let dictionary = [
             "TestKey": "TestValue",
@@ -185,13 +235,22 @@ struct EnvironmentTests {
     @Test
     func cachable() {
         let term = EnvironmentKey("TERM")
+        let pwd = EnvironmentKey("PWD")
+        let oldpwd = EnvironmentKey("OLDPWD")
         var environment = Environment()
         environment[.path] = "/usr/bin"
         environment[term] = "xterm-256color"
+        environment[pwd] = "/some/working/dir"
+        environment[oldpwd] = "/some/previous/dir"
 
         let cachableEnvironment = environment.cachable
         #expect(cachableEnvironment[.path] != nil)
         #expect(cachableEnvironment[term] == nil)
+        // Shell-maintained cwd variables must be stripped so that running
+        // SwiftPM from different shells (or after `cd`ing) does not bust the
+        // manifest cache.
+        #expect(cachableEnvironment[pwd] == nil)
+        #expect(cachableEnvironment[oldpwd] == nil)
     }
 
     @Test

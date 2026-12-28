@@ -11,9 +11,9 @@
 //===----------------------------------------------------------------------===//
 
 import ArgumentParserToolInfo
-import Basics
+public import Basics
 import Foundation
-@_spi(PackageRefactor) import SwiftRefactor
+@_spi(PackageRefactor) package import SwiftRefactor
 @_spi(FixItApplier) import SwiftIDEUtils
 
 import SPMBuildCore
@@ -23,9 +23,9 @@ import SwiftSyntax
 import TSCBasic
 import TSCUtility
 
-import struct PackageModel.InstalledSwiftPMConfiguration
+package import struct PackageModel.InstalledSwiftPMConfiguration
 import class PackageModel.Manifest
-import struct PackageModel.SupportedPlatform
+public import struct PackageModel.SupportedPlatform
 
 /// A class responsible for initializing a Swift package from a specified template.
 ///

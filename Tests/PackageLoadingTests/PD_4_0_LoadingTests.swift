@@ -15,6 +15,7 @@ import PackageLoading
 import PackageModel
 import _InternalTestSupport
 import XCTest
+import Testing
 
 final class PackageDescription4_0LoadingTests: PackageDescriptionLoadingTests {
     override var toolsVersion: ToolsVersion {
@@ -371,6 +372,30 @@ final class PackageDescription4_0LoadingTests: PackageDescriptionLoadingTests {
         }
     }
 
+    func testDuplicatePackageDependencies() async throws {
+        let content = """
+            import PackageDescription
+
+            let package = Package(
+                name: "Foo",
+                dependencies: [
+                    .package(url: "https://example.com/bar.git", from: "1.0.0"),
+                    .package(url: "https://example.com/bar.git", from: "1.0.0"),
+                ],
+                targets: [
+                    .target(name: "Foo"),
+                ]
+            )
+            """
+
+        let observability = ObservabilitySystem.makeForTesting()
+        let (_, validationDiagnostics) = try await loadAndValidateManifest(content, observabilityScope: observability.topScope)
+        XCTAssertNoDiagnostics(validationDiagnostics)
+        testDiagnostics(observability.diagnostics) { result in
+            result.check(diagnostic: "duplicate dependency 'bar'", severity: .warning)
+        }
+    }
+
     func testDuplicateTargets() async throws {
         let content = """
             import PackageDescription
@@ -392,6 +417,37 @@ final class PackageDescription4_0LoadingTests: PackageDescriptionLoadingTests {
         testDiagnostics(validationDiagnostics) { result in
             result.checkUnordered(diagnostic: "duplicate target named 'A'", severity: .error)
             result.checkUnordered(diagnostic: "duplicate target named 'B'", severity: .error)
+        }
+    }
+
+    func testInvalidTargetAndProductNames() async throws {
+        let content = """
+            import PackageDescription
+
+            let package = Package(
+                name: "Foo",
+                products: [
+                    .library(name: "../escapingProduct", targets: ["A"]),
+                ],
+                targets: [
+                    .target(name: "A"),
+                    .target(name: ".."),
+                    .target(name: "."),
+                    .target(name: "a/b"),
+                    .target(name: "a\\\\b"),
+                ]
+            )
+            """
+
+        let observability = ObservabilitySystem.makeForTesting()
+        let (_, validationDiagnostics) = try await loadAndValidateManifest(content, observabilityScope: observability.topScope)
+        XCTAssertNoDiagnostics(observability.diagnostics)
+        testDiagnostics(validationDiagnostics) { result in
+            result.checkUnordered(diagnostic: "invalid target name '..'; names cannot be '.' or '..' or contain path separators", severity: .error)
+            result.checkUnordered(diagnostic: "invalid target name '.'; names cannot be '.' or '..' or contain path separators", severity: .error)
+            result.checkUnordered(diagnostic: "invalid target name 'a/b'; names cannot be '.' or '..' or contain path separators", severity: .error)
+            result.checkUnordered(diagnostic: "invalid target name 'a\\b'; names cannot be '.' or '..' or contain path separators", severity: .error)
+            result.checkUnordered(diagnostic: "invalid product name '../escapingProduct'; names cannot be '.' or '..' or contain path separators", severity: .error)
         }
     }
 

@@ -21,8 +21,6 @@ import _InternalTestSupport
 import Workspace
 import Testing
 
-import class Basics.AsyncProcess
-
 @Suite(
     .serializedIfOnWindows,
     .tags(
@@ -96,7 +94,7 @@ struct CFamilyTargetTestCase {
                     Issue.record("Test expectation have not been implemented.")
                 }
                 let path = try SwiftPM.packagePath(for: "Foo", packageRoot: packageRoot)
-                let actualTags = try GitRepository(path: path).getTags()
+                let actualTags = try await GitRepository(path: path).getTags()
                 #expect(actualTags == ["1.2.3"])
             }
     }
@@ -158,9 +156,12 @@ struct CFamilyTargetTestCase {
                 )
             }
 
-            let errString = "\(error)"
             let missingIncludeDirStr = "\(ModuleError.invalidPublicHeadersDirectory("Cfactorial"))"
-            #expect(errString.contains(missingIncludeDirStr))
+            guard case SwiftPMError.executionFailure(_, let stdout, let stderr) = error else {
+                Issue.record("Unexpected error type: \(error)")
+                return
+            }
+            #expect((stdout + stderr).contains(missingIncludeDirStr))
         }
     }
 

@@ -19,10 +19,15 @@ import PackageRegistry
 @testable import PackageRegistryCommand
 import struct SPMBuildCore.BuildSystemProvider
 import PackageSigning
+import SourceControl
 import _InternalTestSupport
 import TSCclibc // for SPM_posix_spawn_file_actions_addchdir_np_supported
 import Workspace
 import Testing
+
+#if canImport(Android)
+import Android
+#endif
 
 import enum TSCBasic.JSON
 import struct Basics.AsyncProcessResult
@@ -479,7 +484,6 @@ struct PackageRegistryCommandTests {
     func archiving(
         buildSystem: BuildSystemProvider.Kind,
     ) async throws {
-        let config = BuildConfiguration.debug
         let observability = ObservabilitySystem.makeForTesting()
 
         let packageIdentity = PackageIdentity.plain("org.package")
@@ -582,6 +586,144 @@ struct PackageRegistryCommandTests {
             expectFileExists(at: extractedPath.appending(component: metadataFilename))
         }
 
+        // git repo: untracked secrets must not end up in the published archive
+        try await withTemporaryDirectory { temporaryDirectory in
+            let packageDirectory = temporaryDirectory.appending("MyPackage")
+            try localFileSystem.createDirectory(packageDirectory)
+
+            let initPackage = try InitPackage(
+                name: "MyPackage",
+                packageType: .executable,
+                destinationPath: packageDirectory,
+                fileSystem: localFileSystem
+            )
+            try initPackage.writePackageStructure()
+            initGitRepo(packageDirectory)
+
+            let secretFiles = [".env", "id_rsa", "credentials.json", ".netrc"]
+            for name in secretFiles {
+                try localFileSystem.writeFileContents(
+                    packageDirectory.appending(component: name),
+                    bytes: "SECRET=leak"
+                )
+            }
+            try localFileSystem.writeFileContents(
+                packageDirectory.appending(components: "Sources", "api.key"),
+                bytes: "SECRET=leak"
+            )
+
+            let workingDirectory = temporaryDirectory.appending(component: UUID().uuidString)
+
+            let archivePath = try await PackageArchiver.archive(
+                packageIdentity: packageIdentity,
+                packageVersion: "2.0.0",
+                packageDirectory: packageDirectory,
+                workingDirectory: workingDirectory,
+                workingFilesToCopy: [],
+                cancellator: .none,
+                observabilityScope: observability.topScope
+            )
+
+            let extractedPath = try await validatePackageArchive(at: archivePath)
+            for name in secretFiles {
+                expectFileDoesNotExist(at: extractedPath.appending(component: name))
+            }
+            expectFileDoesNotExist(at: extractedPath.appending(components: "Sources", "api.key"))
+        }
+
+        // git repo: .gitattributes export-ignore must be honored
+        try await withTemporaryDirectory { temporaryDirectory in
+            let packageDirectory = temporaryDirectory.appending("MyPackage")
+            try localFileSystem.createDirectory(packageDirectory)
+
+            let initPackage = try InitPackage(
+                name: "MyPackage",
+                packageType: .executable,
+                destinationPath: packageDirectory,
+                fileSystem: localFileSystem
+            )
+            try initPackage.writePackageStructure()
+            initGitRepo(packageDirectory)
+
+            try localFileSystem.writeFileContents(
+                packageDirectory.appending(component: ".gitattributes"),
+                bytes: "secret/** export-ignore\n"
+            )
+            try localFileSystem.createDirectory(packageDirectory.appending(component: "secret"))
+            try localFileSystem.writeFileContents(
+                packageDirectory.appending(components: "secret", "data.txt"),
+                bytes: "SECRET=leak"
+            )
+            let repo = GitRepository(path: packageDirectory)
+            try repo.stageEverything()
+            try repo.commit(message: "add secret dir with export-ignore")
+
+            let workingDirectory = temporaryDirectory.appending(component: UUID().uuidString)
+
+            let archivePath = try await PackageArchiver.archive(
+                packageIdentity: packageIdentity,
+                packageVersion: "2.1.0",
+                packageDirectory: packageDirectory,
+                workingDirectory: workingDirectory,
+                workingFilesToCopy: [],
+                cancellator: .none,
+                observabilityScope: observability.topScope
+            )
+
+            let extractedPath = try await validatePackageArchive(at: archivePath)
+            // `git archive` honors `export-ignore` for the file contents but still emits an
+            // empty directory entry for `secret/`, so only its contents must be excluded.
+            expectFileDoesNotExist(at: extractedPath.appending(components: "secret", "data.txt"))
+            let secretDirectory = extractedPath.appending(component: "secret")
+            if localFileSystem.isDirectory(secretDirectory) {
+                #expect(try localFileSystem.getDirectoryContents(secretDirectory).isEmpty)
+            }
+        }
+
+        // non-git package: common secret filenames must be filtered (top-level + nested)
+        try await withTemporaryDirectory { temporaryDirectory in
+            let packageDirectory = temporaryDirectory.appending("MyPackage")
+            try localFileSystem.createDirectory(packageDirectory)
+
+            let initPackage = try InitPackage(
+                name: "MyPackage",
+                packageType: .executable,
+                destinationPath: packageDirectory,
+                fileSystem: localFileSystem
+            )
+            try initPackage.writePackageStructure()
+
+            let secretFiles = [".env", "id_rsa", "credentials.json", ".netrc"]
+            for name in secretFiles {
+                try localFileSystem.writeFileContents(
+                    packageDirectory.appending(component: name),
+                    bytes: "SECRET=leak"
+                )
+            }
+            try localFileSystem.writeFileContents(
+                packageDirectory.appending(components: "Sources", "api.key"),
+                bytes: "SECRET=leak"
+            )
+
+            let workingDirectory = temporaryDirectory.appending(component: UUID().uuidString)
+
+            let archivePath = try await PackageArchiver.archive(
+                packageIdentity: packageIdentity,
+                packageVersion: "2.2.0",
+                packageDirectory: packageDirectory,
+                workingDirectory: workingDirectory,
+                workingFilesToCopy: [],
+                cancellator: .none,
+                observabilityScope: observability.topScope
+            )
+
+            let extractedPath = try await validatePackageArchive(at: archivePath)
+            for name in secretFiles {
+                expectFileDoesNotExist(at: extractedPath.appending(component: name))
+            }
+            expectFileDoesNotExist(at: extractedPath.appending(components: "Sources", "api.key"))
+        }
+
         @discardableResult
         func validatePackageArchive(at archivePath: AbsolutePath) async throws -> AbsolutePath {
             expectFileExists(at: archivePath)
@@ -592,6 +734,58 @@ struct PackageRegistryCommandTests {
             try localFileSystem.stripFirstLevel(of: extractPath)
             expectFileExists(at: extractPath.appending("Package.swift"))
             return extractPath
+        }
+    }
+
+    @Test(
+        .tags(
+            .TestSize.large,
+        ),
+        .requiresWorkingDirectorySupport,
+        arguments: [nil, "LICENSE", "LICENSE.md", "licence.txt", "COPYING"],
+    )
+    func archivingWarnsWhenLicenseIsMissing(licenseFilename: String?) async throws {
+        let observability = ObservabilitySystem.makeForTesting()
+
+        try await withTemporaryDirectory { temporaryDirectory in
+            let packageDirectory = temporaryDirectory.appending("MyPackage")
+            try localFileSystem.createDirectory(packageDirectory)
+
+            let initPackage = try InitPackage(
+                name: "MyPackage",
+                packageType: .library,
+                destinationPath: packageDirectory,
+                fileSystem: localFileSystem
+            )
+            try initPackage.writePackageStructure()
+            if let licenseFilename {
+                try localFileSystem.writeFileContents(
+                    packageDirectory.appending(component: licenseFilename),
+                    bytes: "MIT"
+                )
+            }
+            initGitRepo(packageDirectory)
+
+            _ = try await PackageArchiver.archive(
+                packageIdentity: .plain("org.package"),
+                packageVersion: "1.0.0",
+                packageDirectory: packageDirectory,
+                workingDirectory: temporaryDirectory.appending(component: UUID().uuidString),
+                workingFilesToCopy: [],
+                cancellator: .none,
+                observabilityScope: observability.topScope
+            )
+        }
+
+        guard licenseFilename == nil else {
+            expectNoDiagnostics(observability.diagnostics)
+            return
+        }
+        try expectDiagnostics(observability.diagnostics) { result in
+            result.check(
+                diagnostic: "no license file (LICENSE, LICENCE or COPYING) found at the root of the package",
+                severity: .warning
+            )
         }
     }
 
@@ -1270,6 +1464,56 @@ struct PackageRegistryCommandTests {
         }
     }
 
+    #if !os(Windows)
+    // Regression test for https://github.com/swiftlang/swift-package-manager/issues/9915: --token-file must accept non-regular files (FIFOs,
+    // /dev/stdin) after TSC switched readFileContents to Data(contentsOf:), which rejects them.
+    @Test(
+        .tags(
+            .TestSize.large,
+            .Feature.Command.PackageRegistry.Login,
+        ),
+        .issue("https://github.com/swiftlang/swift-package-manager/issues/9915", relationship: .verifies),
+    )
+    func tokenFileAcceptsNonRegularFile() async throws {
+        try await withTemporaryDirectory { tmpDir in
+            let fifoPath = tmpDir.appending("token.fifo")
+
+            let rc = mkfifo(fifoPath.pathString, 0o600)
+            guard rc == 0 else {
+                Issue.record("mkfifo failed: \(String(cString: strerror(errno)))")
+                return
+            }
+
+            // FIFOs block open(2) until both ends are open, so write from a concurrent task.
+            let token = "test-registry-token"
+            let writeTask = Task.detached {
+                let fd = open(fifoPath.pathString, O_WRONLY)
+                guard fd >= 0 else { return }
+                defer { close(fd) }
+                _ = token.withCString { ptr in write(fd, ptr, strlen(ptr)) }
+            }
+            defer { writeTask.cancel() }
+
+            // The login will fail (no real registry), but must NOT fail reading the FIFO.
+            let result = try await SwiftPM.Registry.execute(
+                [
+                    "login",
+                    "--url", "https://nonexistent.registry.invalid",
+                    "--token-file", fifoPath.pathString,
+                    "--no-confirm",
+                ],
+                throwIfCommandFails: false
+            )
+
+            let combinedOutput = result.stdout + result.stderr
+            #expect(
+                !combinedOutput.contains("invalid access to"),
+                "Login failed reading the FIFO — regression of https://github.com/swiftlang/swift-package-manager/issues/9915. Output: \(combinedOutput)"
+            )
+        }
+    }
+    #endif
+
     struct LogingUrlData {
         let loginApiPath: String?
         let expectedComponent: String
@@ -1299,28 +1543,57 @@ struct PackageRegistryCommandTests {
         #expect(actualString == "\(registryUrl)/\(data.expectedComponent)")
     }
 
+    enum ExpectedValidationError {
+        case insecureHTTP
+        case invalidURL
+
+        func matches(_ error: any Error, url: URL) -> Bool {
+            switch self {
+            case .insecureHTTP:
+                guard case PackageRegistryCommand.ValidationError.insecureHTTP(let thrownURL) = error else {
+                    return false
+                }
+                return thrownURL == url
+            case .invalidURL:
+                guard case PackageRegistryCommand.ValidationError.invalidURL(let thrownURL) = error else {
+                    return false
+                }
+                return thrownURL == url
+            }
+        }
+    }
+
+    struct RegistryURLValidationData {
+        let url: String
+        let allowHTTP: Bool
+        let expectedError: ExpectedValidationError?
+    }
+
     @Test(
         .tags(
             .TestSize.small,
         ),
+        arguments: [
+            RegistryURLValidationData(url: "https://packages.example.com", allowHTTP: false, expectedError: nil),
+            RegistryURLValidationData(url: "https://packages.example.com", allowHTTP: true, expectedError: nil),
+            RegistryURLValidationData(url: "http://packages.example.com", allowHTTP: true, expectedError: nil),
+            RegistryURLValidationData(url: "http://packages.example.com", allowHTTP: false, expectedError: .insecureHTTP),
+            RegistryURLValidationData(url: "ssh://packages.example.com", allowHTTP: false, expectedError: .invalidURL),
+            RegistryURLValidationData(url: "ftp://packages.example.com", allowHTTP: true, expectedError: .invalidURL),
+        ]
     )
-    func validateRegistryURL() throws {
+    func validateRegistryURL(data: RegistryURLValidationData) throws {
+        let url = try #require(URL(string: data.url), "Failed to instantiate registry URL")
 
-        try URL(string: "https://packages.example.com")!.validateRegistryURL()
-        try URL(string: "https://packages.example.com")!.validateRegistryURL(allowHTTP: true)
+        guard let expectedError = data.expectedError else {
+            try url.validateRegistryURL(allowHTTP: data.allowHTTP)
+            return
+        }
 
-        // Invalid
-        #expect(throws: (any Error).self) {
-            try URL(string: "http://packages.example.com")!.validateRegistryURL()
-        }
-        #expect(throws: (any Error).self) {
-            try URL(string: "http://packages.example.com")!.validateRegistryURL(allowHTTP: false)
-        }
-        #expect(throws: (any Error).self) {
-            try URL(string: "ssh://packages.example.com")!.validateRegistryURL()
-        }
-        #expect(throws: (any Error).self) {
-            try URL(string: "ftp://packages.example.com")!.validateRegistryURL(allowHTTP: true)
+        #expect {
+            try url.validateRegistryURL(allowHTTP: data.allowHTTP)
+        } throws: { error in
+            expectedError.matches(error, url: url)
         }
     }
 
@@ -1381,5 +1654,102 @@ struct PackageRegistryCommandTests {
             verifierConfiguration: verifierConfiguration,
             observabilityScope: observabilityScope
         )
+    }
+}
+
+@Suite struct PackageRegistrySearchTests {
+    @Test func helpListsSearchSubcommand() async throws {
+        let stdout = try await SwiftPM.Registry.execute(["--help"]).stdout
+        #expect(stdout.contains("search"), "expected 'search' subcommand in help output, got: \(stdout)")
+    }
+
+    @Test func searchHelpReferencesQualifiers() async throws {
+        let stdout = try await SwiftPM.Registry.execute(["search", "--help"]).stdout
+        #expect(stdout.contains("--limit"))
+        #expect(stdout.contains("--offset"))
+        #expect(stdout.contains("--registry"))
+        #expect(stdout.contains("--json"))
+    }
+
+    @Test(arguments: [
+        (["--limit", "0"], "--limit must be at least 1"),
+        // `--offset -1` fails at parsing because `-1` looks like a flag; `=` reaches validation.
+        (["--offset=-1"], "--offset must not be negative"),
+    ])
+    func searchRejectsOutOfRangePaging(_ arguments: [String], expectedMessage: String) async throws {
+        let error = await #expect(throws: SwiftPMError.self) {
+            try await SwiftPM.Registry.execute(["search", "networking"] + arguments)
+        }
+        guard case .executionFailure(_, _, let stderr) = error else {
+            Issue.record("unexpected error: \(String(describing: error))")
+            return
+        }
+        #expect(stderr.contains(expectedMessage), "got: \(stderr)")
+    }
+
+    @Test func searchLeavesUpperLimitToTheRegistry() throws {
+        let search = try PackageRegistryCommand.Search.parse(["networking", "--limit", "500"])
+        #expect(search.limit == 500)
+    }
+
+    @Test func interleavingRoundRobinsAcrossRegistries() {
+        let registryA = Registry(url: URL("https://a.example.com"), supportsAvailability: true)
+        let registryB = Registry(url: URL("https://b.example.com"), supportsAvailability: true)
+        let resultsA = RegistryClient.SearchResults(
+            results: [
+                .init(identity: "a.one"),
+                .init(identity: "a.two"),
+                .init(identity: "a.three"),
+            ],
+            total: 3,
+            offset: 0,
+            limit: 20
+        )
+        let resultsB = RegistryClient.SearchResults(
+            results: [
+                .init(identity: "b.one"),
+                .init(identity: "b.two"),
+            ],
+            total: 2,
+            offset: 0,
+            limit: 20
+        )
+
+        let interleaved = PackageRegistryCommand.Search.interleavePairs([
+            (registryA, resultsA),
+            (registryB, resultsB),
+        ])
+
+        #expect(interleaved.map(\.result.identity) == ["a.one", "b.one", "a.two", "b.two", "a.three"])
+        #expect(interleaved.map(\.registry.url.host) == ["a.example.com", "b.example.com", "a.example.com", "b.example.com", "a.example.com"])
+    }
+
+    @Test func pagingReportsLimitTheRegistryClampedTo() {
+        let registry = Registry(url: URL("https://a.example.com"), supportsAvailability: true)
+        let results = RegistryClient.SearchResults(results: [], total: 4, offset: 0, limit: 100)
+
+        let paging = PackageRegistryCommand.Search.reportedPaging([(registry, results)])
+
+        #expect(paging.limit == 100)
+    }
+
+    @Test func pagingReportsLargestLimitAcrossRegistries() {
+        let registryA = Registry(url: URL("https://a.example.com"), supportsAvailability: true)
+        let registryB = Registry(url: URL("https://b.example.com"), supportsAvailability: true)
+        let resultsA = RegistryClient.SearchResults(results: [], total: 0, offset: 0, limit: 100)
+        let resultsB = RegistryClient.SearchResults(results: [], total: 0, offset: 0, limit: 50)
+
+        let paging = PackageRegistryCommand.Search.reportedPaging([(registryB, resultsB), (registryA, resultsA)])
+
+        #expect(paging.limit == 100)
+    }
+
+    @Test func pagingReportsOffsetFromResults() {
+        let registry = Registry(url: URL("https://a.example.com"), supportsAvailability: true)
+        let results = RegistryClient.SearchResults(results: [], total: 40, offset: 30, limit: 10)
+
+        let paging = PackageRegistryCommand.Search.reportedPaging([(registry, results)])
+
+        #expect(paging.offset == 30)
     }
 }
