@@ -477,6 +477,15 @@ extension PackageGraph.ResolvedModule {
                 deploymentTargets[targetPlatform] = mappedVersion
             }
         }
+
+        // 32-bit iOS ends with iOS 10, which is older than the oldest version otherwise supported, so use
+        // the version the package declares instead of the raised one.
+        if delegate.isBuildingFor32BitIOS {
+            let oldest32BitVersion: PlatformVersion = "9.0"
+            let derived = self.getSupportedPlatform(for: .iOS, usingXCTest: isUsingXCTest).version
+            let declared = self.supportedPlatforms.first(where: { $0.platform == .iOS })?.version
+            deploymentTargets[.iOS] = min(derived, max(declared ?? oldest32BitVersion, oldest32BitVersion)).versionString
+        }
         return deploymentTargets
     }
 
