@@ -511,6 +511,12 @@ extension Workspace {
             }
             try fileSystem.createDirectory(artifactDir, recursive: true)
             try await archiver.extract(from: destination, to: artifactDir)
+            do {
+                try fileSystem.validateNoEscapingSymlinks(in: artifactDir)
+            } catch {
+                try? fileSystem.removeFileTree(artifactDir)
+                throw error
+            }
 
             observabilityScope.emit(
                 info: "Prebuilt artifact \(artifactFile) downloaded"
