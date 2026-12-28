@@ -482,7 +482,8 @@ public final class PIFBuilder {
             }
 
             let packagePIFBuilderDelegate = PackagePIFBuilderDelegate(
-                package: package
+                package: package,
+                isBuildingFor32BitIOS: buildParameters.triple.os == .ios && buildParameters.triple.arch?.is32Bit == true
             )
             let packagePIFBuilder = PackagePIFBuilder(
                 modulesGraph: self.graph,
@@ -686,9 +687,11 @@ public final class PIFBuilder {
 
 fileprivate final class PackagePIFBuilderDelegate: PackagePIFBuilder.BuildDelegate {
     let package: ResolvedPackage
+    let isBuildingFor32BitIOS: Bool
 
-    init(package: ResolvedPackage) {
+    init(package: ResolvedPackage, isBuildingFor32BitIOS: Bool) {
         self.package = package
+        self.isBuildingFor32BitIOS = isBuildingFor32BitIOS
     }
 
     var isRootPackage: Bool {
