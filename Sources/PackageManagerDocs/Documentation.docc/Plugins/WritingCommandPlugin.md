@@ -171,6 +171,15 @@ Consequently, the plugin example uses the built-in `ArgumentExtractor` helper in
 Plugin entry points are marked `throws`, and any errors thrown from the entry point causes the plugin invocation to be marked as having failed.
 The thrown error is presented to the user, and should include a clear description of what went wrong.
 
+By default, `swift package` exits with `1` when a command plugin throws an error.
+To exit with a different code, for example to let a script tell several outcomes apart, throw an `ExitCode`.
+Package manager doesn't present an `ExitCode` to the user, so print or emit any message before throwing it:
+
+```swift
+print("Performance improved, update the stored thresholds.")
+throw ExitCode(4)
+```
+
 Additionally, plugins can use the `Diagnostics` API in PackagePlugin to emit warnings and errors that optionally include references to file paths and line numbers in those files.
 
 ### Debugging and Testing

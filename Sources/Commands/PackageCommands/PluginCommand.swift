@@ -376,7 +376,7 @@ struct PluginCommand: AsyncSwiftCommand {
         let allowNetworkConnectionsCopy = allowNetworkConnections
 
         let buildEnvironment = buildParameters.buildEnvironment
-        let _ = try await pluginTarget.invoke(
+        let exitCode = try await pluginTarget.invoke(
             action: .performCommand(package: package, arguments: arguments),
             buildEnvironment: buildEnvironment,
             workers: buildParameters.workers,
@@ -396,6 +396,10 @@ struct PluginCommand: AsyncSwiftCommand {
             callbackQueue: delegateQueue,
             delegate: pluginDelegate
         )
+
+        guard exitCode == 0 else {
+            throw ExitCode(exitCode)
+        }
 
         // TODO: We should also emit a final line of output regarding the result.
     }

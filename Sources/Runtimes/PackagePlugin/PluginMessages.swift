@@ -349,6 +349,9 @@ enum PluginToHostMessage: Codable {
     /// The plugin emits a progress message.
     case emitProgress(message: String)
 
+    /// The plugin is about to exit with an exit code that it chose, so a nonzero one needs no diagnostic.
+    case exitCodeSpecified
+
     /// The plugin defines a build command.
     case defineBuildCommand(configuration: CommandConfiguration, inputFiles: [URL], outputFiles: [URL])
 
