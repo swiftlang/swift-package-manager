@@ -273,6 +273,38 @@ struct SwiftBuildSystemTests {
     }
 
     @Test(
+        .requireHostOS(.macOS),
+        arguments: [
+            (triple: "armv7-apple-ios", expected: "NO" as String?),
+            (triple: "arm64-apple-ios", expected: nil as String?),
+        ]
+    )
+    func deploymentTargetBelowSDKRangeIsNotAnErrorFor32BitIOS(
+        triple: String,
+        expected: String?,
+    ) async throws {
+        try await withInstantiatedSwiftBuildSystem(
+            fromFixture: "PIFBuilder/Simple",
+            buildParameters: mockBuildParameters(
+                destination: .target,
+                toolchain: try UserToolchain.default,
+                buildSystemKind: .swiftbuild,
+                triple: try Triple(triple),
+            ),
+        ) { swiftBuild, service, session, _, _ in
+            let buildSettings: SWBBuildParameters = try await swiftBuild.makeBuildParameters(
+                service: service,
+                session: session,
+                symbolGraphOptions: nil,
+                shouldDisableSandbox: false,
+            )
+
+            let synthesized = try #require(buildSettings.overrides.synthesized)
+            #expect(synthesized.table["__DIAGNOSE_INVALID_DEPLOYMENT_TARGET_AS_ERROR"] == expected)
+        }
+    }
+
+    @Test(
         arguments: [
             (architectures: ["arm64"], expected: "YES" as String?),
             (architectures: ["arm64", "x86_64"], expected: "YES" as String?),
