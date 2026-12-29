@@ -199,6 +199,40 @@ struct ResourcesTests{
     }
 
     @Test(
+        .requireHostOS(.macOS),
+        .issue("https://github.com/swiftlang/swift-package-manager/issues/8510", relationship: .verifies),
+    )
+    func movedBinaryResourcesThroughSymlink() async throws {
+        try await fixture(name: "Resources/Moved") { fixturePath in
+            let product = "SwiftyResource"
+            try await executeSwiftBuild(fixturePath, extraArgs: ["--product", product], buildSystem: .native)
+            let binPath = try await getBinPath(fixturePath, configuration: .debug, buildSystem: .native)
+
+            let realDirectory = fixturePath.appending(components: "install", "real")
+            let linkDirectory = fixturePath.appending(components: "install", "bin")
+            try localFileSystem.createDirectory(realDirectory, recursive: true)
+            try localFileSystem.createDirectory(linkDirectory, recursive: true)
+            let executable = realDirectory.appending(product)
+            let bundleName = "Resources_SwiftyResource.bundle"
+            try localFileSystem.move(from: binPath.appending(product), to: executable)
+            try localFileSystem.move(
+                from: binPath.appending(bundleName),
+                to: realDirectory.appending(bundleName),
+            )
+
+            let link = linkDirectory.appending(product)
+            let chainedLink = linkDirectory.appending("chain")
+            try localFileSystem.createSymbolicLink(link, pointingAt: executable, relative: true)
+            try localFileSystem.createSymbolicLink(chainedLink, pointingAt: link, relative: true)
+
+            for path in [executable, link, chainedLink] {
+                let output = try await AsyncProcess.checkNonZeroExit(args: path.pathString)
+                #expect(output.contains("foo"))
+            }
+        }
+    }
+
+    @Test(
         .IssueWindowsCannotSaveAttachment,
         .tags(
             .Feature.Command.Build,

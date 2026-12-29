@@ -434,14 +434,21 @@ public final class SwiftModuleBuildDescription {
                     let mainPath = \(mainPathSubstitution)
                     let buildPath = "\(bundlePath.pathString.asSwiftStringLiteralConstant)"
 
-                    let preferredBundle = Bundle(path: mainPath)
-
-                    guard let bundle = preferredBundle ?? Bundle(path: buildPath) else {
-                        // Users can write a function called fatalError themselves, we should be resilient against that.
-                        Swift.fatalError("could not load resource bundle: from \\(mainPath) or \\(buildPath)")
+                    if let bundle = Bundle(path: mainPath) ?? Bundle(path: buildPath) {
+                        return bundle
                     }
 
-                    return bundle
+                    #if os(macOS)
+                    // A symlinked executable may have its resources beside the real executable.
+                    if let executable = Bundle.main.executableURL?.resolvingSymlinksInPath(),
+                       let bundle = Bundle(url: executable.deletingLastPathComponent()
+                           .appendingPathComponent("\(bundlePath.basename.asSwiftStringLiteralConstant)")) {
+                        return bundle
+                    }
+                    #endif
+
+                    // Users can write a function called fatalError themselves, we should be resilient against that.
+                    Swift.fatalError("could not load resource bundle: from \\(mainPath) or \\(buildPath)")
                 }()
             }
             """
