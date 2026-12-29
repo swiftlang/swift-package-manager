@@ -12,6 +12,7 @@ struct MyPlugin: CommandPlugin {
                 let process = Process()
                 process.executableURL = URL(fileURLWithPath: tool.path.string)
                 try process.run()
+                process.waitUntilExit()
             }
             catch {
                 print("error: \(error)")

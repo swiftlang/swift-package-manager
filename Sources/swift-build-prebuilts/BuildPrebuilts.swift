@@ -20,10 +20,16 @@ public import ArgumentParser
 public import Basics
 import Foundation
 public import PackageModel
+import Subprocess
 import struct TSCBasic.ByteString
 import let TSCBasic.stdoutStream
 import struct TSCBasic.SHA256
 import Workspace
+#if canImport(System)
+import System
+#else
+import SystemPackage
+#endif
 
 @main
 struct BuildPrebuilts: AsyncParsableCommand {
@@ -231,7 +237,6 @@ struct BuildPrebuilts: AsyncParsableCommand {
             try await shell("git restore .", cwd: repoDir)
         }
 
-        try fileSystem.changeCurrentWorkingDirectory(to: stageDir)
         try fileSystem.removeFileTree(srcDir)
     }
 
@@ -312,30 +317,26 @@ struct BuildPrebuilts: AsyncParsableCommand {
 }
 
 func shell(_ command: String, cwd: AbsolutePath) async throws {
-    _ = FileManager.default.changeCurrentDirectoryPath(cwd.pathString)
-
 #if os(Windows)
     let arguments = ["C:\\Windows\\System32\\cmd.exe", "/c", command]
 #else
     let arguments = ["/bin/bash", "-c", command]
 #endif
-    let process = AsyncProcess(
-        arguments: arguments,
-        outputRedirection: .none
-    )
     print("Running:", command)
-    try process.launch()
-    let result = try await process.waitUntilExit()
-    switch result.exitStatus {
-    case .terminated(code: let code):
+    let result = try await Subprocess.run(
+        .path(FilePath(arguments[0])),
+        arguments: Subprocess.Arguments(Array(arguments.dropFirst())),
+        workingDirectory: FilePath(cwd.pathString),
+        output: .fileDescriptor(.standardOutput, closeAfterSpawningProcess: false),
+        error: .fileDescriptor(.standardError, closeAfterSpawningProcess: false)
+    )
+    switch result.terminationStatus {
+    case .exited(let code):
         if code != 0 {
             throw StringError("Command exited with code \(code): \(command)")
         }
-#if os(Windows)
-    case .abnormal(exception: let exception):
-        throw StringError("Command threw exception \(exception): \(command)")
-#else
-    case .signalled(signal: let signal):
+#if !os(Windows)
+    case .signaled(let signal):
         throw StringError("Command exited on signal \(signal): \(command)")
 #endif
     }

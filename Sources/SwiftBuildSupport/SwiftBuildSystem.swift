@@ -25,7 +25,6 @@ public import PackageLoading
 @_spi(SwiftPMInternal)
 public import SPMBuildCore
 
-public import class Basics.AsyncProcess
 public import func TSCBasic.memoize
 public import protocol TSCBasic.OutputByteStream
 public import func TSCBasic.withTemporaryFile
@@ -647,7 +646,6 @@ public final class SwiftBuildSystem: SPMBuildCore.BuildSystem {
                 toolsVersion: plugin.toolsVersion,
                 workers: self.buildParameters.workers,
                 observabilityScope: observabilityScope,
-                callbackQueue: DispatchQueue.sharedConcurrent,
                 delegate: delegate
             )
 
