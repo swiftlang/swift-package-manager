@@ -39,6 +39,49 @@ typealias ProcessID = AsyncProcess.ProcessID
 )
 struct MiscellaneousTestCase {
     @Test(
+        .requiresSwiftConcurrencySupport,
+        .requireHostOS(.macOS, "Uses the binary tool fixture"),
+        .issue("https://github.com/swiftlang/swift-package-manager/issues/9222", relationship: .verifies),
+        arguments: ["swift", "c"]
+    )
+    func binaryExecutableProductDependencyHasDiagnostic(
+        language: String
+    ) async throws {
+        try await fixture(name: "Miscellaneous/Plugins/BinaryToolProductPlugin") { fixturePath in
+            // Reuse the binary product but depend on it as a regular executable target.
+            try localFileSystem.writeFileContents(
+                fixturePath.appending("Package.swift"),
+                string: """
+                // swift-tools-version: 6.0
+                import PackageDescription
+                let package = Package(
+                    name: "Repro",
+                    dependencies: [.package(path: "Dependency")],
+                    targets: [.executableTarget(
+                        name: "Repro",
+                        dependencies: [.product(name: "MyVendedSourceGenBuildTool", package: "Dependency")]
+                    )]
+                )
+                """
+            )
+            let sourceDirectory = fixturePath.appending(components: "Sources", "Repro")
+            try localFileSystem.createDirectory(sourceDirectory, recursive: true)
+            try localFileSystem.writeFileContents(
+                sourceDirectory.appending("main.\(language)"),
+                string: language == "swift" ? "print(0)" : "int main(void) { return 0; }"
+            )
+
+            do {
+                _ = try await executeSwiftBuild(fixturePath, buildSystem: .native)
+                Issue.record("Expected build to fail")
+            } catch SwiftPMError.executionFailure(_, _, let stderr) {
+                #expect(stderr.contains("target 'Repro' cannot depend on binary executable product 'MyVendedSourceGenBuildTool' when using the native build system"))
+                #expect(!stderr.contains("InternalError"))
+            }
+        }
+    }
+
+    @Test(
         .tags(
             .Feature.Command.Build,
         ),

@@ -48,6 +48,7 @@ extension LLBuildManifestBuilder {
                 switch product.type {
                 case .executable, .snippet, .library(.dynamic), .macro:
                     guard let productDescription else {
+                        try self.diagnoseUnsupportedBinaryExecutableDependency(product, from: target.target)
                         throw InternalError("No build description for product: \(product)")
                     }
                     // Establish a dependency on binary of the product.
