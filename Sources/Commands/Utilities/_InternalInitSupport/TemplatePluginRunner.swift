@@ -135,6 +135,8 @@ enum TemplatePluginRunner {
             echoOutput: false
         )
 
+        let delegateQueue = DispatchQueue(label: "plugin-invocation")
+
         let workingDir = try swiftCommandState.options.locations.packageDirectory
             ?? swiftCommandState.fileSystem.currentWorkingDirectory
             ?? { throw InternalError("Could not determine working directory") }()
@@ -156,7 +158,7 @@ enum TemplatePluginRunner {
             fileSystem: swiftCommandState.fileSystem,
             modulesGraph: packageGraph,
             observabilityScope: swiftCommandState.observabilityScope,
-            callbackQueue: DispatchQueue(label: "plugin-invocation"),
+            callbackQueue: delegateQueue,
             delegate: pluginDelegate
         )
 
@@ -170,7 +172,8 @@ enum TemplatePluginRunner {
                 command: arguments
             )
         }
-        return pluginDelegate.lineBufferedOutput
+        // Output callbacks are dispatched async onto delegateQueue, so the read must queue up behind them.
+        return delegateQueue.sync { pluginDelegate.lineBufferedOutput }
     }
 
     /// Safely casts a `ResolvedModule` to a `PluginModule`, or throws if invalid.
