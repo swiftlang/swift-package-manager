@@ -50,6 +50,22 @@ public class LLBuildManifestBuilder {
         }
     }
 
+    /// Native builds cannot link a binary-only executable product into another target.
+    /// Keep other missing build descriptions as internal errors at their original call sites.
+    func diagnoseUnsupportedBinaryExecutableDependency(
+        _ product: ResolvedProduct,
+        from target: ResolvedModule
+    ) throws {
+        guard product.type == .executable,
+              !product.modules.isEmpty,
+              product.modules.allSatisfy({ $0.type == .binary }) else {
+            return
+        }
+        throw StringError(
+            "target '\(target.name)' cannot depend on binary executable product '\(product.name)' when using the native build system"
+        )
+    }
+
     /// The build plan to work on.
     public let plan: BuildPlan
 
