@@ -2074,6 +2074,24 @@ struct BuildCommandTestCases {
         }
     }
 
+    @Test(.issue("https://github.com/swiftlang/swift-package-manager/issues/10983", relationship: .defect))
+    func doesNotRebuildWhenSwitchingConfigurations() async throws {
+        try await fixture(name: "DependencyResolution/Internal/Simple") { fixturePath in
+            func buildAndGetExecutableModificationDate(_ configuration: BuildConfiguration) async throws -> Date {
+                try await executeSwiftBuild(fixturePath, configuration: configuration, buildSystem: .swiftbuild)
+                let binPath = try await getBinPath(fixturePath, configuration: configuration, buildSystem: .swiftbuild)
+                let executable = binPath.appending(component: executableName("Foo"))
+                return try #require(FileManager.default.attributesOfItem(atPath: executable.pathString)[.modificationDate] as? Date)
+            }
+
+            let releaseDate = try await buildAndGetExecutableModificationDate(.release)
+            let debugDate = try await buildAndGetExecutableModificationDate(.debug)
+
+            #expect(try await buildAndGetExecutableModificationDate(.release) == releaseDate)
+            #expect(try await buildAndGetExecutableModificationDate(.debug) == debugDate)
+        }
+    }
+
     @Test(
         arguments: SupportedBuildSystemOnAllPlatforms,
     )
