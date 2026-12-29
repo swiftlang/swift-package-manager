@@ -307,6 +307,97 @@ struct SwiftBuildSystemTests {
         }
     }
 
+    @Test
+func toolchainCompilerPathsAreForwardedToSwiftBuild() async throws {
+    // MockToolchain reports compiler paths that differ from the real default toolchain.
+    let toolchainRoot = try Basics.AbsolutePath(validating: NSTemporaryDirectory())
+        .appending(component: "toolchain-\(UUID().uuidString)")
+    let binDir = toolchainRoot.appending(components: "usr", "bin")
+    try FileManager.default.createDirectory(atPath: binDir.pathString, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(atPath: toolchainRoot.pathString) }
+    let mockSwiftc = binDir.appending(component: "swiftc")
+    #expect(FileManager.default.createFile(atPath: mockSwiftc.pathString, contents: Data()))
+    let mockToolchain = try MockToolchain(swiftCompilerPath: mockSwiftc)
+    let buildParameters = mockBuildParameters(
+        destination: .host,
+        toolchain: mockToolchain,
+        buildSystemKind: .swiftbuild,
+    )
+    try await withInstantiatedSwiftBuildSystem(
+        fromFixture: "PIFBuilder/Simple",
+        buildParameters: buildParameters,
+    ) { swiftBuild, service, session, _, _ in
+        let parameters = try await swiftBuild.makeBuildParameters(
+            service: service, session: session, symbolGraphOptions: nil,
+            setToolchainSetting: true, shouldDisableSandbox: false,
+        )
+        let table = try #require(parameters.overrides.synthesized?.table)
+        #expect(table["SWIFT_EXEC"] == mockSwiftc.pathString)
+        #expect(table["CC"] == "/fake/path/to/clang")
+        let realSwiftc = try UserToolchain.default.swiftCompilerPath.pathString
+        #expect(table["SWIFT_EXEC"] != realSwiftc)
+    }
+}
+
+/// The SDK of the active run destination, or nil if there is none. This is empty for Swift SDK run destinations.
+    private func toolchainSDK(of parameters: SWBBuildParameters) -> String? {
+        parameters.activeRunDestination?.sdk
+    }
+
+    @Test
+    func sdkRootOverrideIsUsedAsRunDestinationSDK() async throws {
+        let sdkRootOverride = Basics.AbsolutePath("/fake/sdk")
+        let buildParameters = mockBuildParameters(
+            destination: .host,
+            toolchain: try UserToolchain.default,
+            buildSystemKind: .swiftbuild,
+            sdkRootOverride: sdkRootOverride,
+        )
+
+        try await withInstantiatedSwiftBuildSystem(
+            fromFixture: "PIFBuilder/Simple",
+            buildParameters: buildParameters,
+        ) { swiftBuild, service, session, _, _ in
+            let parameters = try await swiftBuild.makeBuildParameters(
+                service: service,
+                session: session,
+                symbolGraphOptions: nil,
+                setToolchainSetting: false,
+                shouldDisableSandbox: false,
+            )
+
+            #expect(toolchainSDK(of: parameters) == sdkRootOverride.pathString)
+        }
+    }
+
+    @Test
+    func sdkRootOverrideIsIgnoredForNoneOSTriples() async throws {
+        let sdkRootOverride = Basics.AbsolutePath("/fake/sdk")
+        let buildParameters = mockBuildParameters(
+            destination: .target,
+            toolchain: try UserToolchain.default,
+            buildSystemKind: .swiftbuild,
+            triple: try Triple("armv7em-apple-none-macho"),
+            sdkRootOverride: sdkRootOverride,
+        )
+
+        try await withInstantiatedSwiftBuildSystem(
+            fromFixture: "PIFBuilder/Simple",
+            buildParameters: buildParameters,
+        ) { swiftBuild, service, session, _, _ in
+            let parameters = try await swiftBuild.makeBuildParameters(
+                service: service,
+                session: session,
+                symbolGraphOptions: nil,
+                setToolchainSetting: false,
+                shouldDisableSandbox: false,
+            )
+
+            #expect(toolchainSDK(of: parameters) != nil)
+            #expect(toolchainSDK(of: parameters) != sdkRootOverride.pathString)
+        }
+    }
+
     @Suite(
         .tags(
             .FunctionalArea.LinkSwiftStaticStdlib,
