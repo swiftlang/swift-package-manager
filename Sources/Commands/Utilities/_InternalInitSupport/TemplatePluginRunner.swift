@@ -91,7 +91,8 @@ enum TemplatePluginRunner {
             .contains(where: { package.path.isDescendantOfOrEqual(to: $0) }) ? [] : [package.path]
         let toolSearchDirs = try defaultToolSearchDirectories(using: swiftCommandState)
 
-        let buildParams = try swiftCommandState.toolsBuildParameters
+        var buildParams = try swiftCommandState.toolsBuildParameters
+        buildParams.buildSystemKind = buildSystemKind
         let buildSystem = try await swiftCommandState.createBuildSystem(
             explicitBuildSystem: buildSystemKind,
             cacheBuildManifest: false,
@@ -123,7 +124,7 @@ enum TemplatePluginRunner {
                     return nil
                 }
             } else {
-                return buildParams.buildPath.appending(path)
+                return try await buildSystem.buildProductsPath(for: buildParams).appending(path)
             }
         }
 
