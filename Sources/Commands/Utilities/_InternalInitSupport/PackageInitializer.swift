@@ -326,7 +326,8 @@ struct StandardPackageInitializer: PackageInitializer {
 
         let initPackage = try InitPackage(
             name: packageName,
-            options: .init(packageType: .empty, supportedTestingLibraries: []),
+            packageType: knownType,
+            supportedTestingLibraries: supportedTestingLibraries,
             destinationPath: cwd,
             installedSwiftPMConfiguration: swiftCommandState.getHostToolchain().installedSwiftPMConfiguration,
             fileSystem: self.swiftCommandState.fileSystem
