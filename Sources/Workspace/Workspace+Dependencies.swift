@@ -1115,6 +1115,12 @@ extension Workspace {
         else {
             return nil
         }
+        // the dependencies of missing packages are not known yet, so a package that looks unused may still be required.
+        guard let hasMissingPackages = observabilityScope
+            .trap({ try !dependencyManifests.missingPackages.isEmpty })
+        else {
+            return nil
+        }
         for dependency in await self.state.dependencies.filter(\.packageRef.kind.isResolvable) {
             // a required dependency that is already loaded (managed) should be represented in the `Package.resolved` store.
             // also comparing location as it may have changed at this point
@@ -1123,6 +1129,10 @@ extension Workspace {
                 if resolvedPackagesStore.resolvedPackages[comparingLocation: dependency.packageRef] == .none {
                     resolvedPackagesStore.add(dependency)
                 }
+            } else if hasMissingPackages,
+                      !requiredDependencies.contains(where: { $0.identity == dependency.packageRef.identity })
+            {
+                continue
             } else if let pin = resolvedPackagesStore.resolvedPackages[dependency.packageRef.identity] {
                 // otherwise, it should *not* be in the `Package.resolved` store.
                 resolvedPackagesStore.remove(pin)
