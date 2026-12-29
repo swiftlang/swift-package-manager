@@ -27,6 +27,26 @@ import class Foundation.ProcessInfo
 struct TestDiscoveryTests {
 
     @Test(
+        .issue("https://github.com/swiftlang/swift-package-manager/issues/8623", relationship: .verifies),
+        .enabled(if: [.macOS, .linux].contains(ProcessInfo.hostOperatingSystem)),
+    )
+    func testObservationHasExplicitSendability() async throws {
+        try await fixture(name: "Miscellaneous/TestDiscovery/hello world") { fixturePath in
+            let (stdout, stderr) = try await executeSwiftTest(
+                fixturePath,
+                extraArgs: ["--test-output", "experimentalSummary"],
+                Xswiftc: ["-Xfrontend", "-require-explicit-sendable", "-warnings-as-errors"],
+                buildSystem: .native,
+                throwIfCommandFails: true
+            )
+            let diagnostics = stdout + stderr
+            #expect(!diagnostics.contains("public class 'SwiftPMXCTestObserver' does not specify"))
+            #expect(!diagnostics.contains("public class 'FileLock' does not specify"))
+            #expect(stdout.contains("Executed 1 test"))
+        }
+    }
+
+    @Test(
         .tags(
             .Feature.Command.Build,
         ),
