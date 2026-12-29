@@ -3479,6 +3479,148 @@ final class WorkspaceTests: XCTestCase {
         }
     }
 
+    /// Resolves `Root1`, which pins `foo` to 1.0.0 through `Dep1`, and then `Root2`, which depends on `Dep2` instead.
+    private func checkReplacingDependency(
+        sourceControl: Bool = false,
+        with fooDependencies: [MockDependency],
+        resetState: Bool = false,
+        _ check: (MockWorkspace.ResolvedResult, [Basics.Diagnostic]) -> Void
+    ) async throws {
+        let fs = InMemoryFileSystem()
+
+        func root(_ name: String, dependency: String) throws -> MockPackage {
+            try MockPackage(
+                name: name,
+                targets: [
+                    MockTarget(name: name, dependencies: [.product(name: dependency, package: dependency)]),
+                ],
+                dependencies: [
+                    sourceControl
+                        ? .sourceControl(path: "./\(dependency)", requirement: .exact("1.0.0"))
+                        : .fileSystem(path: "./\(dependency)"),
+                ]
+            )
+        }
+
+        func replaceable(_ name: String, dependencies: [MockDependency]) throws -> MockPackage {
+            try MockPackage(
+                name: name,
+                targets: [
+                    MockTarget(
+                        name: name,
+                        dependencies: dependencies.isEmpty ? [] : [.product(name: "Foo", package: "foo")]
+                    ),
+                ],
+                products: [MockProduct(name: name, modules: [name])],
+                dependencies: dependencies,
+                versions: ["1.0.0", nil]
+            )
+        }
+
+        func foo(url: String) throws -> MockPackage {
+            try MockPackage(
+                name: "Foo",
+                url: url,
+                targets: [MockTarget(name: "Foo")],
+                products: [MockProduct(name: "Foo", modules: ["Foo"])],
+                versions: ["1.0.0", "1.5.0"]
+            )
+        }
+
+        let workspace = try await MockWorkspace(
+            sandbox: AbsolutePath("/tmp/ws/"),
+            fileSystem: fs,
+            roots: [
+                root("Root1", dependency: "Dep1"),
+                root("Root2", dependency: "Dep2"),
+            ],
+            packages: [
+                replaceable(
+                    "Dep1",
+                    dependencies: [.sourceControl(url: "https://localhost/org/foo", requirement: .exact("1.0.0"))]
+                ),
+                replaceable("Dep2", dependencies: fooDependencies),
+                foo(url: "https://localhost/org/foo"),
+                foo(url: "https://localhost/fork/foo"),
+            ]
+        )
+
+        try await workspace.checkPackageGraph(roots: ["Root1"]) { _, diagnostics in
+            XCTAssertNoDiagnostics(diagnostics)
+        }
+        workspace.checkResolved { result in
+            result.check(dependency: "foo", at: .checkout(.version("1.0.0")))
+        }
+
+        try await workspace.closeWorkspace(resetState: resetState, resetResolvedFile: false)
+
+        // Make sure the origin hash of the two roots is different.
+        let manifest = try workspace.pathToRoot(withName: "Root2").appending(component: Manifest.filename)
+        try fs.writeFileContents(manifest, string: fs.readFileContents(manifest).appending("\n"))
+
+        try await workspace.checkPackageGraph(roots: ["Root2"]) { _, diagnostics in
+            workspace.checkResolved { result in
+                check(result, diagnostics)
+            }
+        }
+    }
+
+    func testReplacingLocalDependencyKeepsResolvedVersion() async throws {
+        try await self.checkReplacingDependency(
+            with: [.sourceControl(url: "https://localhost/org/foo", requirement: .upToNextMajor(from: "1.0.0"))]
+        ) { result, diagnostics in
+            XCTAssertNoDiagnostics(diagnostics)
+            result.check(dependency: "foo", at: .checkout(.version("1.0.0")))
+        }
+    }
+
+    func testReplacingLocalDependencyKeepsResolvedVersionWithoutState() async throws {
+        try await self.checkReplacingDependency(
+            with: [.sourceControl(url: "https://localhost/org/foo", requirement: .upToNextMajor(from: "1.0.0"))],
+            resetState: true
+        ) { result, diagnostics in
+            XCTAssertNoDiagnostics(diagnostics)
+            result.check(dependency: "foo", at: .checkout(.version("1.0.0")))
+        }
+    }
+
+    func testReplacingSourceControlDependencyKeepsResolvedVersion() async throws {
+        try await self.checkReplacingDependency(
+            sourceControl: true,
+            with: [.sourceControl(url: "https://localhost/org/foo", requirement: .upToNextMajor(from: "1.0.0"))]
+        ) { result, diagnostics in
+            XCTAssertNoDiagnostics(diagnostics)
+            result.check(dependency: "foo", at: .checkout(.version("1.0.0")))
+        }
+    }
+
+    func testReplacingDependencyUpdatesUnsatisfiedResolvedVersion() async throws {
+        try await self.checkReplacingDependency(
+            with: [.sourceControl(url: "https://localhost/org/foo", requirement: .upToNextMajor(from: "1.2.0"))]
+        ) { result, diagnostics in
+            XCTAssertNoDiagnostics(diagnostics)
+            result.check(dependency: "foo", at: .checkout(.version("1.5.0")))
+        }
+    }
+
+    func testReplacingDependencyRemovesUnusedResolvedPackage() async throws {
+        try await self.checkReplacingDependency(with: []) { result, diagnostics in
+            XCTAssertNoDiagnostics(diagnostics)
+            result.check(notPresent: "foo")
+        }
+    }
+
+    func testReplacingDependencyWithDifferentLocationAndRevision() async throws {
+        try await self.checkReplacingDependency(
+            with: [.sourceControl(url: "https://localhost/fork/foo", requirement: .upToNextMajor(from: "1.0.0"))]
+        ) { _, diagnostics in
+            // The version stays at 1.0.0, but the new location has a different revision for it.
+            testDiagnostics(diagnostics) { result in
+                result.check(diagnostic: .contains("does not match previously recorded value"), severity: .error)
+            }
+        }
+    }
+
     func testMissingLocalDependencyDiagnostic() async throws {
         let sandbox = AbsolutePath("/tmp/ws/")
         let fs = InMemoryFileSystem()
