@@ -937,6 +937,11 @@ public final class SwiftBuildSystem: SPMBuildCore.BuildSystem {
         // Generate a table of any overriding build settings.
         var settings: [String: String] = [:]
 
+        // Keep generated module maps and Swift-generated headers separate across configurations.
+        // Otherwise switching between debug and release overwrites the other configuration's
+        // outputs and invalidates its incremental build even when the sources have not changed.
+        settings["GENERATED_MODULEMAP_DIR"] = "$(OBJROOT)/GeneratedModuleMaps$(EFFECTIVE_PLATFORM_NAME)/$(CONFIGURATION)"
+
         if setToolchainSetting {
             // Set the effective compilers unconditionally so a local toolchain / SWIFT_EXEC override is honoured.
             //
