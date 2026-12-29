@@ -637,21 +637,39 @@ class BuildPlanTestCase: BuildSystemProviderTestCase {
                 buildSystem: buildSystemProvider
             )
 
+            // Swift Build prints the verbose compile commands to stdout; also include stderr in case that changes.
             let out = if buildSystemProvider == .swiftbuild {
-                stderr
+                stdout + stderr
             } else {
                 stdout
             }
 
-            XCTAssertMatch(out, .contains("-module-name Foo"))
-            XCTAssertMatch(out, .contains("-module-name Zoo"))
-            XCTAssertMatch(out, .contains("-module-name Bar"))
-            XCTAssertMatch(out, .contains("-module-name Baz"))
-            XCTAssertMatch(out, .contains("-module-name App"))
-            XCTAssertMatch(out, .contains("-module-name exe"))
             if isFlagSupportedInDriver {
-                XCTAssertMatch(out, .contains("-package-name apppkg"))
-                XCTAssertMatch(out, .contains("-package-name foopkg"))
+                switch self.buildSystemProvider {
+                    case .native:
+                        XCTAssertMatch(out, .contains("-module-name Foo"))
+                        XCTAssertMatch(out, .contains("-module-name Zoo"))
+                        XCTAssertMatch(out, .contains("-module-name Bar"))
+                        XCTAssertMatch(out, .contains("-module-name Baz"))
+                        XCTAssertMatch(out, .contains("-module-name App"))
+                        XCTAssertMatch(out, .contains("-module-name exe"))
+                        XCTAssertMatch(out, .contains("-package-name apppkg"))
+                        XCTAssertMatch(out, .contains("-package-name foopkg"))
+
+                    case .swiftbuild:
+                        XCTAssertMatch(out, .contains("-module-name Foo"))
+                        XCTAssertMatch(out, .contains("-module-name Zoo"))
+                        XCTAssertMatch(out, .contains("-module-name Bar"))
+                        XCTAssertMatch(out, .contains("-module-name Baz"))
+                        XCTAssertMatch(out, .contains("-module-name App"))
+                        XCTAssertMatch(out, .contains("-module-name exe"))
+                        XCTAssertMatch(out, .contains("-package-name apppkg"))
+                        XCTAssertMatch(out, .contains("-package-name foopkg"))
+
+                    case .xcode:
+                        XCTFail("Test assertions have not been defined.")
+
+                }
                 // the flag is not supported if tools-version < 5.9
                 XCTAssertNoMatch(out, .contains("-package-name barpkg"))
             } else {

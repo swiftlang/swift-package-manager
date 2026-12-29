@@ -26,7 +26,7 @@ import Workspace
 import Testing
 
 extension Trait where Self == Testing.ConditionTrait {
-    public static var requiresAPIDigester: Self {
+    static var requiresAPIDigester: Self {
         enabled("This test requires a toolchain with swift-api-digester") {
             (try? UserToolchain.default.getSwiftAPIDigester()) != nil && ProcessInfo.hostOperatingSystem != .windows
         }
@@ -97,6 +97,28 @@ struct APIDiffTests {
             await expectThrowsCommandExecutionError(try await execute(["diagnose-api-breaking-changes", "1.2.3"], packagePath: packageRoot, buildSystem: buildSystem)) { error in
                 #expect(error.stdout.contains("1 breaking change detected in Foo"))
                 #expect(error.stdout.contains("💔 API breakage: func foo() has been removed"))
+            }
+        }
+    }
+
+    @Test(
+        .requiresAPIDigester,
+        .tags(
+            .Feature.Command.Package.DiagnoseApiBreakingChanges,
+        ),
+        arguments: SupportedBuildSystemOnAllPlatforms,
+    )
+    func testSimpleAPIDiffQuiet(buildSystem: BuildSystemProvider.Kind) async throws {
+        try await fixture(name: "Miscellaneous/APIDiff/", createGitRepo: true) { fixturePath in
+            let packageRoot = fixturePath.appending("Foo")
+            // Overwrite the existing decl.
+            try localFileSystem.writeFileContents(
+                packageRoot.appending("Foo.swift"),
+                string: "public let foo = 42"
+            )
+            await expectThrowsCommandExecutionError(try await execute(["--quiet", "diagnose-api-breaking-changes", "1.2.3"], packagePath: packageRoot, buildSystem: buildSystem)) { error in
+                #expect(error.stdout.contains("1 breaking change detected in Foo"))
+                #expect(error.stdout.contains("func foo() has been removed"))
             }
         }
     }
@@ -412,6 +434,44 @@ struct APIDiffTests {
         .tags(
             .Feature.Command.Package.DiagnoseApiBreakingChanges,
         ),
+        .issue("https://github.com/swiftlang/swift-package-manager/issues/10748", relationship: .verifies),
+        arguments: SupportedBuildSystemOnAllPlatforms,
+    )
+    func testAPIDiffAfterRemovingTargetFromProduct(buildSystem: BuildSystemProvider.Kind) async throws {
+        try await fixture(name: "Miscellaneous/APIDiff/ProductTargetRemoved") { packageRoot in
+            // This fixture's `Package.swift` lives directly in the fixture directory,
+            // so `fixture(createGitRepo:)` doesn't auto-tag it; tag it ourselves.
+            initGitRepo(packageRoot, tag: "1.2.3", addFile: false)
+            // Remove `Bar` from the product's target list while keeping the `Bar`
+            // target (and its sources) in the package, mirroring GH #10748.
+            try localFileSystem.writeFileContents(packageRoot.appending("Package.swift"), string:
+                """
+                // swift-tools-version:4.2
+                import PackageDescription
+
+                let package = Package(
+                    name: "ProductTargetRemoved",
+                    products: [
+                        .library(name: "ProductTargetRemoved", targets: ["Foo"]),
+                    ],
+                    targets: [
+                        .target(name: "Foo"),
+                        .target(name: "Bar"),
+                    ]
+                )
+                """
+            )
+            let (output, _) = try await execute(["diagnose-api-breaking-changes", "1.2.3"], packagePath: packageRoot, buildSystem: buildSystem)
+            #expect(output.contains("No breaking changes detected in Foo"))
+            #expect(!output.contains("Bar"))
+        }
+    }
+
+    @Test(
+        .requiresAPIDigester,
+        .tags(
+            .Feature.Command.Package.DiagnoseApiBreakingChanges,
+        ),
         arguments: SupportedBuildSystemOnAllPlatforms,
     )
     func testAPIDiffPackageWithPlugin(buildSystem: BuildSystemProvider.Kind) async throws {
@@ -623,5 +683,29 @@ struct APIDiffTests {
         await expectThrowsCommandExecutionError(try await execute(["experimental-api-diff", "1.2.3", "--regenerate-baseline"], packagePath: nil, buildSystem: buildSystem)) { error in
             #expect(error.stdout.contains("`swift package experimental-api-diff` has been renamed to `swift package diagnose-api-breaking-changes`"))
         }
+    }
+
+    @Test(
+        .tags(
+            .Feature.Command.Package.DiagnoseApiBreakingChanges,
+        ),
+    )
+    func serializedDiagnosticLocationWithFilePath() throws {
+        let file = AbsolutePath.root.appending(components: "src", "Foo.swift")
+        let metadata = try #require(
+            ObservabilityMetadata.serializedDiagnosticLocation(filename: file.pathString, line: 12)
+        )
+        #expect(metadata.fileLocation == FileLocation(file, line: 12))
+    }
+
+    @Test(
+        .tags(
+            .Feature.Command.Package.DiagnoseApiBreakingChanges,
+        ),
+        .bug("https://github.com/swiftlang/swift-package-manager/issues/10868"),
+        arguments: ["Swift.AnyHashable", "<compiler-generated>", ""],
+    )
+    func serializedDiagnosticLocationWithoutFilePath(filename: String) {
+        #expect(ObservabilityMetadata.serializedDiagnosticLocation(filename: filename, line: 2) == nil)
     }
 }

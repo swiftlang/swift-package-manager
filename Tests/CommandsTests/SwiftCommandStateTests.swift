@@ -14,6 +14,8 @@
 @testable import Build
 @testable import Commands
 @testable import CoreCommands
+@testable import PackageRegistry
+@testable import Workspace
 
 import struct SPMBuildCore.BuildSystemProvider
 @_spi(DontAdoptOutsideOfSwiftPMExposedForBenchmarksAndTestsOnly)
@@ -136,7 +138,10 @@ struct SwiftCommandStateTestSuites {
             environment: [:],
         )
 
-        #expect(state.computeSDKRootOverride() == AbsolutePath("/fake/sdk"))
+        // The `--sdk` option is resolved relative to the current working directory, so on
+        // Windows it gains a drive letter; resolve the expectation the same way.
+        let expectedSDKRoot = try #require(AbsolutePath(argument: "/fake/sdk"))
+        #expect(state.computeSDKRootOverride() == expectedSDKRoot)
     }
 
     @Test(
@@ -159,12 +164,13 @@ struct SwiftCommandStateTestSuites {
         ),
     )
     func sdkOptionTakesPrecedenceOverSDKROOTEnvironmentVariable() throws {
+        let sdkPath = AbsolutePath("/fake/sdk")
         let (state, _) = try Self.makeSDKRootOverrideState(
-            arguments: ["--sdk", "/fake/sdk"],
+            arguments: ["--sdk", sdkPath.pathString],
             environment: ["SDKROOT": "/fake/env/sdk"],
         )
 
-        #expect(state.computeSDKRootOverride() == AbsolutePath("/fake/sdk"))
+        #expect(state.computeSDKRootOverride() == sdkPath)
     }
 
     @Test(
@@ -173,8 +179,10 @@ struct SwiftCommandStateTestSuites {
         ),
     )
     func swiftSDKSuppressesSDKOptionWithWarning() throws {
+        let sdkPath = AbsolutePath("/fake/sdk")
+        let sdkSelector = "my-swift-sdk"
         let (state, output) = try Self.makeSDKRootOverrideState(
-            arguments: ["--sdk", "/fake/sdk", "--swift-sdk", "my-swift-sdk"],
+            arguments: ["--sdk", sdkPath.pathString, "--swift-sdk", sdkSelector],
             environment: [:],
         )
 
@@ -184,7 +192,7 @@ struct SwiftCommandStateTestSuites {
         let contents = try #require(output.bytes.validDescription)
         #expect(
             contents.contains(
-                "warning: ignoring the SDK '/fake/sdk' specified using '--sdk' because the Swift SDK 'my-swift-sdk' was selected with '--swift-sdk'"
+                "warning: ignoring the SDK '\(sdkPath.pathString)' specified using '--sdk' because the Swift SDK 'my-swift-sdk' was selected with '--swift-sdk'"
             ),
         )
     }
@@ -206,7 +214,7 @@ struct SwiftCommandStateTestSuites {
         let contents = try #require(output.bytes.validDescription)
         #expect(
             contents.contains(
-                "warning: ignoring the SDK '/fake/env/sdk' specified using the 'SDKROOT' environment variable because the Swift SDK 'my-swift-sdk' was selected with '--swift-sdk'"
+                "warning: ignoring the SDK '\(AbsolutePath("/fake/env/sdk"))' specified using the 'SDKROOT' environment variable because the Swift SDK 'my-swift-sdk' was selected with '--swift-sdk'"
             ),
         )
     }
@@ -218,7 +226,7 @@ struct SwiftCommandStateTestSuites {
         .enabled(if: ProcessInfo.hostOperatingSystem == .macOS),
     )
     func excludeFromBackupMarksDirectoryAsExcluded() async throws {
-        try await withTemporaryDirectory { tmpDir in
+        try withTemporaryDirectory { tmpDir in
             let scratchDirectory = tmpDir.appending(".build")
             try localFileSystem.createDirectory(scratchDirectory, recursive: true)
 
@@ -752,4 +760,32 @@ final class SwiftCommandStateTests: XCTestCase {
         }
     }
 
+    func testWorkspaceForAnotherRootUsesCommandRegistryCredentials() async throws {
+        try await withTemporaryDirectory { tmpDir in
+            let netrc = tmpDir.appending("netrc")
+            try localFileSystem.writeFileContents(netrc, string: "machine registry.example.com login user password secret\n")
+            // --netrc makes registries use netrc over the keychain on macOS
+            let state = try SwiftCommandState.makeMockState(
+                options: GlobalOptions.parse(["--package-path", tmpDir.pathString, "--netrc-file", netrc.pathString, "--netrc"]),
+            )
+
+            let workspace = try state.makeWorkspace(forRootPackage: tmpDir.appending("Baseline"))
+
+            let header = workspace.registryClient.authorizationProvider?(URL("https://registry.example.com"))
+            XCTAssertEqual(header, "Basic dXNlcjpzZWNyZXQ=")
+        }
+    }
+
+    func testWorkspaceForAnotherRootUsesCommandWorkspaceConfiguration() async throws {
+        try await withTemporaryDirectory { tmpDir in
+            let state = try SwiftCommandState.makeMockState(
+                options: GlobalOptions.parse(["--package-path", tmpDir.pathString, "--default-registry-url", "https://registry.example.com"]),
+            )
+
+            let workspace = try state.makeWorkspace(forRootPackage: tmpDir.appending("Baseline"))
+
+            XCTAssertEqual(workspace.configuration.defaultRegistry?.url, URL("https://registry.example.com"))
+            XCTAssertEqual(workspace.location.scratchDirectory, tmpDir.appending(components: "Baseline", ".build"))
+        }
+    }
 }

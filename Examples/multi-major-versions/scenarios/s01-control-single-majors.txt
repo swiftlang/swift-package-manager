@@ -1,0 +1,6 @@
+# Control. Vapor 4 and grpc 1.x both want NIO 2.x, so there is exactly one NIO and nothing should be aliased differently.
+dep: mini-vapor 4.0.0..<5.0.0
+dep: mini-grpc 1.0.0..<2.0.0
+build: ok
+contains: NIOCore v2.1.0
+not-contains: NIOCore v3.

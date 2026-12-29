@@ -10,9 +10,8 @@
 //
 //===----------------------------------------------------------------------===//
 
-import PackageModel
+public import PackageModel
 
-import func TSCBasic.topologicalSort
 import struct Basics.IdentifiableSet
 
 @available(*, deprecated, renamed: "ResolvedModule")
@@ -88,12 +87,12 @@ public struct ResolvedModule {
 
     /// Returns the recursive dependencies, across the whole package-graph.
     public func recursiveDependencies() throws -> [Dependency] {
-        try topologicalSort(self.dependencies) { $0.dependencies }
+        try topologicalSortIdentifiable(self.dependencies) { $0.dependencies }
     }
 
     /// Returns the recursive module dependencies, across the whole package-graph.
     public func recursiveModuleDependencies() throws -> [ResolvedModule] {
-        try topologicalSort(self.dependencies) { $0.dependencies }.compactMap { $0.module }
+        try topologicalSortIdentifiable(self.dependencies) { $0.dependencies }.compactMap { $0.module }
     }
 
     /// Returns the recursive dependencies, across the whole modules graph, which satisfy the input build environment,
@@ -101,7 +100,7 @@ public struct ResolvedModule {
     /// - Parameters:
     ///     - environment: The build environment to use to filter dependencies on.
     public func recursiveDependencies(satisfying environment: BuildEnvironment) throws -> [Dependency] {
-        try topologicalSort(dependencies(satisfying: environment)) { dependency in
+        try topologicalSortIdentifiable(dependencies(satisfying: environment)) { dependency in
             dependency.dependencies.filter { $0.satisfies(environment) }
         }
     }
@@ -166,10 +165,6 @@ public struct ResolvedModule {
     /// The list of platforms that are supported by this module.
     public let supportedPlatforms: [SupportedPlatform]
 
-    /// A constraint on which platforms this module needs to build for.
-    /// Note: currently only set to .host if prebuilts are enabled.
-    public let platformConstraint: PlatformConstraint
-
     /// True if this is a test module that is directly depended upon by other test modules
     /// in the same package.
     package let isTestSupportModule: Bool
@@ -201,7 +196,6 @@ public struct ResolvedModule {
         dependencies: [ResolvedModule.Dependency],
         defaultLocalization: String? = nil,
         supportedPlatforms: [SupportedPlatform],
-        platformConstraint: PlatformConstraint,
         platformVersionProvider: PlatformVersionProvider,
         isTestSupportModule: Bool = false
     ) {
@@ -210,7 +204,6 @@ public struct ResolvedModule {
         self.dependencies = dependencies
         self.defaultLocalization = defaultLocalization
         self.supportedPlatforms = supportedPlatforms
-        self.platformConstraint = platformConstraint
         self.platformVersionProvider = platformVersionProvider
         self.isTestSupportModule = isTestSupportModule
     }
@@ -295,7 +288,7 @@ extension ResolvedModule.Dependency: Hashable {
 
 extension ResolvedModule: Identifiable {
     /// Resolved module identity that uniquely identifies it in a modules graph.
-    public struct ID: Hashable {
+    public struct ID: Hashable, Sendable {
         @available(*, deprecated, renamed: "moduleName")
         public var targetName: String { self.moduleName }
 

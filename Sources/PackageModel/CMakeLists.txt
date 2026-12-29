@@ -34,10 +34,12 @@ add_library(PackageModel
   Module/BinaryModule.swift
   Module/ClangModule.swift
   Module/PluginModule.swift
+  Module/PrebuiltTarget.swift
   Module/SwiftModule.swift
   Module/SystemLibraryModule.swift
   Module/Module.swift
   ModuleMapType.swift
+  MultiMajorVersions.swift
   PackageModel.swift
   PackageIdentity.swift
   PackageReference.swift

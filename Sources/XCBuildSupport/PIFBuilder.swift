@@ -10,18 +10,18 @@
 //
 //===----------------------------------------------------------------------===//
 
-import Basics
+public import Basics
 import Foundation
-import PackageGraph
+public import PackageGraph
 import PackageLoading
-import PackageModel
+public import PackageModel
 import TSCUtility
 
 @_spi(SwiftPMInternal)
-import SPMBuildCore
+public import SPMBuildCore
 
-import func TSCBasic.memoize
-import func TSCBasic.topologicalSort
+public import func TSCBasic.memoize
+public import func TSCBasic.topologicalSort
 
 /// The parameters required by `PIFBuilder`.
 struct PIFBuilderParameters {
@@ -318,8 +318,8 @@ final class PackagePIFProjectBuilder: PIFProjectBuilder {
         // (including the Swift overlays).
         settings[.ENABLE_TESTING_SEARCH_PATHS] = "YES"
 
-        // XCTest search paths should only be specified for certain platforms (watchOS doesn't have XCTest).
-        for platform: PIF.BuildSettings.Platform in [.macOS, .iOS, .tvOS] {
+        // XCTest search paths should only be specified for certain platforms (DriverKit doesn't have XCTest).
+        for platform: PIF.BuildSettings.Platform in [.macOS, .iOS, .tvOS, .watchOS, .visionOS] {
             settings[.FRAMEWORK_SEARCH_PATHS, for: platform, default: ["$(inherited)"]]
                 .append("$(PLATFORM_DIR)/Developer/Library/Frameworks")
         }
@@ -414,6 +414,8 @@ final class PackagePIFProjectBuilder: PIFProjectBuilder {
         case .macro:
             // Macros are not supported when using XCBuild, similar to package plugins.
             return
+        case .prebuilt:
+            fatalError("TODO")
         }
     }
 
@@ -1949,6 +1951,7 @@ extension PIF.BuildSettings.Platform {
         case .macOS: .macOS
         case .tvOS: .tvOS
         case .watchOS: .watchOS
+        case .visionOS: .visionOS
         case .driverKit: .driverKit
         default: nil
         }

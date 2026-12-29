@@ -51,7 +51,7 @@ The package manager uses git tags, interpreted as a semantic version, to identif
 
 Use the version requirement when you declare the dependency to limit what the package manager can choose.
 The version requirement can be a range of possible semantic versions, a specific semantic version, a branch name, or a commit hash.
-The API reference documentation for [Package.Dependency](https://docs.swift.org/swiftpm/documentation/packagedescription/package/dependency) defines the methods to use.
+The API reference documentation for [Package.Dependency](https://docs.swift.org/latest/documentation/packagedescription/package/dependency) defines the methods to use.
 
 ### Packages with Traits
 
@@ -97,7 +97,7 @@ Local dependencies do not enforce version constraints, and instead use the versi
 
 ### System Library Dependencies
 
-In addition to depending on Swift packages, you can also depend on system libraries or, on Apple platforms, precompiled binary dependencies.
+In addition to depending on Swift packages, you can also depend on system libraries or precompiled binary dependencies.
 
 For more information on using a library provided by the system as a dependency, see <doc:AddingSystemLibraryDependency>.
 
@@ -110,6 +110,15 @@ After adding the binary target, you can add it to the list of dependencies for a
 
 For more information on identifying and verifying a binary target, see [Identifying binary dependencies](https://developer.apple.com/documentation/xcode/identifying-binary-dependencies).
 For more information on creating a binary target, see [Creating a multiplatform binary framework bundle](https://developer.apple.com/documentation/xcode/creating-a-multi-platform-binary-framework-bundle).
+
+### Precompiled Binary Targets using artifact bundles
+
+A `.binaryTarget` can depend on a C-ABI static library distributed as an `.artifactbundle`.
+Artifact bundles work on all platforms, including Apple's.
+On platforms other than Apple's, where XCFrameworks aren't available, an artifact bundle is the only way to distribute a precompiled binary target.
+Swift Package Manager introduced static library support with [SE-0482](https://github.com/swiftlang/swift-evolution/blob/main/proposals/0482-swiftpm-static-library-binary-target-non-apple-platforms.md).
+
+For the full `info.json` manifest schema an artifact bundle must provide, see <doc:ArtifactBundleReference>.
 
 ## Topics
 

@@ -14,22 +14,22 @@ import _Concurrency
 import Dispatch
 import Foundation
 
-import SPMBuildCore
-import Basics
+public import SPMBuildCore
+public import Basics
 import CoreCommands
 import PackageGraph
 import PackageModel
 import SourceControl
 import Workspace
 
-import protocol TSCBasic.DiagnosticLocation
-import class Basics.AsyncProcess
-import struct Basics.AsyncProcessResult
-import func TSCBasic.withTemporaryFile
+public import protocol TSCBasic.DiagnosticLocation
+public import class Basics.AsyncProcess
+public import struct Basics.AsyncProcessResult
+public import func TSCBasic.withTemporaryFile
 
-import enum TSCUtility.Diagnostics
-import struct TSCUtility.SerializedDiagnostics
-import var TSCUtility.verbosity
+public import enum TSCUtility.Diagnostics
+public import struct TSCUtility.SerializedDiagnostics
+public import var TSCUtility.verbosity
 
 /// Helper for emitting a JSON API baseline for a module.
 struct APIDigesterBaselineDumper {
@@ -114,10 +114,7 @@ struct APIDigesterBaselineDumper {
         try workingCopy.checkout(revision: baselineRevision)
 
         // Create the workspace for this package.
-        let workspace = try Workspace(
-            forRootPackage: baselinePackageRoot,
-            cancellator: swiftCommandState.cancellator
-        )
+        let workspace = try swiftCommandState.makeWorkspace(forRootPackage: baselinePackageRoot)
 
         let graph = try await workspace.loadPackageGraph(
             rootPath: baselinePackageRoot,
@@ -335,3 +332,15 @@ extension SerializedDiagnostics.SourceLocation {
 }
 
 extension SerializedDiagnostics.SourceLocation: @retroactive DiagnosticLocation {}
+
+extension ObservabilityMetadata {
+    /// Creates metadata pointing at the location of a serialized diagnostic.
+    package static func serializedDiagnosticLocation(filename: String, line: UInt64) -> ObservabilityMetadata? {
+        guard let path = try? AbsolutePath(validating: filename) else {
+            return nil
+        }
+        var metadata = ObservabilityMetadata()
+        metadata.fileLocation = .init(path, line: line < Int.max ? Int(line) : .none)
+        return metadata
+    }
+}
