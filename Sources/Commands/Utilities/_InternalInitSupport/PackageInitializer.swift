@@ -299,9 +299,8 @@ struct StandardPackageInitializer: PackageInitializer {
 
     /// Runs the standard package initialization process.
     func run() async throws {
-        guard let initModeString = self.initMode else {
-            throw StandardPackageInitializerError.missingInitMode
-        }
+        // Without a template source, an omitted `--type` creates a library.
+        let initModeString = self.initMode ?? InitPackage.PackageType.library.rawValue
         guard let knownType = InitPackage.PackageType(rawValue: initModeString) else {
             throw StandardPackageInitializerError.unsupportedPackageType(initModeString)
         }
@@ -338,13 +337,10 @@ struct StandardPackageInitializer: PackageInitializer {
 
     /// Errors that can occur during standard package initialization.
     enum StandardPackageInitializerError: Error, CustomStringConvertible {
-        case missingInitMode
         case unsupportedPackageType(String)
 
         var description: String {
             switch self {
-            case .missingInitMode:
-                "Specify a package type using the --type option."
             case .unsupportedPackageType(let type):
                 "Package type '\(type)' is not supported."
             }
