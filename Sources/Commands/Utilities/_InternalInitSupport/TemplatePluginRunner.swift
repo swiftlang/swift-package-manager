@@ -91,8 +91,7 @@ enum TemplatePluginRunner {
             .contains(where: { package.path.isDescendantOfOrEqual(to: $0) }) ? [] : [package.path]
         let toolSearchDirs = try defaultToolSearchDirectories(using: swiftCommandState)
 
-        var buildParams = try swiftCommandState.toolsBuildParameters
-        buildParams.buildSystemKind = buildSystemKind
+        let buildParams = try swiftCommandState.toolsBuildParameters
         let buildSystem = try await swiftCommandState.createBuildSystem(
             explicitBuildSystem: buildSystemKind,
             cacheBuildManifest: false,
@@ -124,7 +123,7 @@ enum TemplatePluginRunner {
                     return nil
                 }
             } else {
-                return try await buildSystem.buildProductsPath(for: buildParams).appending(path)
+                return buildParams.buildPath.appending(path)
             }
         }
 
@@ -134,8 +133,6 @@ enum TemplatePluginRunner {
             plugin: pluginTarget,
             echoOutput: false
         )
-
-        let delegateQueue = DispatchQueue(label: "plugin-invocation")
 
         let workingDir = try swiftCommandState.options.locations.packageDirectory
             ?? swiftCommandState.fileSystem.currentWorkingDirectory
@@ -158,7 +155,7 @@ enum TemplatePluginRunner {
             fileSystem: swiftCommandState.fileSystem,
             modulesGraph: packageGraph,
             observabilityScope: swiftCommandState.observabilityScope,
-            callbackQueue: delegateQueue,
+            callbackQueue: DispatchQueue(label: "plugin-invocation"),
             delegate: pluginDelegate
         )
 
@@ -172,8 +169,7 @@ enum TemplatePluginRunner {
                 command: arguments
             )
         }
-        // Output callbacks are dispatched async onto delegateQueue, so the read must queue up behind them.
-        return delegateQueue.sync { pluginDelegate.lineBufferedOutput }
+        return pluginDelegate.lineBufferedOutput
     }
 
     /// Safely casts a `ResolvedModule` to a `PluginModule`, or throws if invalid.

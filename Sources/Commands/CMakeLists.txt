@@ -39,7 +39,6 @@ add_library(Commands
   PackageCommands/Resolve.swift
   PackageCommands/ShowDependencies.swift
   PackageCommands/ShowExecutables.swift
-  PackageCommands/ShowTemplates.swift
   PackageCommands/ShowTraits.swift
   PackageCommands/SwiftPackageCommand.swift
   PackageCommands/ToolsVersionCommand.swift
@@ -57,7 +56,6 @@ add_library(Commands
   CommandWorkspaceDelegate.swift
   FileContentsMerger.swift
   XUnitXMLMerger.swift
-  TestCommands/TestTemplateCommand.swift
   Utilities/APIDigester.swift
   Utilities/DependenciesSerializer.swift
   Utilities/DescribedPackage.swift
