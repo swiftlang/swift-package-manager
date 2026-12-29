@@ -831,8 +831,8 @@ public struct SwiftSDK: Equatable {
         if let triple = customCompileTriple {
             swiftSDK.targetTriple = triple
 
-            if isBasedOnHostSDK && customToolsets.isEmpty {
-                // Don't pick up extraCLIOptions for a custom triple, since those are only valid for the host triple.
+            if isBasedOnHostSDK && customToolsets.isEmpty && triple != hostTriple {
+                // Host toolset extraCLIOptions are only valid for the host triple.
                 for tool in swiftSDK.toolset.knownTools.keys {
                     swiftSDK.toolset.knownTools[tool]?.extraCLIOptions = []
                 }
