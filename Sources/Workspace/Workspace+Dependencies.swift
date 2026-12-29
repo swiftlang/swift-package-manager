@@ -15,6 +15,7 @@ import _Concurrency
 public import struct Basics.AbsolutePath
 public import struct Basics.InternalError
 public import class Basics.ObservabilityScope
+import class Basics.ObservabilitySystem
 public import func Basics.os_signpost
 public import struct Basics.RelativePath
 public import enum Basics.SignpostName
@@ -82,7 +83,7 @@ extension Workspace {
             observabilityScope: observabilityScope
         )
         let rootManifestsMinimumToolsVersion = rootManifests.values.map(\.toolsVersion).min() ?? ToolsVersion.current
-        let resolvedFileOriginHash = try self.computeResolvedFileOriginHash(root: root)
+        let resolvedFileOriginHash = try await self.computeResolvedFileOriginHash(root: root, rootManifests: rootManifests)
 
         // Load the current manifests.
         let graphRoot = try PackageGraphRoot(
@@ -326,7 +327,11 @@ extension Workspace {
                 return try await resolveAndUpdateResolvedFile(forceResolution: false)
             }
 
-            let currentHash = try self.computeResolvedFileOriginHash(root: root)
+            let rootManifests = try await self.loadRootManifests(
+                packages: root.packages,
+                observabilityScope: observabilityScope
+            )
+            let currentHash = try await self.computeResolvedFileOriginHash(root: root, rootManifests: rootManifests)
             guard storedHash == currentHash else {
                 observabilityScope
                     .emit(
@@ -372,7 +377,10 @@ extension Workspace {
         }
     }
 
-    private func computeResolvedFileOriginHash(root: PackageGraphRootInput) throws -> String {
+    private func computeResolvedFileOriginHash(
+        root: PackageGraphRootInput,
+        rootManifests: [AbsolutePath: Manifest]
+    ) async throws -> String {
         var content = try root.packages.reduce(into: "") { partial, element in
             let path = try ManifestLoader.findManifest(
                 packagePath: element,
@@ -384,7 +392,46 @@ extension Workspace {
         content += root.dependencies.reduce(into: "") { partial, element in
             partial += element.locationString
         }
+        content += await self.localPackageManifestsContent(root: root, rootManifests: rootManifests)
         return content.sha256Checksum
+    }
+
+    private func localPackageManifestsContent(
+        root: PackageGraphRootInput,
+        rootManifests: [AbsolutePath: Manifest]
+    ) async -> String {
+        var pending = rootManifests.values.flatMap(\.dependencies) + root.dependencies
+        var visited = Set(root.packages)
+        var contents: [AbsolutePath: String] = [:]
+        while let dependency = pending.popLast() {
+            guard case .fileSystem(let settings) = dependency, visited.insert(settings.path).inserted else {
+                continue
+            }
+            guard let manifestPath = try? ManifestLoader.findManifest(
+                packagePath: settings.path,
+                fileSystem: self.fileSystem,
+                currentToolsVersion: self.currentToolsVersion
+            ), let manifestContent: String = try? self.fileSystem.readFileContents(manifestPath) else {
+                continue
+            }
+            contents[settings.path] = manifestContent
+            if let manifest = try? await self.manifestLoader.load(
+                packagePath: settings.path,
+                packageIdentity: settings.identity,
+                packageKind: .fileSystem(settings.path),
+                packageLocation: settings.path.pathString,
+                packageVersion: nil,
+                currentToolsVersion: self.currentToolsVersion,
+                identityResolver: self.identityResolver,
+                dependencyMapper: self.dependencyMapper,
+                fileSystem: self.fileSystem,
+                observabilityScope: ObservabilitySystem.NOOP,
+                delegateQueue: .sharedConcurrent
+            ) {
+                pending += manifest.dependencies
+            }
+        }
+        return contents.sorted { $0.key < $1.key }.map(\.value).joined()
     }
 
     @discardableResult
@@ -635,7 +682,7 @@ extension Workspace {
             observabilityScope: observabilityScope
         )
         let rootManifestsMinimumToolsVersion = rootManifests.values.map(\.toolsVersion).min() ?? ToolsVersion.current
-        let resolvedFileOriginHash = try self.computeResolvedFileOriginHash(root: root)
+        let resolvedFileOriginHash = try await self.computeResolvedFileOriginHash(root: root, rootManifests: rootManifests)
 
         // Load the current manifests.
         let graphRoot = try PackageGraphRoot(
