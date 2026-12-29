@@ -116,8 +116,8 @@ extension ModuleError: CustomStringConvertible {
         case .duplicateModule(let target, let packages):
             let packages = packages.map(\.description).sorted().joined(separator: "', '")
             return "multiple packages ('\(packages)') declare targets with a conflicting name: '\(target)’; target names need to be unique across the package graph"
-        case .moduleNotFound(let target, let type, let shouldSuggestRelaxedSourceDir, let expectedLocation):
-            var clauses = ["Source files for target \(target) of type \(type) should be located under '\(expectedLocation)/\(target)'"]
+        case .moduleNotFound(let target, _, let shouldSuggestRelaxedSourceDir, let expectedLocation):
+            var clauses = ["Source files for target \(target) should be located under '\(expectedLocation)/\(target)'"]
             if shouldSuggestRelaxedSourceDir {
                 clauses.append("'\(expectedLocation)'")
             }
@@ -646,7 +646,9 @@ public final class PackageBuilder {
                 target.type,
                 shouldSuggestRelaxedSourceDir: self.manifest
                     .shouldSuggestRelaxedSourceDir(type: target.type),
-                expectedLocation: path.pathString
+                expectedLocation: target.templateInitializationOptions != nil
+                    ? PackageBuilder.predefinedTemplateDirectories[0]
+                    : PackageBuilder.suggestedPredefinedSourceDirectory(type: target.type)
             )
         }
 
