@@ -51,6 +51,7 @@ public final class PrebuiltTarget: Module {
             buildSettingsDescription: [],
             pluginUsages: [],
             usesUnsafeFlags: false,
+            template: false, // Prebuilt modules are not templates
             implicit: false
         )
     }

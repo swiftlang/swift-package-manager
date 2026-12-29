@@ -39,6 +39,7 @@ add_library(Commands
   PackageCommands/Resolve.swift
   PackageCommands/ShowDependencies.swift
   PackageCommands/ShowExecutables.swift
+  PackageCommands/ShowTemplates.swift
   PackageCommands/ShowTraits.swift
   PackageCommands/SwiftPackageCommand.swift
   PackageCommands/ToolsVersionCommand.swift
@@ -56,6 +57,7 @@ add_library(Commands
   CommandWorkspaceDelegate.swift
   FileContentsMerger.swift
   XUnitXMLMerger.swift
+  TestCommands/TestTemplateCommand.swift
   Utilities/APIDigester.swift
   Utilities/DependenciesSerializer.swift
   Utilities/DescribedPackage.swift
@@ -69,7 +71,19 @@ add_library(Commands
   Utilities/SymbolGraphExtract.swift
   Utilities/TestingSupport.swift
   Utilities/UTF8StreamDecoder.swift
-  Utilities/XCTEvents.swift)
+  Utilities/XCTEvents.swift
+  Utilities/_InternalInitSupport/PackageDependencyBuilder.swift
+  Utilities/_InternalInitSupport/PackageInitializationDirectoryManager.swift
+  Utilities/_InternalInitSupport/PackageInitializer.swift
+  Utilities/_InternalInitSupport/RequirementResolver.swift
+  Utilities/_InternalInitSupport/TemplateBuild.swift
+  Utilities/_InternalInitSupport/TemplatePathResolver.swift
+  Utilities/_InternalInitSupport/TemplatePluginCoordinator.swift
+  Utilities/_InternalInitSupport/TemplatePluginManager.swift
+  Utilities/_InternalInitSupport/TemplatePluginRunner.swift
+  Utilities/_InternalTemplateTestSupport/TemplateTestDirectoryManager.swift
+  Utilities/_InternalTemplateTestSupport/TemplateTester.swift
+  Utilities/_InternalTemplateTestSupport/TemplateTesterManager.swift)
 target_link_libraries(Commands PUBLIC
   SwiftCollections::OrderedCollections
   SwiftSyntax::SwiftRefactor

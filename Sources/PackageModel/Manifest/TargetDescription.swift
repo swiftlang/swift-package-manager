@@ -213,6 +213,46 @@ public struct TargetDescription: Hashable, Encodable, Sendable {
         case plugin(name: String, package: String?)
     }
 
+    /// The options for initializing a template.
+    public let templateInitializationOptions: TemplateInitializationOptions?
+
+    /// The options available to initialize a template.
+    public enum TemplateInitializationOptions: Hashable, Sendable {
+        case packageInit(templatePermissions: [TemplatePermission]?, description: String)
+    }
+
+    /// Network permissions that a template may require.
+    public enum TemplateNetworkPermissionScope: Hashable, Codable, Sendable {
+        /// No network access allowed.
+        case none
+        /// Only local network access allowed on the ports you provide.
+        case local(ports: [Int])
+        /// All network ports allowed for the ports that you provide.
+        case all(ports: [Int])
+        /// Network access allowed to docker.
+        case docker
+        /// Network access allowed to Unix domain sockets.
+        case unixDomainSocket
+
+        /// Initialize a template's command-line plugin's network permission with the corresponding scope and ports.
+        public init?(_ scopeString: String, ports: [Int]) {
+            switch scopeString {
+            case "none": self = .none
+            case "local": self = .local(ports: ports)
+            case "all": self = .all(ports: ports)
+            case "docker": self = .docker
+            case "unix-socket": self = .unixDomainSocket
+            default: return nil
+            }
+        }
+    }
+
+    /// The permissions available for a template plugin.
+    public enum TemplatePermission: Hashable, Codable, Sendable {
+        /// Network permission that use the scope and present the reason that you provide.
+        case allowNetworkConnections(scope: TemplateNetworkPermissionScope, reason: String)
+    }
+
     public init(
         name: String,
         dependencies: [Dependency] = [],
@@ -230,11 +270,50 @@ public struct TargetDescription: Hashable, Encodable, Sendable {
         settings: [TargetBuildSettingDescription.Setting] = [],
         explicitSettings: ExplicitSettings = .all,
         checksum: String? = nil,
-        pluginUsages: [PluginUsage]? = nil
+        pluginUsages: [PluginUsage]? = nil,
+        templateInitializationOptions: TemplateInitializationOptions? = nil
     ) throws {
         let targetType = String(describing: type)
         switch type {
-        case .regular, .executable, .test:
+        case .regular, .test:
+            if url != nil { throw Error.disallowedPropertyInTarget(
+                targetName: name,
+                targetType: targetType,
+                propertyName: "url",
+                value: url ?? "<nil>"
+            ) }
+            if pkgConfig != nil { throw Error.disallowedPropertyInTarget(
+                targetName: name,
+                targetType: targetType,
+                propertyName: "pkgConfig",
+                value: pkgConfig ?? "<nil>"
+            ) }
+            if providers != nil { throw Error.disallowedPropertyInTarget(
+                targetName: name,
+                targetType: targetType,
+                propertyName: "providers",
+                value: String(describing: providers!)
+            ) }
+            if pluginCapability != nil { throw Error.disallowedPropertyInTarget(
+                targetName: name,
+                targetType: targetType,
+                propertyName: "pluginCapability",
+                value: String(describing: pluginCapability!)
+            ) }
+            if checksum != nil { throw Error.disallowedPropertyInTarget(
+                targetName: name,
+                targetType: targetType,
+                propertyName: "checksum",
+                value: checksum ?? "<nil>"
+            ) }
+            if templateInitializationOptions != nil { throw Error.disallowedPropertyInTarget(
+                targetName: name,
+                targetType: targetType,
+                propertyName: "templateInitializationOptions",
+                value: String(describing: templateInitializationOptions!)
+                )
+            }
+        case .executable:
             if url != nil { throw Error.disallowedPropertyInTarget(
                 targetName: name,
                 targetType: targetType,
@@ -320,6 +399,13 @@ public struct TargetDescription: Hashable, Encodable, Sendable {
                 propertyName: "pluginUsages",
                 value: String(describing: pluginUsages!)
             ) }
+            if templateInitializationOptions != nil { throw Error.disallowedPropertyInTarget(
+                targetName: name,
+                targetType: targetType,
+                propertyName: "templateInitializationOptions",
+                value: String(describing: templateInitializationOptions!)
+                )
+            }
         case .binary:
             if path == nil && url == nil { throw Error.binaryTargetRequiresEitherPathOrURL(targetName: name) }
             if !dependencies.isEmpty { throw Error.disallowedPropertyInTarget(
@@ -382,6 +468,13 @@ public struct TargetDescription: Hashable, Encodable, Sendable {
                 propertyName: "pluginUsages",
                 value: String(describing: pluginUsages!)
             ) }
+            if templateInitializationOptions != nil { throw Error.disallowedPropertyInTarget(
+                targetName: name,
+                targetType: targetType,
+                propertyName: "templateInitializationOptions",
+                value: String(describing: templateInitializationOptions!)
+                )
+            }
         case .plugin:
             if pluginCapability == nil { throw Error.pluginTargetRequiresPluginCapability(targetName: name) }
             if url != nil { throw Error.disallowedPropertyInTarget(
@@ -426,6 +519,13 @@ public struct TargetDescription: Hashable, Encodable, Sendable {
                 propertyName: "pluginUsages",
                 value: String(describing: pluginUsages!)
             ) }
+            if templateInitializationOptions != nil { throw Error.disallowedPropertyInTarget(
+                targetName: name,
+                targetType: targetType,
+                propertyName: "templateInitializationOptions",
+                value: String(describing: templateInitializationOptions!)
+                )
+            }
         case .macro:
             if url != nil { throw Error.disallowedPropertyInTarget(
                 targetName: name,
@@ -457,6 +557,13 @@ public struct TargetDescription: Hashable, Encodable, Sendable {
                 propertyName: "pluginCapability",
                 value: String(describing: pluginCapability!)
             ) }
+            if templateInitializationOptions != nil { throw Error.disallowedPropertyInTarget(
+                targetName: name,
+                targetType: targetType,
+                propertyName: "templateInitializationOptions",
+                value: String(describing: templateInitializationOptions!)
+                )
+            }
         }
 
         // ensure that settings and settings presense detection are consistent
@@ -513,6 +620,7 @@ public struct TargetDescription: Hashable, Encodable, Sendable {
         self.checksum = checksum
         self.pluginUsages = pluginUsages
         self.explicitSettings = explicitSettings
+        self.templateInitializationOptions = templateInitializationOptions
     }
 }
 
@@ -634,6 +742,40 @@ extension TargetDescription.PluginUsage: Codable {
             let name = try unkeyedValues.decode(String.self)
             let package = try unkeyedValues.decodeIfPresent(String.self)
             self = .plugin(name: name, package: package)
+        }
+    }
+}
+
+extension TargetDescription.TemplateInitializationOptions: Codable {
+    private enum CodingKeys: String, CodingKey {
+        case packageInit
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        switch self {
+        case let .packageInit(a1, a2):
+            var unkeyedContainer = container.nestedUnkeyedContainer(forKey: .packageInit)
+            if let permissions = a1 {
+                try unkeyedContainer.encode(permissions)
+            } else {
+                try unkeyedContainer.encodeNil()
+            }
+            try unkeyedContainer.encode(a2)
+        }
+    }
+
+    public init(from decoder: Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        guard let key = values.allKeys.first(where: values.contains) else {
+            throw DecodingError.dataCorrupted(.init(codingPath: decoder.codingPath, debugDescription: "Did not find a matching key"))
+        }
+        switch key {
+        case .packageInit:
+            var unkeyedValues = try values.nestedUnkeyedContainer(forKey: key)
+            let templatePermissions = try unkeyedValues.decodeIfPresent([TargetDescription.TemplatePermission].self)
+            let description = try unkeyedValues.decode(String.self)
+            self = .packageInit(templatePermissions: templatePermissions ?? nil, description: description)
         }
     }
 }

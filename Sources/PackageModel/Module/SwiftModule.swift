@@ -49,6 +49,7 @@ public final class SwiftModule: Module {
             buildSettingsDescription: [],
             pluginUsages: [],
             usesUnsafeFlags: false,
+            template: false, // test modules cannot be templates
             implicit: implicit
         )
     }
@@ -82,6 +83,7 @@ public final class SwiftModule: Module {
         buildSettingsDescription: [TargetBuildSettingDescription.Setting] = [],
         pluginUsages: [PluginUsage] = [],
         usesUnsafeFlags: Bool,
+        template: Bool,
         implicit: Bool
     ) {
         self.declaredSwiftVersions = declaredSwiftVersions
@@ -101,6 +103,7 @@ public final class SwiftModule: Module {
             buildSettingsDescription: buildSettingsDescription,
             pluginUsages: pluginUsages,
             usesUnsafeFlags: usesUnsafeFlags,
+            template: template,
             implicit: implicit
         )
     }
@@ -151,6 +154,7 @@ public final class SwiftModule: Module {
             buildSettingsDescription: [],
             pluginUsages: [],
             usesUnsafeFlags: false,
+            template: false, // Modules from test entry point files are not templates
             implicit: true
         )
     }
