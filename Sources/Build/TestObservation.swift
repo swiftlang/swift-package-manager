@@ -121,6 +121,9 @@ public func generateTestObservationCode(buildParameters: BuildParameters) -> Str
             }
         }
 
+        @available(*, unavailable)
+        extension SwiftPMXCTestObserver: Sendable {}
+
         // FIXME: Copied from `Lock.swift` in TSCBasic, would be nice if we had a better way
 
         #if canImport(Glibc)
@@ -239,6 +242,9 @@ public func generateTestObservationCode(buildParameters: BuildParameters) -> Str
                 return try await body()
             }
         }
+
+        @available(*, unavailable)
+        extension FileLock: Sendable {}
 
         // FIXME: Copied from `XCTEvents.swift`, would be nice if we had a better way
 
