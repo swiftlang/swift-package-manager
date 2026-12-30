@@ -13,6 +13,27 @@ This command creates a source archive for the package release, optionally signs 
 
 If authentication is required for package publication, package authors should [configure registry login](<doc:UsingSwiftPackageRegistry#Registry-authentication>) before running `publish`.
 
+### Excluding files from the source archive
+
+When the package directory is a Git repository, `publish` creates the source archive from Git HEAD using `git archive`.
+To leave files that are not needed by package consumers out of that archive, mark them with the `export-ignore` attribute in a committed `.gitattributes` file.
+For example:
+
+```gitattributes
+Documentation/** export-ignore
+Website/** export-ignore
+Scripts/Codegen/** export-ignore
+```
+
+Patterns follow [`gitattributes`](https://git-scm.com/docs/gitattributes) syntax.
+Commit `.gitattributes` and the files it describes before publishing, and use `--dry-run` to inspect the generated archive before publishing it.
+
+Do not exclude `Package.swift`, version-specific package manifests, target sources or resources, or any other file required to evaluate the manifest or build a declared target.
+Excluding those files can make the published package unusable even if the local package builds successfully.
+
+If the package directory is not a Git repository, `export-ignore` is not applied; SwiftPM instead copies the source using a best-effort filter for sensitive files.
+Publish from a Git checkout when deterministic `export-ignore` filtering is required.
+
 ### Publisher TOFU
 
 Some certificates allow the package manager to extract additional information about the signing identity. For packages signed with these certificates, package manager performs publisher TOFU (trust-on-first-use) to ensure the signer remains the same across all versions of the package. 
