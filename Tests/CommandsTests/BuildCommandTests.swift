@@ -352,6 +352,51 @@ struct BuildCommandTestCases {
         }
     }
 
+    @Test(.requireHostOS(.macOS))
+    func showOutputPathForMacroTestsUsesHost() async throws {
+        try await fixture(name: "Macros/MacroWithDirectTestDependency") { path in
+            let name = "MacroWithDirectTestDependencyPackageTests"
+            let host = try await getBinPath(path, buildSystem: .native)
+            let result = try await executeSwiftBuild(
+                path,
+                extraArgs: ["--triple", "arm64-apple-ios16.0", "--show-output-path", "--product", name],
+                buildSystem: .native
+            )
+            let expected = host.appending(components: "\(name).xctest", "Contents", "MacOS", name)
+            #expect(result.stdout.trimmingCharacters(in: .whitespacesAndNewlines) == expected.pathString)
+        }
+    }
+
+    @Test
+    func showOutputPathRejectsTestSupportProduct() async throws {
+        try await fixture(name: "Miscellaneous/TestTargetDependsOnTestTarget") { path in
+            await expectThrowsCommandExecutionError(
+                try await executeSwiftBuild(
+                    path,
+                    extraArgs: ["--show-output-path", "--product", "TestUtils"],
+                    buildSystem: .swiftbuild
+                )
+            ) { error in
+                #expect(error.stderr.contains("'TestUtils' is a test support library and has no test binary"))
+            }
+        }
+    }
+
+    @Test(.requireHostOS(.macOS), arguments: ["--product", "--target"])
+    func showOutputPathRejectsXcodeMacro(option: String) async throws {
+        try await fixture(name: "Macros/MacroWithDirectTestDependency") { path in
+            await expectThrowsCommandExecutionError(
+                try await executeSwiftBuild(
+                    path,
+                    extraArgs: ["--show-output-path", option, "MacroImpl"],
+                    buildSystem: .xcode
+                )
+            ) { error in
+                #expect(error.stderr.contains("the Xcode build system does not build macro 'MacroImpl'"))
+            }
+        }
+    }
+
     @Test(
         .issue("https://github.com/swiftlang/swift-package-manager/issues/10441", relationship: .verifies),
         buildDataUsingAllBuildSystemWithTags.tags,

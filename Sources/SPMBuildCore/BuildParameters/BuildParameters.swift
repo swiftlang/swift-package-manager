@@ -358,9 +358,11 @@ public struct BuildParameters: Encodable {
         switch self.buildSystemKind {
         case .native:
             return try self.binaryRelativePath(for: product)
-        case .swiftbuild, .xcode:
-            // Unlike the native build system, these don't add a suffix to the names of the tools.
+        case .swiftbuild:
+            // Swift Build doesn't add a suffix to the names of tools.
             return try RelativePath(validating: "\(product.name)\(self.triple.executableExtension)")
+        case .xcode:
+            throw StringError("the Xcode build system does not build macro '\(product.name)'")
         }
     }
 

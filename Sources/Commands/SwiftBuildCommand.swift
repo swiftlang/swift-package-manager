@@ -270,6 +270,10 @@ public struct SwiftBuildCommand: AsyncSwiftCommand {
                 throw StringError("product '\(name)' has no binary of its own; specify one of its targets using '--target' instead")
             case .macro:
                 return try await macroPath(for: product)
+            case .test where productsBuildParameters.buildSystemKind == .native && product.hasDirectMacroDependencies:
+                return try await buildSystem.binaryPath(for: product, parameters: toolsBuildParameters)
+            case .test where productsBuildParameters.buildSystemKind == .swiftbuild && product.modules.contains(where: \.isTestSupportModule):
+                throw StringError("'\(name)' is a test support library and has no test binary")
             case .executable, .snippet, .library, .test:
                 return try await buildSystem.binaryPath(for: product, parameters: productsBuildParameters)
             }
