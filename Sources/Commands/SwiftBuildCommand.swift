@@ -19,6 +19,7 @@ import Build
 public import CoreCommands
 
 import PackageGraph
+import PackageModel
 
 import SPMBuildCore
 import XCBuildSupport
@@ -106,6 +107,16 @@ struct BuildCommandOptions: ParsableArguments {
     @Flag(name: .customLong("show-bin-path"), help: "Print the binary output path.")
     var shouldPrintBinPath: Bool = false
 
+    /// Determines whether the build command prints the path of the output of the specified product or target.
+    @Flag(
+        name: .customLong("show-output-path"),
+        help: """
+        Print the path of the output of the product or target specified using `--product` or `--target`, without \
+        building it: the binary of a product or macro, or the `.swiftmodule` of a Swift library target.
+        """
+    )
+    var shouldPrintOutputPath: Bool = false
+
     /// Whether to output a graphviz file visualization of the combined job graph for all targets
     @Flag(name: .customLong("print-manifest-job-graph"),
           help: "Write the command graph for the build manifest as a Graphviz file.")
@@ -164,6 +175,10 @@ public struct SwiftBuildCommand: AsyncSwiftCommand {
         if options.shouldPrintBinPath {
             let buildSystem = try await swiftCommandState.createBuildSystem()
             return try await print(buildSystem.buildProductsPath(for: swiftCommandState.productsBuildParameters).description)
+        }
+
+        if options.shouldPrintOutputPath {
+            return try await print(self.outputPath(swiftCommandState).pathString)
         }
 
         if options.printManifestGraphviz {
@@ -226,6 +241,59 @@ public struct SwiftBuildCommand: AsyncSwiftCommand {
             throw ExitCode.success
         } catch _ as Diagnostics {
             throw ExitCode.failure
+        }
+    }
+
+    /// The path of the output of the product or target that the command line specifies.
+    private func outputPath(_ swiftCommandState: SwiftCommandState) async throws -> AbsolutePath {
+        guard let subset = options.buildSubset(observabilityScope: swiftCommandState.observabilityScope) else {
+            throw ExitCode.failure
+        }
+
+        let buildSystem = try await swiftCommandState.createBuildSystem()
+        let productsBuildParameters = try swiftCommandState.productsBuildParameters
+        let toolsBuildParameters = try swiftCommandState.toolsBuildParameters
+        let graph = try await buildSystem.getPackageGraph()
+
+        func macroPath(for product: ResolvedProduct) async throws -> AbsolutePath {
+            try await buildSystem.buildProductsPath(for: toolsBuildParameters)
+                .appending(toolsBuildParameters.macroRelativePath(for: product))
+        }
+
+        switch subset {
+        case .product(let name, _):
+            guard let product = graph.product(for: name) else {
+                throw StringError("no product named '\(name)'")
+            }
+            switch product.type {
+            case .library(.automatic), .plugin:
+                throw StringError("product '\(name)' has no binary of its own; specify one of its targets using '--target' instead")
+            case .macro:
+                return try await macroPath(for: product)
+            case .executable, .snippet, .library, .test:
+                return try await buildSystem.binaryPath(for: product, parameters: productsBuildParameters)
+            }
+
+        case .target(let name, _):
+            guard let module = graph.module(for: name) else {
+                throw StringError("no target named '\(name)'")
+            }
+            switch module.type {
+            case .macro:
+                // Every macro target has a product of the same name.
+                guard let product = graph.allProducts.first(where: { $0.type == .macro && $0.name == name }) else {
+                    throw InternalError("no product for macro '\(name)'")
+                }
+                return try await macroPath(for: product)
+            case .library where module.underlying is SwiftModule:
+                return try await buildSystem.buildProductsPath(for: productsBuildParameters)
+                    .appending(productsBuildParameters.swiftModuleRelativePath(for: module))
+            default:
+                throw StringError("'--show-output-path' supports only Swift library and macro targets, and '\(name)' is neither")
+            }
+
+        case .allExcludingTests, .allIncludingTests:
+            throw StringError("'--show-output-path' requires '--product' or '--target'")
         }
     }
 

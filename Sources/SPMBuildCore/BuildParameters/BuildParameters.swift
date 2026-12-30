@@ -351,6 +351,30 @@ public struct BuildParameters: Encodable {
         }
     }
 
+    /// Returns the path to the binary of a macro product, relative to the build directory. These have to be the build
+    /// parameters of the tools, because macros are built for the host.
+    public func macroRelativePath(for product: ResolvedProduct) throws -> Basics.RelativePath {
+        assert(product.type == .macro)
+        switch self.buildSystemKind {
+        case .native:
+            return try self.binaryRelativePath(for: product)
+        case .swiftbuild, .xcode:
+            // Unlike the native build system, these don't add a suffix to the names of the tools.
+            return try RelativePath(validating: "\(product.name)\(self.triple.executableExtension)")
+        }
+    }
+
+    /// Returns the path to the `.swiftmodule` of a Swift library module for the current build parameters, relative to
+    /// the build directory.
+    public func swiftModuleRelativePath(for module: ResolvedModule) throws -> Basics.RelativePath {
+        switch self.buildSystemKind {
+        case .native:
+            return try RelativePath(validating: "Modules\(self.suffix)/\(module.c99name).swiftmodule")
+        case .swiftbuild, .xcode:
+            return try RelativePath(validating: "\(module.c99name).swiftmodule")
+        }
+    }
+
     /// Returns the path (relative to the build directory) of the file you launch to run
     /// the tests in a test product.
     ///
