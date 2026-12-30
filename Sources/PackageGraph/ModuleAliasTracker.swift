@@ -506,20 +506,16 @@ struct ModuleAliasTracker {
                     guard self.moduleAliases[id] == nil else { continue }
 
                     let renamed = "\(reachable.name)_v\(major)"
-                    let moduleAlias = ModuleAlias(
-                        module: reachable.moduleInfo.module,
-                        products: self.vendingProducts(for: reachable.moduleInfo),
-                        package: package.identity
-                    )
-                    try moduleAlias.addAlias(
-                        renamed,
-                        oldName: reachable.name,
-                        package.identity,
-                        reachable.moduleInfo.module,
-                        Module.ProductReference(name: product.name, package: package.identity.description),
-                        package.identity
-                    )
-                    self.moduleAliases.insertIfAbsent(moduleAlias)
+                    try self.registerAliases([
+                        ModuleAlias.Alias(
+                            name: renamed,
+                            overridenName: reachable.name,
+                            product: Module.ProductReference(name: product.name, package: package.identity.description),
+                            declaringPackage: package.identity,
+                            declaringModule: reachable.moduleInfo.module,
+                            originatingPackage: package.identity
+                        ),
+                    ], for: reachable.moduleInfo)
                     self.moduleAliasingUsed = true
                     MultiMajorVersions.log("[MultiMajor][4-Aliasing] '\(package.identity)' product '\(product.name)': \(reachable.name) -> \(renamed)")
                 }
@@ -536,79 +532,48 @@ struct ModuleAliasTracker {
             // First pass; detect all direct aliases. Delegate unresolveable aliases for second pass.
             let consumingPackage = pkg.identity
             for module in pkg.modules {
-                for dep in module.dependencies {
+                for case let .product(productRef, _) in module.dependencies {
+                    guard let aliases = productRef.moduleAliases, !aliases.isEmpty else { continue }
+
                     // Detected independent of whether this specific reference resolves (e.g. package: nil,
                     // an implicit/by-name product reference) — downstream diagnostics (like the
                     // tools-version-too-old warning) need to know aliasing was attempted at all.
-                    if case let .product(productRef, _) = dep, let aliases = productRef.moduleAliases, !aliases.isEmpty {
-                        self.moduleAliasingUsed = true
-                    }
+                    self.moduleAliasingUsed = true
 
-                    if case let .product(productRef, _) = dep,
-                       let productPkg = productRef.package,
-                       let aliases = productRef.moduleAliases,
-                       let modulesForProduct = self.productModules[self.productID(for: productRef, consumer: consumingPackage)]
-                        {
-                        try aliases.forEach({ alias in
-                            let aliasInfo = ModuleAlias.Alias(
-                                name: alias.value,
-                                overridenName: alias.key,
-                                product: productRef,
-                                declaringPackage: consumingPackage,
-                                declaringModule: module,
-                                originatingPackage: .plain(productPkg)
+                    guard let productPkg = productRef.package,
+                          let modulesForProduct = self.productModules[self.productID(for: productRef, consumer: consumingPackage)]
+                    else { continue }
+
+                    for (overridenName, name) in aliases {
+                        var alias = ModuleAlias.Alias(
+                            name: name,
+                            overridenName: overridenName,
+                            product: productRef,
+                            declaringPackage: consumingPackage,
+                            declaringModule: module,
+                            originatingPackage: .plain(productPkg)
+                        )
+
+                        // For aliases that are direct i.e. override the canonical name of a module,
+                        // or that chain onto an already-introduced alias name reachable through this product.
+                        if let (moduleInfo, originatingPackage) = self.resolveModule(for: overridenName, reachableThrough: modulesForProduct) {
+                            alias.originatingPackage = originatingPackage
+                            try self.registerAliases([alias], for: moduleInfo)
+                            continue
+                        }
+
+                        // For aliases that are possibly chained, or still ambiguous at this point
+                        // in package-processing order; add to unresolved. We will retry these on
+                        // a second pass, once every package has registered its own direct aliases.
+                        let (inserted, existing) = unresolvedAliases.insertIfAbsent(alias)
+                        if !inserted && existing.name != alias.name {
+                            throw PackageGraphError.multipleModuleAliases(
+                                module: alias.overridenName,
+                                product: alias.product.name,
+                                package: productPkg,
+                                aliases: [existing.name, alias.name]
                             )
-
-                            // For aliases that are direct i.e. override the canonical name of a module,
-                            // or that chain onto an already-introduced alias name reachable through this product.
-                            if let (moduleInfo, originatingPackage) = self.resolveModule(for: alias.key, reachableThrough: modulesForProduct) {
-                                let moduleAliasId = ModuleAlias.ModuleAliasID(
-                                    moduleName: moduleInfo.module.name,
-                                    packageIdentity: moduleInfo.packageId
-                                )
-                                // Existing alias; add to alias chain.
-                                if let existingAlias = self.moduleAliases[moduleAliasId] {
-                                    try existingAlias.addAlias(
-                                        aliasInfo.name,
-                                        oldName: aliasInfo.overridenName,
-                                        consumingPackage,
-                                        module,
-                                        productRef,
-                                        originatingPackage
-                                    )
-                                } else {
-                                    // New alias; add to the dict.
-                                    let vendingProducts = self.vendingProducts(for: moduleInfo)
-                                    let newAlias = ModuleAlias(
-                                        module: moduleInfo.module,
-                                        products: vendingProducts,
-                                        package: moduleAliasId.packageIdentity,
-                                    )
-                                    try newAlias.addAlias(
-                                        aliasInfo.name,
-                                        oldName: aliasInfo.overridenName,
-                                        aliasInfo.declaringPackage,
-                                        module,
-                                        productRef,
-                                        originatingPackage
-                                    )
-                                    self.moduleAliases.insertIfAbsent(newAlias)
-                                }
-                            } else {
-                                // For aliases that are possibly chained, or still ambiguous at this point
-                                // in package-processing order; add to unresolved. We will retry these on
-                                // a second pass, once every package has registered its own direct aliases.
-                                let (inserted, existing) = unresolvedAliases.insertIfAbsent(aliasInfo)
-                                if !inserted && existing.name != aliasInfo.name {
-                                    throw PackageGraphError.multipleModuleAliases(
-                                        module: aliasInfo.overridenName,
-                                        product: aliasInfo.product.name,
-                                        package: productPkg,
-                                        aliases: [existing.name, aliasInfo.name]
-                                    )
-                                }
-                            }
-                        })
+                        }
                     }
                 }
             }
@@ -641,30 +606,25 @@ struct ModuleAliasTracker {
 
             // Correct root's originatingPackage to the verified value resolveModule just determined,
             // rather than the naive `.plain(productPkg)` guess it was created with.
-            var correctedChain = chain
-            correctedChain[correctedChain.count - 1] = ModuleAlias.Alias(
-                name: root.name,
-                overridenName: root.overridenName,
-                product: root.product,
-                declaringPackage: root.declaringPackage,
-                declaringModule: root.declaringModule,
-                originatingPackage: originatingPackage
-            )
+            chain[chain.count - 1].originatingPackage = originatingPackage
 
-            let moduleAliasId = ModuleAlias.ModuleAliasID(moduleName: moduleInfo.module.name, packageIdentity: moduleInfo.packageId)
-            if let existingAlias = self.moduleAliases[moduleAliasId] {
-                for alias in correctedChain.reversed() {
-                    try existingAlias.addAlias(alias)
-                }
-            } else {
-                let vendingProducts = self.vendingProducts(for: moduleInfo)
-                let newAlias = ModuleAlias(module: moduleInfo.module, products: vendingProducts, package: moduleInfo.packageId)
-                for alias in correctedChain.reversed() {
-                    try newAlias.addAlias(alias)
-                }
-                self.moduleAliases.insertIfAbsent(newAlias)
-            }
+            try self.registerAliases(chain.reversed(), for: moduleInfo)
         }
+    }
+
+    /// Records `aliases`, ordered from the closest to the module's canonical name to the furthest, on the `ModuleAlias`
+    /// that tracks `moduleInfo`, which is created if this is the first time that the module is aliased.
+    private mutating func registerAliases(_ aliases: [ModuleAlias.Alias], for moduleInfo: ModuleInfo) throws {
+        let id = ModuleAlias.ModuleAliasID(moduleName: moduleInfo.module.name, packageIdentity: moduleInfo.packageId)
+        let moduleAlias = self.moduleAliases[id] ?? ModuleAlias(
+            module: moduleInfo.module,
+            products: self.vendingProducts(for: moduleInfo),
+            package: moduleInfo.packageId
+        )
+        for alias in aliases {
+            try moduleAlias.addAlias(alias)
+        }
+        self.moduleAliases.insertIfAbsent(moduleAlias)
     }
 
     /// Determines whether the given alias requires an entry in the module aliases mapping for a module.
@@ -966,7 +926,7 @@ public class ModuleAlias: Identifiable {
         /// The module declaring this module alias.
         let declaringModule: Module
         /// The package that defined the overriddenName of this alias.
-        let originatingPackage: PackageIdentity
+        fileprivate(set) var originatingPackage: PackageIdentity
 
         public struct AliasId: Hashable {
             var name: String
@@ -1078,34 +1038,6 @@ public class ModuleAlias: Identifiable {
     }
 
     func addAlias(_ alias: Alias) throws {
-        try self.addAlias(
-            alias.name,
-            oldName: alias.overridenName,
-            alias.declaringPackage,
-            alias.declaringModule,
-            alias.product,
-            alias.originatingPackage
-        )
-    }
-
-    func addAlias(
-        _ alias: String,
-        oldName: String,
-        _ consumingPackage: PackageIdentity,
-        _ declaringModule: Module,
-        _ productRef: Module.ProductReference,
-        _ originatingPackage: PackageIdentity
-    ) throws {
-        // Create alias.
-        let alias = Alias(
-            name: alias,
-            overridenName: oldName,
-            product: productRef,
-            declaringPackage: consumingPackage,
-            declaringModule: declaringModule,
-            originatingPackage: originatingPackage
-        )
-
         guard self.aliases.insertIfAbsent(alias).inserted else { return }
         self.reverseLookupAliases[alias.reverseId, default: []].append(alias.id)
 
@@ -1117,7 +1049,7 @@ public class ModuleAlias: Identifiable {
             if Set(declaringPackages).count < declaringPackages.count {
                 throw PackageGraphError.multipleModuleAliases(
                     module: alias.overridenName,
-                    product: productRef.name,
+                    product: alias.product.name,
                     package: self.package.description,
                     aliases: aliasIds.map { $0.name }
                 )
