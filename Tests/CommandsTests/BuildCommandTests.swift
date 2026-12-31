@@ -352,6 +352,155 @@ struct BuildCommandTestCases {
         }
     }
 
+    @Test(.requireHostOS(.macOS))
+    func showOutputPathForMacroTestsUsesHost() async throws {
+        try await fixture(name: "Macros/MacroWithDirectTestDependency") { path in
+            let name = "MacroWithDirectTestDependencyPackageTests"
+            let host = try await getBinPath(path, buildSystem: .native)
+            let result = try await executeSwiftBuild(
+                path,
+                extraArgs: ["--triple", "arm64-apple-ios16.0", "--show-output-path", "--product", name],
+                buildSystem: .native
+            )
+            let expected = host.appending(components: "\(name).xctest", "Contents", "MacOS", name)
+            #expect(result.stdout.trimmingCharacters(in: .whitespacesAndNewlines) == expected.pathString)
+        }
+    }
+
+    @Test
+    func showOutputPathRejectsTestSupportProduct() async throws {
+        try await fixture(name: "Miscellaneous/TestTargetDependsOnTestTarget") { path in
+            await expectThrowsCommandExecutionError(
+                try await executeSwiftBuild(
+                    path,
+                    extraArgs: ["--show-output-path", "--product", "TestUtils"],
+                    buildSystem: .swiftbuild
+                )
+            ) { error in
+                #expect(error.stderr.contains("'TestUtils' is a test support library and has no test binary"))
+            }
+        }
+    }
+
+    @Test(.requireHostOS(.macOS), arguments: ["--product", "--target"])
+    func showOutputPathRejectsXcodeMacro(option: String) async throws {
+        try await fixture(name: "Macros/MacroWithDirectTestDependency") { path in
+            await expectThrowsCommandExecutionError(
+                try await executeSwiftBuild(
+                    path,
+                    extraArgs: ["--show-output-path", option, "MacroImpl"],
+                    buildSystem: .xcode
+                )
+            ) { error in
+                #expect(error.stderr.contains("the Xcode build system does not build macro 'MacroImpl'"))
+            }
+        }
+    }
+
+    @Test(
+        .issue("https://github.com/swiftlang/swift-package-manager/issues/10441", relationship: .verifies),
+        buildDataUsingAllBuildSystemWithTags.tags,
+        arguments: buildDataUsingAllBuildSystemWithTags.buildData,
+    )
+    func showOutputPath(
+        buildData: BuildData,
+    ) async throws {
+        let buildSystem = buildData.buildSystem
+        let configuration = buildData.config
+
+        try await withTemporaryDirectory { tempDir in
+            let packagePath = tempDir.appending("ShowOutputPath")
+            try localFileSystem.writeFileContents(packagePath.appending("Package.swift"), string:
+                """
+                // swift-tools-version: 5.9
+                import PackageDescription
+                import CompilerPluginSupport
+
+                let package = Package(
+                    name: "ShowOutputPath",
+                    products: [
+                        .library(name: "Automatic", targets: ["My-Library"]),
+                        .library(name: "Static", type: .static, targets: ["My-Library"]),
+                        .library(name: "Dynamic", type: .dynamic, targets: ["My-Library"]),
+                        .executable(name: "tool", targets: ["Tool"]),
+                    ],
+                    targets: [
+                        .target(name: "My-Library", dependencies: ["MyMacro"]),
+                        .target(name: "CLibrary"),
+                        .macro(name: "MyMacro"),
+                        .executableTarget(name: "Tool", dependencies: ["My-Library"]),
+                    ]
+                )
+                """
+            )
+            let sources = packagePath.appending("Sources")
+            try localFileSystem.writeFileContents(
+                sources.appending(components: "My-Library", "Library.swift"),
+                string: "public let library = 1"
+            )
+            try localFileSystem.writeFileContents(sources.appending(components: "CLibrary", "clib.c"), string: "int c;")
+            try localFileSystem.writeFileContents(sources.appending(components: "CLibrary", "include", "clib.h"), string: "")
+            // The macro isn't used, so an empty executable is enough.
+            try localFileSystem.writeFileContents(
+                sources.appending(components: "MyMacro", "Macro.swift"),
+                string: "@main struct Macro { static func main() {} }"
+            )
+            try localFileSystem.writeFileContents(
+                sources.appending(components: "Tool", "main.swift"),
+                string: "import My_Library\nprint(library)"
+            )
+
+            func outputPath(_ arguments: String...) async throws -> AbsolutePath {
+                let stdout = try await execute(
+                    ["--show-output-path"] + arguments,
+                    packagePath: packagePath,
+                    configuration: configuration,
+                    buildSystem: buildSystem,
+                ).stdout
+                return try AbsolutePath(validating: stdout.trimmingCharacters(in: .whitespacesAndNewlines))
+            }
+
+            let library = try await outputPath("--target", "My-Library")
+            #expect(library.basename == "My_Library.swiftmodule")
+            let outputs = try await [
+                library,
+                outputPath("--target", "MyMacro"),
+                outputPath("--product", "tool"),
+                outputPath("--product", "Static"),
+                outputPath("--product", "Dynamic"),
+            ]
+            #expect(Set(outputs).count == outputs.count)
+
+            // Asking for a path doesn't build anything.
+            for output in outputs {
+                #expect(!localFileSystem.exists(output), "\(output)")
+            }
+            try await executeSwiftBuild(packagePath, configuration: configuration, buildSystem: buildSystem)
+            for output in outputs {
+                #expect(localFileSystem.exists(output), "\(output)")
+            }
+
+            for (arguments, message) in [
+                ([], "'--show-output-path' requires '--product' or '--target'"),
+                (["--product", "Automatic"], "product 'Automatic' has no binary of its own"),
+                (["--product", "Missing"], "no product named 'Missing'"),
+                (["--target", "Missing"], "no target named 'Missing'"),
+                (["--target", "CLibrary"], "supports only Swift library and macro targets, and 'CLibrary' is neither"),
+            ] {
+                await expectThrowsCommandExecutionError(
+                    try await execute(
+                        ["--show-output-path"] + arguments,
+                        packagePath: packagePath,
+                        configuration: configuration,
+                        buildSystem: buildSystem,
+                    )
+                ) { error in
+                    #expect(error.stderr.contains(message))
+                }
+            }
+        }
+    }
+
     @Test(
         .tags(
             .Feature.CommandLineArguments.Help,

@@ -49,7 +49,8 @@ build [--package-path=<package-path>]
   [--disable-local-rpath] [--build-tests]
   [--enable-coverage|disable-coverage]
   [--enable-code-coverage|disable-code-coverage]
-  [--show-bin-path] [--print-manifest-job-graph]
+  [--show-bin-path] [--show-output-path]
+  [--print-manifest-job-graph]
   [--print-pif-manifest-graph] [--target=<target>]
   [--product=<product>] [--enable-xctest|disable-xctest]
   [--enable-swift-testing|disable-swift-testing]
@@ -318,6 +319,11 @@ By default, color diagnostics are enabled when connected to a TTY and disabled o
 - term **--show-bin-path**:
 
 *Print the binary output path.*
+
+
+- term **--show-output-path**:
+
+*Print the path of the output of the product or target specified using `--product` or `--target`, without building it: the binary of a product or macro, or the `.swiftmodule` of a Swift library target.*
 
 
 - term **--print-manifest-job-graph**:
