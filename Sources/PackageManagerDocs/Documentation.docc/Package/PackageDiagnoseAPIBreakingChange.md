@@ -54,7 +54,7 @@ package diagnose-api-breaking-changes
   [--targets=<targets>...] [--traits=<traits>]
   [--enable-all-traits] [--disable-default-traits]
   [--baseline-dir=<baseline-dir>] [--regenerate-baseline]
-  [--version] [--help]
+  [--fail-on-removed-target] [--version] [--help]
 ```
 
 The diagnose-api-breaking-changes command can be used to compare the Swift API of a package to a baseline revision, diagnosing any breaking changes which have been introduced. By default, it compares every Swift module from the baseline revision which is part of a library product. For packages with many targets, this behavior may be undesirable as the comparison can be slow. The `--products` and `--targets` options may be used to restrict the scope of the comparison.
@@ -334,6 +334,11 @@ By default, color diagnostics are enabled when connected to a TTY and disabled o
 - term **--regenerate-baseline**:
 
 *Regenerate the API baseline, even if an existing one is available.*
+
+
+- term **--fail-on-removed-target**:
+
+*Fail if a module that was part of the API comparison in the baseline is no longer part of it, for example because its target was renamed, or removed from a library product. To ignore an intentional removal, add 'API breakage: \<module\> has been removed' to the file passed to `--breakage-allowlist-path`.*
 
 
 - term **--version**:

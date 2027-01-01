@@ -14,6 +14,7 @@ import ArgumentParser
 import Basics
 import CoreCommands
 import Dispatch
+import Foundation
 import PackageGraph
 import PackageModel
 import SourceControl
@@ -82,6 +83,13 @@ struct APIDiff: AsyncSwiftCommand {
     @Flag(help: "Regenerate the API baseline, even if an existing one is available.")
     var regenerateBaseline: Bool = false
 
+    @Flag(help: """
+    Fail if a module that was part of the API comparison in the baseline is no longer part of it, for example because \
+    its target was renamed, or removed from a library product. To ignore an intentional removal, add \
+    'API breakage: <module> has been removed' to the file passed to `--breakage-allowlist-path`.
+    """)
+    var failOnRemovedTarget: Bool = false
+
     func run(_ swiftCommandState: SwiftCommandState) async throws {
         let packageRoot = try globalOptions.locations.packageDirectory ?? swiftCommandState.getPackageRoot()
         let repository = GitRepository(path: packageRoot)
@@ -137,10 +145,11 @@ struct APIDiff: AsyncSwiftCommand {
             observabilityScope: swiftCommandState.observabilityScope
         )
 
-        let baselineDir = try await baselineDumper.emitAPIBaseline(
+        let (baselineDir, baselineGraph) = try await baselineDumper.emitAPIBaseline(
             for: modulesToDiff,
             at: overrideBaselineDir,
             force: regenerateBaseline,
+            requiresGraph: failOnRemovedTarget,
             logLevel: swiftCommandState.logLevel,
                     swiftCommandState: swiftCommandState
         )
@@ -191,14 +200,19 @@ struct APIDiff: AsyncSwiftCommand {
             self.printComparisonResult(result, observabilityScope: swiftCommandState.observabilityScope)
         }
 
-        guard failedModules.isEmpty && results.allSatisfy(\.hasNoAPIBreakingChanges) else {
+        let removedModules = try baselineGraph.map {
+            try self.determineRemovedModules(baselineGraph: $0, modulesToDiff: modulesToDiff, swiftCommandState)
+        } ?? []
+        self.printRemovedModules(removedModules)
+
+        guard failedModules.isEmpty && removedModules.isEmpty && results.allSatisfy(\.hasNoAPIBreakingChanges) else {
             throw ExitCode.failure
         }
     }
 
     private func runWithIntegratedAPIDigesterSupport(_ swiftCommandState: SwiftCommandState, baselineRevision: Revision, baselineDir: Basics.AbsolutePath, modulesToDiff: Set<String>) async throws {
         // Build the baseline revision to generate baseline files.
-        let modulesWithBaselines = try await generateAPIBaselineUsingIntegratedAPIDigesterSupport(swiftCommandState, baselineRevision: baselineRevision, baselineDir: baselineDir, modulesNeedingBaselines: modulesToDiff)
+        let (modulesWithBaselines, baselineGraph) = try await generateAPIBaselineUsingIntegratedAPIDigesterSupport(swiftCommandState, baselineRevision: baselineRevision, baselineDir: baselineDir, modulesNeedingBaselines: modulesToDiff)
 
         // Build the package and run a comparison agains the baselines.
         var productsBuildParameters = try swiftCommandState.productsBuildParameters
@@ -254,12 +268,15 @@ struct APIDiff: AsyncSwiftCommand {
             print("\nSkipping \(module) because it does not exist in the baseline")
         }
 
-        if detectedBreakingChange {
+        let removedModules = try determineRemovedModules(baselineGraph: baselineGraph, modulesToDiff: modulesToDiff, swiftCommandState)
+        printRemovedModules(removedModules)
+
+        if detectedBreakingChange || !removedModules.isEmpty {
             throw ExitCode(1)
         }
     }
 
-    private func generateAPIBaselineUsingIntegratedAPIDigesterSupport(_ swiftCommandState: SwiftCommandState, baselineRevision: Revision, baselineDir: Basics.AbsolutePath, modulesNeedingBaselines: Set<String>) async throws -> Set<String> {
+    private func generateAPIBaselineUsingIntegratedAPIDigesterSupport(_ swiftCommandState: SwiftCommandState, baselineRevision: Revision, baselineDir: Basics.AbsolutePath, modulesNeedingBaselines: Set<String>) async throws -> (modulesWithBaselines: Set<String>, baselineGraph: ModulesGraph) {
         // Setup a temporary directory where we can checkout and build the baseline treeish.
         let baselinePackageRoot = try swiftCommandState.productsBuildParameters.apiDiff.appending("\(baselineRevision.identifier)-checkout")
         if swiftCommandState.fileSystem.exists(baselinePackageRoot) {
@@ -318,7 +335,7 @@ struct APIDiff: AsyncSwiftCommand {
             packageGraphLoader: { graph }
         )
         try await buildSystem.build()
-        return modulesNeedingBaselines
+        return (modulesNeedingBaselines, graph)
     }
 
     private static func determineModulesToDiff(packageGraph: ModulesGraph, productNames: [String], targetNames: [String], observabilityScope: ObservabilityScope, diagnoseMissingNames: Bool) throws -> Set<String> {
@@ -373,6 +390,45 @@ struct APIDiff: AsyncSwiftCommand {
             }
         }
         return modulesToDiff
+    }
+
+    /// The modules that the same `--products` and `--targets` selected in the baseline, but don't select anymore,
+    /// without those on the allowlist. Always empty unless `--fail-on-removed-target` was passed.
+    private func determineRemovedModules(
+        baselineGraph: ModulesGraph,
+        modulesToDiff: Set<String>,
+        _ swiftCommandState: SwiftCommandState
+    ) throws -> [String] {
+        guard failOnRemovedTarget else {
+            return []
+        }
+        let baselineModules = try Self.determineModulesToDiff(
+            packageGraph: baselineGraph,
+            productNames: products,
+            targetNames: targets,
+            observabilityScope: swiftCommandState.observabilityScope,
+            diagnoseMissingNames: false
+        )
+        var allowedBreakages: Set<String> = []
+        if let breakageAllowlistPath {
+            let contents: String = try swiftCommandState.fileSystem.readFileContents(breakageAllowlistPath)
+            allowedBreakages = Set(contents.split(whereSeparator: \.isNewline).map { $0.trimmingCharacters(in: .whitespaces) })
+        }
+        return baselineModules
+            .subtracting(modulesToDiff)
+            .filter { !allowedBreakages.contains(Self.removalMessage(for: $0)) }
+            .sorted()
+    }
+
+    private static func removalMessage(for module: String) -> String {
+        "API breakage: \(module) has been removed"
+    }
+
+    private func printRemovedModules(_ modules: [String]) {
+        for module in modules {
+            print("\n1 breaking change detected in \(module):")
+            print("  💔 \(Self.removalMessage(for: module))")
+        }
     }
 
     private func printComparisonResult(

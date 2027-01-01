@@ -68,14 +68,17 @@ struct APIDigesterBaselineDumper {
         self.observabilityScope = observabilityScope
     }
 
-    /// Emit the API baseline files and return the path to their directory.
+    /// Emit the API baseline files and return the path to their directory, along with the baseline's package graph.
+    ///
+    /// The graph is `nil` if all baselines already existed, unless `requiresGraph` is `true`.
     func emitAPIBaseline(
         for modulesToDiff: Set<String>,
         at baselineDir: AbsolutePath?,
         force: Bool,
+        requiresGraph: Bool,
         logLevel: Basics.Diagnostic.Severity,
         swiftCommandState: SwiftCommandState
-    ) async throws -> AbsolutePath {
+    ) async throws -> (baselineDir: AbsolutePath, graph: ModulesGraph?) {
         var modulesToDiff = modulesToDiff
         let apiDiffDir = productsBuildParameters.apiDiff
         let baselineDir = (baselineDir ?? apiDiffDir).appending(component: baselineRevision.identifier)
@@ -90,9 +93,10 @@ struct APIDigesterBaselineDumper {
             }
         }
 
-        guard !modulesToDiff.isEmpty else {
+        let needsBaselines = !modulesToDiff.isEmpty
+        guard needsBaselines || requiresGraph else {
             // If none of the baselines need to be regenerated, return.
-            return baselineDir
+            return (baselineDir, nil)
         }
 
         // Setup a temporary directory where we can checkout and build the baseline treeish.
@@ -127,6 +131,10 @@ struct APIDigesterBaselineDumper {
         // Abort if we weren't able to load the package graph.
         if observabilityScope.errorsReported {
             throw Diagnostics.fatalError
+        }
+
+        guard needsBaselines else {
+            return (baselineDir, graph)
         }
 
         // Update the data path input build parameters so it's built in the sandbox.
@@ -178,7 +186,7 @@ struct APIDigesterBaselineDumper {
             throw Diagnostics.fatalError
         }
 
-        return baselineDir
+        return (baselineDir, graph)
     }
 }
 
