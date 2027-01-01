@@ -472,6 +472,76 @@ struct APIDiffTests {
         .tags(
             .Feature.Command.Package.DiagnoseApiBreakingChanges,
         ),
+        .issue("https://github.com/swiftlang/swift-package-manager/issues/10750", relationship: .verifies),
+        arguments: SupportedBuildSystemOnAllPlatforms,
+    )
+    func testFailOnRemovedTarget(buildSystem: BuildSystemProvider.Kind) async throws {
+        try await fixture(name: "Miscellaneous/APIDiff/ProductTargetRemoved") { packageRoot in
+            initGitRepo(packageRoot, tag: "1.2.3", addFile: false)
+            let command = ["diagnose-api-breaking-changes", "1.2.3", "--fail-on-removed-target"]
+
+            // Nothing was removed yet.
+            let (unchangedOutput, _) = try await execute(command, packagePath: packageRoot, buildSystem: buildSystem)
+            #expect(unchangedOutput.contains("No breaking changes detected in Foo"))
+            #expect(unchangedOutput.contains("No breaking changes detected in Bar"))
+
+            // Replace `Bar` with a new target in the product.
+            try localFileSystem.writeFileContents(
+                packageRoot.appending(components: "Sources", "Baz", "Baz.swift"),
+                string: "public func baz() {}"
+            )
+            try localFileSystem.writeFileContents(packageRoot.appending("Package.swift"), string:
+                """
+                // swift-tools-version:4.2
+                import PackageDescription
+
+                let package = Package(
+                    name: "ProductTargetRemoved",
+                    products: [
+                        .library(name: "ProductTargetRemoved", targets: ["Foo", "Baz"]),
+                    ],
+                    targets: [
+                        .target(name: "Foo"),
+                        .target(name: "Bar"),
+                        .target(name: "Baz"),
+                    ]
+                )
+                """
+            )
+
+            for filter in [[], ["--products", "ProductTargetRemoved"]] {
+                await expectThrowsCommandExecutionError(
+                    try await execute(command + filter, packagePath: packageRoot, buildSystem: buildSystem)
+                ) { error in
+                    #expect(error.stdout.contains("No breaking changes detected in Foo"))
+                    #expect(error.stdout.contains("1 breaking change detected in Bar"))
+                    #expect(error.stdout.contains("💔 API breakage: Bar has been removed"))
+                    // A new target isn't a breaking change.
+                    #expect(error.stdout.contains("Skipping Baz because it does not exist in the baseline"))
+                }
+            }
+
+            // `Bar` isn't part of this comparison.
+            let (filteredOutput, _) = try await execute(command + ["--targets", "Foo"], packagePath: packageRoot, buildSystem: buildSystem)
+            #expect(!filteredOutput.contains("Bar"))
+
+            let allowlistPath = packageRoot.appending("allowlist.txt")
+            try localFileSystem.writeFileContents(allowlistPath, string: "API breakage: Bar has been removed\n")
+            let (allowedOutput, _) = try await execute(
+                command + ["--breakage-allowlist-path", allowlistPath.pathString],
+                packagePath: packageRoot,
+                buildSystem: buildSystem
+            )
+            #expect(allowedOutput.contains("No breaking changes detected in Foo"))
+            #expect(!allowedOutput.contains("Bar"))
+        }
+    }
+
+    @Test(
+        .requiresAPIDigester,
+        .tags(
+            .Feature.Command.Package.DiagnoseApiBreakingChanges,
+        ),
         arguments: SupportedBuildSystemOnAllPlatforms,
     )
     func testAPIDiffPackageWithPlugin(buildSystem: BuildSystemProvider.Kind) async throws {
