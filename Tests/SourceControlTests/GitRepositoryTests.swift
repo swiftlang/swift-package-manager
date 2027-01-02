@@ -1051,6 +1051,188 @@ class GitRepositoryTests: XCTestCase {
         }
     }
 
+#if !os(Windows)
+    private func createNestedSubmoduleFixture(
+        in path: AbsolutePath
+    ) async throws -> (superprojectPath: AbsolutePath, revision: Revision) {
+        let fooPath = path.appending("foo-original")
+        let barPath = path.appending("bar-original")
+        let bazPath = path.appending("baz-original")
+
+        for repoPath in [fooPath, barPath, bazPath] {
+            try makeDirectories(repoPath)
+            initGitRepo(repoPath)
+            try localFileSystem.writeFileContents(repoPath.appending("hello.txt"), bytes: "hello")
+            let repo = GitRepository(path: repoPath)
+            try repo.stageEverything()
+            try repo.commit()
+        }
+
+        try await AsyncProcess.checkNonZeroExit(
+            args: Git.tool, "-C", barPath.pathString, "submodule", "add", bazPath.pathString, "baz",
+            environment: .init(Git.environmentBlock)
+        )
+        let bar = GitRepository(path: barPath)
+        try bar.stageEverything()
+        try bar.commit()
+
+        try await AsyncProcess.checkNonZeroExit(
+            args: Git.tool, "-C", fooPath.pathString, "submodule", "add", barPath.pathString, "bar",
+            environment: .init(Git.environmentBlock)
+        )
+        let foo = GitRepository(path: fooPath)
+        try foo.stageEverything()
+        try foo.commit()
+        let revision = try await foo.getCurrentRevision()
+        return (fooPath, revision)
+    }
+
+    func testSubmoduleUpdateAndCleanDisableFSMonitorHook() async throws {
+        func shellQuote(_ value: String) -> String {
+            "'\(value.replacingOccurrences(of: "'", with: "'\\''"))'"
+        }
+
+        try await testWithTemporaryDirectory { path in
+            let originalEnvironment = Git.environmentBlock
+            defer { Git.environmentBlock = originalEnvironment }
+
+            // Isolate fixture setup from the host's git configuration.
+            var cleanEnvironment = Git.environmentBlock
+            cleanEnvironment["GIT_CONFIG_GLOBAL"] = "/dev/null"
+            cleanEnvironment["GIT_CONFIG_SYSTEM"] = "/dev/null"
+            cleanEnvironment["GIT_ALLOW_PROTOCOL"] = "file"
+            Git.environmentBlock = cleanEnvironment
+
+            let (fooPath, revision) = try await self.createNestedSubmoduleFixture(in: path)
+
+            // Configure a global core.fsmonitor hook script under a directory with spaces that
+            // writes a marker file if invoked.
+            let hookDir = path.appending("hook dir")
+            try makeDirectories(hookDir)
+            let markerPath = hookDir.appending("fsmonitor-invoked")
+            let hookPath = hookDir.appending("fsmonitor-hook.sh")
+            try localFileSystem.writeFileContents(
+                hookPath,
+                string: """
+                #!/bin/sh
+                printf '%s\\n' "$PWD" >> \(shellQuote(markerPath.pathString))
+                exit 0
+                """
+            )
+            try localFileSystem.chmod(.executable, path: hookPath, options: [])
+
+            let globalConfigPath = path.appending("gitconfig")
+            try await AsyncProcess.checkNonZeroExit(
+                args: Git.tool, "config", "--file", globalConfigPath.pathString,
+                "core.fsmonitor", shellQuote(hookPath.pathString),
+                environment: .init(cleanEnvironment)
+            )
+
+            var fsmonitorEnvironment = cleanEnvironment
+            fsmonitorEnvironment["GIT_CONFIG_GLOBAL"] = globalConfigPath.pathString
+            Git.environmentBlock = fsmonitorEnvironment
+
+            let provider = GitRepositoryProvider()
+            let fooSpecifier = RepositorySpecifier(path: fooPath)
+            let fooRepoPath = path.appending("foo-repo")
+            let fooWorkingPath = path.appending("foo-working")
+
+            try await provider.fetch(repository: fooSpecifier, to: fooRepoPath)
+            let workingCopy = try await provider.createWorkingCopy(
+                repository: fooSpecifier,
+                sourcePath: fooRepoPath,
+                at: fooWorkingPath,
+                editable: false
+            )
+
+            let untrackedFile = fooWorkingPath.appending("untracked.txt")
+            try localFileSystem.writeFileContents(untrackedFile, string: "stale")
+
+            try workingCopy.checkout(revision: revision)
+
+            XCTAssertFileExists(fooWorkingPath.appending(components: "bar", "hello.txt"))
+            XCTAssertFileExists(fooWorkingPath.appending(components: "bar", "baz", "hello.txt"))
+            XCTAssertNoSuchPath(untrackedFile)
+            XCTAssertNoSuchPath(markerPath)
+        }
+    }
+#endif
+
+#if os(macOS)
+    func testSubmoduleUpdateAndCleanDoNotStartFSMonitorDaemon() async throws {
+        try await testWithTemporaryDirectory { path in
+            let originalEnvironment = Git.environmentBlock
+            defer { Git.environmentBlock = originalEnvironment }
+
+            // Isolate fixture setup from the host's git configuration.
+            var cleanEnvironment = Git.environmentBlock
+            cleanEnvironment["GIT_CONFIG_GLOBAL"] = "/dev/null"
+            cleanEnvironment["GIT_CONFIG_SYSTEM"] = "/dev/null"
+            cleanEnvironment["GIT_ALLOW_PROTOCOL"] = "file"
+            Git.environmentBlock = cleanEnvironment
+
+            let (fooPath, revision) = try await self.createNestedSubmoduleFixture(in: path)
+
+            let globalConfigPath = path.appending("gitconfig")
+            try localFileSystem.writeFileContents(
+                globalConfigPath,
+                string: "[core]\n\tfsmonitor = true\n"
+            )
+
+            var fsmonitorEnvironment = cleanEnvironment
+            fsmonitorEnvironment["GIT_CONFIG_GLOBAL"] = globalConfigPath.pathString
+            Git.environmentBlock = fsmonitorEnvironment
+
+            let provider = GitRepositoryProvider()
+            let fooSpecifier = RepositorySpecifier(path: fooPath)
+            let fooRepoPath = path.appending("foo-repo")
+            let fooWorkingPath = path.appending("foo-working")
+            let barWorkingPath = fooWorkingPath.appending("bar")
+            let bazWorkingPath = barWorkingPath.appending("baz")
+
+            let stopFSMonitorDaemons: () async -> Void = {
+                for repoDir in [fooWorkingPath, barWorkingPath, bazWorkingPath] where localFileSystem.exists(repoDir) {
+                    _ = try? await AsyncProcess.popen(
+                        arguments: [Git.tool, "-C", repoDir.pathString, "fsmonitor--daemon", "stop"],
+                        environment: .init(fsmonitorEnvironment)
+                    )
+                }
+            }
+
+            do {
+                try await provider.fetch(repository: fooSpecifier, to: fooRepoPath)
+                let workingCopy = try await provider.createWorkingCopy(
+                    repository: fooSpecifier,
+                    sourcePath: fooRepoPath,
+                    at: fooWorkingPath,
+                    editable: false
+                )
+
+                try workingCopy.checkout(revision: revision)
+
+                XCTAssertFileExists(barWorkingPath.appending("hello.txt"))
+                XCTAssertFileExists(bazWorkingPath.appending("hello.txt"))
+
+                for repoDir in [fooWorkingPath, barWorkingPath, bazWorkingPath] {
+                    let status = try await AsyncProcess.popen(
+                        arguments: [Git.tool, "-C", repoDir.pathString, "fsmonitor--daemon", "status"],
+                        environment: .init(fsmonitorEnvironment)
+                    )
+                    XCTAssertNotEqual(
+                        status.exitStatus,
+                        .terminated(code: 0),
+                        "Expected fsmonitor--daemon not to be running for \(repoDir)"
+                    )
+                }
+            } catch {
+                await stopFSMonitorDaemons()
+                throw error
+            }
+            await stopFSMonitorDaemons()
+        }
+    }
+#endif
+
     func testAlternativeObjectStoreValidation() async throws {
         try XCTSkipOnWindows(because: "https://github.com/swiftlang/swift-package-manager/issues/8564", skipSelfHostedCI: true)
         try await testWithTemporaryDirectory { path in

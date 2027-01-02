@@ -1018,6 +1018,8 @@ public final class GitRepository: Repository, WorkingCheckout {
     /// Initializes and updates the submodules, if any, and cleans left over the files and directories using git-clean.
     private func updateSubmoduleAndCleanNotOnQueue() throws {
         try self.callGit(
+            // Disable fsmonitor to avoid spawning a monitor process.
+            "-c", "core.fsmonitor=false",
             "submodule",
             "update",
             "--init",
@@ -1025,6 +1027,8 @@ public final class GitRepository: Repository, WorkingCheckout {
             failureMessage: "Couldn’t update repository submodules"
         )
         try self.callGit(
+            // Disable fsmonitor to avoid spawning a monitor process.
+            "-c", "core.fsmonitor=false",
             "clean",
             "-ffdx",
             failureMessage: "Couldn’t clean repository submodules"
