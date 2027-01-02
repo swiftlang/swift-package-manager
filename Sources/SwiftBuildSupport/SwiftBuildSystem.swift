@@ -467,6 +467,15 @@ public final class SwiftBuildSystem: SPMBuildCore.BuildSystem {
         SwiftLanguageVersion.supportedSwiftLanguageVersions
     }
 
+    internal func buildParameters(for subset: BuildSubset) -> BuildParameters {
+        switch subset.destination {
+        case .host:
+            self.hostBuildParameters
+        case .target, nil:
+            self.buildParameters
+        }
+    }
+
     public func build(subset: BuildSubset, buildOutputs: [BuildOutput]) async throws -> BuildResult {
         // If any plugins are part of the build set, compile them now to surface
         // any errors up-front. Returns true if we should proceed with the build
@@ -476,24 +485,29 @@ public final class SwiftBuildSystem: SPMBuildCore.BuildSystem {
             replArguments: nil,
         )
 
-        let productsPath = try await self.buildProductsPath(for: self.buildParameters)
+        let effectiveBuildParameters = self.buildParameters(for: subset)
+        let destinationProductsPath: Basics.AbsolutePath? = if subset.destination != .host {
+            try await self.buildProductsPath(for: self.buildParameters)
+        } else {
+            nil
+        }
         defer {
-            if self.fileSystem.exists(productsPath, followSymlink: true) {
+            if let destinationProductsPath, self.fileSystem.exists(destinationProductsPath, followSymlink: true) {
                 createBuildSymbolicLinks(
                     self.scratchDirectory.appending(component: self.buildParameters.configuration.dirname),
-                    pointingAt: productsPath,
+                    pointingAt: destinationProductsPath,
                     fileSystem: self.fileSystem,
                     observabilityScope: self.observabilityScope,
                 )
             }
         }
 
-        guard !buildParameters.shouldSkipBuilding else {
+        guard !effectiveBuildParameters.shouldSkipBuilding else {
             result.serializedDiagnosticPathsByTargetName = .failure(StringError("Building was skipped"))
             return result
         }
 
-        if let stripProdduct = self.buildParameters.stripProducts, self.buildParameters.configuration != .release {
+        if let stripProdduct = effectiveBuildParameters.stripProducts, effectiveBuildParameters.configuration != .release {
             self.observabilityScope.emit(
                 Basics.Diagnostic.unsupportedStripProductsConfigurationFlag(
                     isEnabled: stripProdduct,
@@ -502,12 +516,12 @@ public final class SwiftBuildSystem: SPMBuildCore.BuildSystem {
             )
         }
 
-        guard try await self.compilePlugins(in: subset) else {
+        guard try await self.compilePlugins(in: subset, workers: effectiveBuildParameters.workers) else {
             result.serializedDiagnosticPathsByTargetName = .failure(StringError("Plugin compilation failed"))
             return result
         }
 
-        try await writePIF(buildParameters: self.buildParameters)
+        try await writePIF(buildParameters: effectiveBuildParameters)
 
         guard !self.observabilityScope.errorsReported else {
             throw Diagnostics.fatalError
@@ -516,6 +530,7 @@ public final class SwiftBuildSystem: SPMBuildCore.BuildSystem {
         let graph = try await getPackageGraph()
         return try await startSWBuildOperation(
             pifTargetName: subset.pifTargetName(for: graph),
+            buildParameters: effectiveBuildParameters,
             buildOutputs: buildOutputs,
         )
     }
@@ -524,7 +539,7 @@ public final class SwiftBuildSystem: SPMBuildCore.BuildSystem {
     /// true if the build should proceed. Throws an error in case of failure. A
     /// reason why the build might not proceed even on success is if only plugins
     /// should be compiled.
-    func compilePlugins(in subset: BuildSubset) async throws -> Bool {
+    func compilePlugins(in subset: BuildSubset, workers: UInt32? = nil) async throws -> Bool {
         // Figure out what, if any, plugin descriptions to compile, and whether
         // to continue building after that based on the subset.
         let graph = try await getPackageGraph()
@@ -645,7 +660,7 @@ public final class SwiftBuildSystem: SPMBuildCore.BuildSystem {
                 sourceFiles: plugin.sources.paths,
                 pluginName: plugin.moduleName,
                 toolsVersion: plugin.toolsVersion,
-                workers: self.buildParameters.workers,
+                workers: workers ?? self.buildParameters.workers,
                 observabilityScope: observabilityScope,
                 callbackQueue: DispatchQueue.sharedConcurrent,
                 delegate: delegate
@@ -663,8 +678,10 @@ public final class SwiftBuildSystem: SPMBuildCore.BuildSystem {
 
     private func startSWBuildOperation(
         pifTargetName: String,
+        buildParameters: BuildParameters? = nil,
         buildOutputs: [BuildOutput]
     ) async throws -> BuildResult {
+        let buildParameters = buildParameters ?? self.buildParameters
         let buildStartTime = ContinuousClock.Instant.now
         var symbolGraphOptions: BuildOutput.SymbolGraphOptions?
         for output in buildOutputs {
@@ -680,7 +697,7 @@ public final class SwiftBuildSystem: SPMBuildCore.BuildSystem {
         var artifacts: [BuildResult.BuiltArtifact]?
         var dependencyGraph: [String: [String]]?
         return try await withService(connectionMode: .inProcessStatic(swiftbuildServiceEntryPoint)) { service in
-            let derivedDataPath = self.buildParameters.dataPath
+            let derivedDataPath = buildParameters.dataPath
 
             let buildMessageHandler = SwiftBuildSystemMessageHandler(
                 observabilityScope: self.observabilityScope,
@@ -689,18 +706,18 @@ public final class SwiftBuildSystem: SPMBuildCore.BuildSystem {
                 enableBacktraces: self.enableTaskBacktraces,
                 enableCacheKeyReporting: self.enableTaskCacheKeyReporting,
                 buildDelegate: self.delegate,
-                traceEventsFilePath: self.buildParameters.outputParameters.traceEventsFilePath
+                traceEventsFilePath: buildParameters.outputParameters.traceEventsFilePath
             )
 
             do {
-                try await withSession(service: service, name: self.buildParameters.pifManifest.pathString, toolchain: self.buildParameters.toolchain, packageManagerResourcesDirectory: self.packageManagerResourcesDirectory) { session, _ in
+                try await withSession(service: service, name: buildParameters.pifManifest.pathString, toolchain: buildParameters.toolchain, packageManagerResourcesDirectory: self.packageManagerResourcesDirectory) { session, _ in
                     if !self.logLevel.isQuiet {
-                        self.outputStream.send("Building for \(self.buildParameters.configuration.buildFor)...\n")
+                        self.outputStream.send("Building for \(buildParameters.configuration.buildFor)...\n")
                     }
 
                     // Load the workspace, and set the system information to the default
                     do {
-                        try await session.loadWorkspace(containerPath: self.buildParameters.pifManifest.pathString)
+                        try await session.loadWorkspace(containerPath: buildParameters.pifManifest.pathString)
                         try await session.setSystemInfo(.default())
                     } catch {
                         self.observabilityScope.emit(error: error.localizedDescription)
@@ -737,11 +754,12 @@ public final class SwiftBuildSystem: SPMBuildCore.BuildSystem {
                         derivedDataPath: derivedDataPath,
                         symbolGraphOptions: symbolGraphOptions,
                         shouldDisableSandbox: self.shouldDisableSandbox,
+                        buildParameters: buildParameters,
                     )
 
                     let operation = try await session.createBuildOperation(
                         request: request,
-                        delegate: SwiftBuildSystemPlanningOperationDelegate(shouldEnableDebuggingEntitlement: self.buildParameters
+                        delegate: SwiftBuildSystemPlanningOperationDelegate(shouldEnableDebuggingEntitlement: buildParameters
                             .debuggingParameters.shouldEnableDebuggingEntitlement
                         ),
                         retainBuildDescription: true
@@ -875,10 +893,14 @@ public final class SwiftBuildSystem: SPMBuildCore.BuildSystem {
         }
     }
 
-    private func makeRunDestination(session: SWBBuildServiceSession) async throws -> SwiftBuild.SWBRunDestinationInfo {
-        if let sdkManifestPath = self.buildParameters.toolchain.swiftSDK.swiftSDKManifest {
-            let swiftSDK = self.buildParameters.toolchain.swiftSDK
-            let triple = self.buildParameters.triple.tripleString
+    private func makeRunDestination(
+        session: SWBBuildServiceSession,
+        buildParameters: BuildParameters? = nil
+    ) async throws -> SwiftBuild.SWBRunDestinationInfo {
+        let buildParameters = buildParameters ?? self.buildParameters
+        if let sdkManifestPath = buildParameters.toolchain.swiftSDK.swiftSDKManifest {
+            let swiftSDK = buildParameters.toolchain.swiftSDK
+            let triple = buildParameters.triple.tripleString
             let paths = swiftSDK.pathsConfiguration
             let tripleProperties = SwiftBuild.SWBSwiftSDK.TripleProperties(
                 sdkRootPath: paths.sdkRootPath?.pathString,
@@ -925,9 +947,11 @@ public final class SwiftBuildSystem: SPMBuildCore.BuildSystem {
         symbolGraphOptions: BuildOutput.SymbolGraphOptions?,
         setToolchainSetting: Bool = true,
         shouldDisableSandbox: Bool,
+        buildParameters: BuildParameters? = nil,
     ) async throws -> SwiftBuild.SWBBuildParameters {
+        let buildParameters = buildParameters ?? self.buildParameters
         // Generate the run destination parameters.
-        let runDestination = try await makeRunDestination(session: session)
+        let runDestination = try await makeRunDestination(session: session, buildParameters: buildParameters)
 
         var verboseFlag: [String] = []
         if self.logLevel == .debug {
@@ -976,7 +1000,7 @@ public final class SwiftBuildSystem: SPMBuildCore.BuildSystem {
             }
         }
 
-        settings["STRIP_INSTALLED_PRODUCT"] = if let stripInstalledProducts = self.buildParameters.stripProducts {
+        settings["STRIP_INSTALLED_PRODUCT"] = if let stripInstalledProducts = buildParameters.stripProducts {
             stripInstalledProducts ? "YES" : "NO"
         } else {
             "NO"
@@ -1109,11 +1133,11 @@ public final class SwiftBuildSystem: SPMBuildCore.BuildSystem {
             ),
         ]
 
-        switch self.buildParameters.indexStoreMode {
+        switch buildParameters.indexStoreMode {
         case .on:
             for setting in indexStoreSettingNames {
                 settings[setting.enableVariableName] = "YES"
-                settings[setting.pathVariable] = try await self.indexStore(for: self.buildParameters).pathStringWithPosixSlashes
+                settings[setting.pathVariable] = try await self.indexStore(for: buildParameters).pathStringWithPosixSlashes
             }
             // When indexing is explicitly enabled, set COMPILER_INDEX_STORE_ENABLE explicitly to allow index-while-building
             // with optimizations enabled.
@@ -1125,7 +1149,7 @@ public final class SwiftBuildSystem: SPMBuildCore.BuildSystem {
         case .auto:
             // The enablement settings are handled in the PIF builder
             for setting in indexStoreSettingNames {
-                settings[setting.pathVariable] = try await self.indexStore(for: self.buildParameters).pathStringWithPosixSlashes
+                settings[setting.pathVariable] = try await self.indexStore(for: buildParameters).pathStringWithPosixSlashes
             }
             break
         }
@@ -1172,7 +1196,9 @@ public final class SwiftBuildSystem: SPMBuildCore.BuildSystem {
         symbolGraphOptions: BuildOutput.SymbolGraphOptions?,
         setToolchainSetting: Bool = true,
         shouldDisableSandbox: Bool,
+        buildParameters: BuildParameters? = nil,
         ) async throws -> SWBBuildRequest {
+        let buildParameters = buildParameters ?? self.buildParameters
         var request = SWBBuildRequest()
         request.parameters = try await makeBuildParameters(
             service: service,
@@ -1180,6 +1206,7 @@ public final class SwiftBuildSystem: SPMBuildCore.BuildSystem {
             symbolGraphOptions: symbolGraphOptions,
             setToolchainSetting: setToolchainSetting,
             shouldDisableSandbox: shouldDisableSandbox,
+            buildParameters: buildParameters,
         )
         request.configuredTargets = configuredTargets.map { SWBConfiguredTarget(guid: $0.rawValue, parameters: request.parameters) }
         request.useParallelTargets = true

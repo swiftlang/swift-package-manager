@@ -6013,6 +6013,84 @@ struct PackageCommandTests {
             }
         }
 
+        @Test(
+            .bug("https://github.com/swiftlang/swift-package-manager/issues/10588", "Cross-compiling command plugins builds executable helpers for destination instead of host"),
+            .tags(
+                .Feature.Command.Package.CommandPlugin,
+            ),
+            .requireHostOS(.macOS),
+            .requiresSwiftConcurrencySupport,
+            arguments: getBuildData(for: SupportedBuildSystemOnAllPlatforms),
+        )
+        func commandPluginHostHelperBuildsForHostWhenCrossCompiling(
+            buildData: BuildData,
+        ) async throws {
+            try await testWithTemporaryDirectory { tmpDir in
+                let packageRoot = tmpDir.appending("CommandPluginHostTool")
+                let fs = localFileSystem
+                try fs.createDirectory(packageRoot.appending(components: "Sources", "HostTool"), recursive: true)
+                try fs.createDirectory(packageRoot.appending(components: "Plugins", "RunHostTool"), recursive: true)
+
+                try fs.writeFileContents(
+                    packageRoot.appending("Package.swift"),
+                    string: """
+                    // swift-tools-version: 6.0
+                    import PackageDescription
+
+                    let package = Package(
+                        name: "CommandPluginHostTool",
+                        products: [.executable(name: "HostTool", targets: ["HostTool"])],
+                        targets: [
+                            .executableTarget(name: "HostTool"),
+                            .plugin(
+                                name: "RunHostTool",
+                                capability: .command(intent: .custom(verb: "run-host-tool", description: "Run the host helper")),
+                                dependencies: ["HostTool"]
+                            ),
+                        ]
+                    )
+                    """
+                )
+                try fs.writeFileContents(
+                    packageRoot.appending(components: "Sources", "HostTool", "main.swift"),
+                    string: """
+                    #if !os(macOS)
+                    #error("This command plugin helper must be built for its macOS host, not Linux")
+                    #endif
+                    print("HOST_HELPER_OK")
+                    """
+                )
+                try fs.writeFileContents(
+                    packageRoot.appending(components: "Plugins", "RunHostTool", "plugin.swift"),
+                    string: """
+                    import Foundation
+                    import PackagePlugin
+
+                    @main
+                    struct RunHostTool: CommandPlugin {
+                        func performCommand(context: PluginContext, arguments: [String]) async throws {
+                            let process = Process()
+                            process.executableURL = try context.tool(named: "HostTool").url
+                            try process.run()
+                            process.waitUntilExit()
+                            if process.terminationStatus != 0 {
+                                Diagnostics.error("Host helper failed: \\(process.terminationStatus)")
+                            }
+                        }
+                    }
+                    """
+                )
+
+                let (stdout, _) = try await execute(
+                    ["--triple", "aarch64-unknown-linux-gnu", "run-host-tool"],
+                    packagePath: packageRoot,
+                    configuration: buildData.config,
+                    buildSystem: buildData.buildSystem,
+                )
+                #expect(stdout.contains("HOST_HELPER_OK"), "got stdout:\n\(stdout)")
+            }
+        }
+
         // Test reporting of plugin diagnostic messages at different verbosity levels
         @Test(
             .tags(
