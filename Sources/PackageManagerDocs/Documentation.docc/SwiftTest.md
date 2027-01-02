@@ -327,7 +327,7 @@ By default, color diagnostics are enabled when connected to a TTY and disabled o
 
 - term **--parallel|no-parallel**:
 
-*Run the tests in parallel.*
+*Determines whether tests run in parallel. Defaults to `--no-parallel` for XCTest and `--parallel` for Swift Testing.*
 
 
 - term **--num-workers=\<num-workers\>**:

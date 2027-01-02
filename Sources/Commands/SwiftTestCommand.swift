@@ -161,8 +161,8 @@ struct TestCommandOptions: ParsableArguments {
     /// If tests should run in parallel mode.
     @Flag(name: .customLong("parallel"),
           inversion: .prefixedNo,
-          help: "Determines whether tests run in parallel.")
-    var shouldRunInParallel: Bool = false
+          help: "Determines whether tests run in parallel. Defaults to --no-parallel for XCTest and --parallel for Swift Testing.")
+    var shouldRunInParallel: Bool?
 
     /// The number of tests to execute in parallel.
     @Option(name: .customLong("num-workers"),
@@ -355,7 +355,7 @@ public struct SwiftTestCommand: AsyncSwiftCommand {
                 throw TestError.xcodeNotInstalled
             }
 
-            if !self.options.shouldRunInParallel {
+            if !(self.options.shouldRunInParallel ?? false) {
                 let (xctestArgs, testCount) = try await xctestArgs(for: testProducts, swiftCommandState: swiftCommandState, buildSystem: buildSystem)
                 if testCount == 0 {
                     // Record no-matching-tests for each test product.
@@ -1271,7 +1271,7 @@ public struct SwiftTestCommand: AsyncSwiftCommand {
         if options.shouldLaunchInLLDB {
             try Self.validateLLDBCompatibility(
                 configuration: options.globalOptions.build.configuration ?? swiftCommandState.preferredBuildConfiguration,
-                shouldRunInParallel: options.shouldRunInParallel,
+                shouldRunInParallel: options.shouldRunInParallel ?? false,
                 numberOfWorkers: options.numberOfWorkers,
                 shouldListTests: options._deprecated_shouldListTests,
                 printCodeCovPathMode: options.coverageOptions.printPathMode,
@@ -1283,7 +1283,7 @@ public struct SwiftTestCommand: AsyncSwiftCommand {
             // The `--num-worker` option should be called with `--parallel`. Because
             // this option doesn't affect `swift-testing` at this time, you can
             // effectively ignore that it defaults to enabling parallelization.
-            guard options.shouldRunInParallel else {
+            guard options.shouldRunInParallel == true else {
                 throw StringError("--num-workers must be used with --parallel")
             }
 
