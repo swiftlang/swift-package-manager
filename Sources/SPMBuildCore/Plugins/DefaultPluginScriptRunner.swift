@@ -553,6 +553,10 @@ public struct DefaultPluginScriptRunner: PluginScriptRunner, Cancellable {
                 catch {
                     print("error while trying to read message from plugin: \(error.interpolationDescription)")
                 }
+                // The reads above block, so getting here means EOF (or an unreadable stream). Stop monitoring:
+                // a read source on a closed pipe keeps firing until it is cancelled (on Linux since
+                // swift-corelibs-libdispatch#971), which would spin a dispatch worker for the rest of the build.
+                fileHandle.readabilityHandler = nil
             }
         }
         process.standardOutput = stdoutPipe
@@ -570,7 +574,14 @@ public struct DefaultPluginScriptRunner: PluginScriptRunner, Cancellable {
         stderrPipe.fileHandleForReading.readabilityHandler = { fileHandle in
             // Read and pass on any available free-form text output from the plugin.
             // We need the lock since we could run concurrently with the termination handler.
-            stderrLock.withLock { stderrHandler(fileHandle.availableData) }
+            stderrLock.withLock {
+                let data = fileHandle.availableData
+                // Empty data means EOF; stop monitoring so the read source doesn't keep firing.
+                if data.isEmpty {
+                    fileHandle.readabilityHandler = nil
+                }
+                stderrHandler(data)
+            }
         }
         process.standardError = stderrPipe
         
@@ -600,6 +611,10 @@ public struct DefaultPluginScriptRunner: PluginScriptRunner, Cancellable {
             if let handler = handle.readabilityHandler {
                 handler(handle)
             }
+
+            // Both pipes are drained; make sure neither read source stays armed after the plugin exits.
+            handle.readabilityHandler = nil
+            stderrPipe.fileHandleForReading.readabilityHandler = nil
 
             // Call the completion block with a result that depends on how the process ended.
             callbackQueue.async {
