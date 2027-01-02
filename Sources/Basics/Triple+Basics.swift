@@ -244,6 +244,19 @@ extension Triple {
         }
     }
 
+    /// Returns a copy of this triple with any OS version component stripped
+    /// (Darwin and FreeBSD triples).
+    public func withoutVersion() throws -> Triple {
+        if isDarwin() {
+            let stringWithoutVersion = tripleString(forPlatformVersion: "")
+            return try Triple(stringWithoutVersion)
+        } else if isFreeBSD() {
+            return try Triple(unversionedTripleString())
+        } else {
+            return self
+        }
+    }
+
     /// Returns `true` if code compiled for `triple` can run on `self` value of ``Triple``.
     public func isRuntimeCompatible(with triple: Triple) -> Bool {
         guard self != triple else {

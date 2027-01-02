@@ -147,17 +147,6 @@ extension BinaryModule {
 }
 
 extension Triple {
-    func withoutVersion() throws -> Triple {
-        if isDarwin() {
-            let stringWithoutVersion = tripleString(forPlatformVersion: "")
-            return try Triple(stringWithoutVersion)
-        } else if isFreeBSD() {
-            return try Triple(unversionedTripleString())
-        } else {
-            return self
-        }
-    }
-
     /// Returns a representation of the receiver that can be compared with platform strings declared in an XCFramework.
     fileprivate var asXCFrameworkPlatformString: String? {
         switch self.os {

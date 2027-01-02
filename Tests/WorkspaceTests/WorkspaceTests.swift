@@ -11034,6 +11034,412 @@ final class WorkspaceTests: XCTestCase {
         }
     }
 
+    func testDownloadArchiveIndexVersionlessTripleMatchesVersionedHost() async throws {
+        let sandbox = AbsolutePath("/tmp/ws/")
+        let fs = InMemoryFileSystem()
+        let downloads = ThreadSafeKeyValueStore<URL, AbsolutePath>()
+
+        let ari = """
+        {
+            "schemaVersion": "1.0",
+            "archives": [
+                {
+                    "fileName": "a1.zip",
+                    "checksum": "a1",
+                    "supportedTriples": ["arm64-apple-macosx"]
+                }
+            ]
+        }
+        """
+        let checksumAlgorithm = MockHashAlgorithm()
+        let ariChecksum = checksumAlgorithm.hash(ari).hexadecimalRepresentation
+
+        let httpClient = HTTPClient { request, _ in
+            switch request.kind {
+            case .generic:
+                guard request.url.lastPathComponent == "a.artifactbundleindex" else {
+                    throw StringError("unexpected url \(request.url)")
+                }
+                return .okay(body: ari)
+            case .download(let fileSystem, let destination):
+                guard request.url.lastPathComponent == "a1.zip" else {
+                    throw StringError("unexpected url \(request.url)")
+                }
+                try fileSystem.writeFileContents(destination, bytes: ByteString([0xA1]), atomically: true)
+                downloads[request.url] = destination
+                return .okay()
+            }
+        }
+
+        let archiver = MockArchiver { archiver, archivePath, destinationPath, completion in
+            do {
+                try createDummyArtifactBundle(fileSystem: fs, path: destinationPath, name: "A")
+                archiver.extractions.append(MockArchiver.Extraction(archivePath: archivePath, destinationPath: destinationPath))
+                completion(.success(()))
+            } catch {
+                completion(.failure(error))
+            }
+        }
+
+        let workspace = try await MockWorkspace(
+            sandbox: sandbox,
+            fileSystem: fs,
+            roots: [
+                MockPackage(
+                    name: "Root",
+                    targets: [
+                        MockTarget(
+                            name: "A",
+                            type: .binary,
+                            url: "https://a.com/a.artifactbundleindex",
+                            checksum: ariChecksum
+                        ),
+                    ]
+                ),
+            ],
+            binaryArtifactsManager: .init(
+                httpClient: httpClient,
+                archiver: archiver,
+                useCache: false
+            ),
+            checksumAlgorithm: checksumAlgorithm,
+            customHostTriple: try Triple("arm64-apple-macosx14.0")
+        )
+
+        try await workspace.checkPackageGraph(roots: ["Root"]) { _, diagnostics in
+            XCTAssertNoDiagnostics(diagnostics)
+            XCTAssertEqual(downloads.map(\.key.absoluteString), ["https://a.com/a1.zip"])
+        }
+    }
+
+    func testDownloadArchiveIndexVersionedTripleMatchesUnversionedHost() async throws {
+        let sandbox = AbsolutePath("/tmp/ws/")
+        let fs = InMemoryFileSystem()
+        let downloads = ThreadSafeKeyValueStore<URL, AbsolutePath>()
+
+        let ari = """
+        {
+            "schemaVersion": "1.0",
+            "archives": [
+                {
+                    "fileName": "a1.zip",
+                    "checksum": "a1",
+                    "supportedTriples": ["x86_64-apple-macosx14.0"]
+                }
+            ]
+        }
+        """
+        let checksumAlgorithm = MockHashAlgorithm()
+        let ariChecksum = checksumAlgorithm.hash(ari).hexadecimalRepresentation
+
+        let httpClient = HTTPClient { request, _ in
+            switch request.kind {
+            case .generic:
+                guard request.url.lastPathComponent == "a.artifactbundleindex" else {
+                    throw StringError("unexpected url \(request.url)")
+                }
+                return .okay(body: ari)
+            case .download(let fileSystem, let destination):
+                guard request.url.lastPathComponent == "a1.zip" else {
+                    throw StringError("unexpected url \(request.url)")
+                }
+                try fileSystem.writeFileContents(destination, bytes: ByteString([0xA1]), atomically: true)
+                downloads[request.url] = destination
+                return .okay()
+            }
+        }
+
+        let archiver = MockArchiver { archiver, archivePath, destinationPath, completion in
+            do {
+                try createDummyArtifactBundle(fileSystem: fs, path: destinationPath, name: "A")
+                archiver.extractions.append(MockArchiver.Extraction(archivePath: archivePath, destinationPath: destinationPath))
+                completion(.success(()))
+            } catch {
+                completion(.failure(error))
+            }
+        }
+
+        let workspace = try await MockWorkspace(
+            sandbox: sandbox,
+            fileSystem: fs,
+            roots: [
+                MockPackage(
+                    name: "Root",
+                    targets: [
+                        MockTarget(
+                            name: "A",
+                            type: .binary,
+                            url: "https://a.com/a.artifactbundleindex",
+                            checksum: ariChecksum
+                        ),
+                    ]
+                ),
+            ],
+            binaryArtifactsManager: .init(
+                httpClient: httpClient,
+                archiver: archiver,
+                useCache: false
+            ),
+            checksumAlgorithm: checksumAlgorithm,
+            customHostTriple: try Triple("x86_64-apple-macosx")
+        )
+
+        try await workspace.checkPackageGraph(roots: ["Root"]) { _, diagnostics in
+            XCTAssertNoDiagnostics(diagnostics)
+            XCTAssertEqual(downloads.map(\.key.absoluteString), ["https://a.com/a1.zip"])
+        }
+    }
+
+    func testDownloadArchiveIndexPrefersExactTripleOverVersionless() async throws {
+        let sandbox = AbsolutePath("/tmp/ws/")
+        let fs = InMemoryFileSystem()
+        let downloads = ThreadSafeKeyValueStore<URL, AbsolutePath>()
+
+        let ari = """
+        {
+            "schemaVersion": "1.0",
+            "archives": [
+                {
+                    "fileName": "generic.zip",
+                    "checksum": "a1",
+                    "supportedTriples": ["arm64-apple-macosx"]
+                },
+                {
+                    "fileName": "exact.zip",
+                    "checksum": "a2",
+                    "supportedTriples": ["arm64-apple-macosx14.2"]
+                }
+            ]
+        }
+        """
+        let checksumAlgorithm = MockHashAlgorithm()
+        let ariChecksum = checksumAlgorithm.hash(ari).hexadecimalRepresentation
+
+        let httpClient = HTTPClient { request, _ in
+            switch request.kind {
+            case .generic:
+                guard request.url.lastPathComponent == "a.artifactbundleindex" else {
+                    throw StringError("unexpected url \(request.url)")
+                }
+                return .okay(body: ari)
+            case .download(let fileSystem, let destination):
+                let bytes: [UInt8]
+                switch request.url.lastPathComponent {
+                case "generic.zip":
+                    bytes = [0xA1]
+                case "exact.zip":
+                    bytes = [0xA2]
+                default:
+                    throw StringError("unexpected url \(request.url)")
+                }
+                try fileSystem.writeFileContents(destination, bytes: ByteString(bytes), atomically: true)
+                downloads[request.url] = destination
+                return .okay()
+            }
+        }
+
+        let archiver = MockArchiver { archiver, archivePath, destinationPath, completion in
+            do {
+                try createDummyArtifactBundle(fileSystem: fs, path: destinationPath, name: "A")
+                archiver.extractions.append(MockArchiver.Extraction(archivePath: archivePath, destinationPath: destinationPath))
+                completion(.success(()))
+            } catch {
+                completion(.failure(error))
+            }
+        }
+
+        let workspace = try await MockWorkspace(
+            sandbox: sandbox,
+            fileSystem: fs,
+            roots: [
+                MockPackage(
+                    name: "Root",
+                    targets: [
+                        MockTarget(
+                            name: "A",
+                            type: .binary,
+                            url: "https://a.com/a.artifactbundleindex",
+                            checksum: ariChecksum
+                        ),
+                    ]
+                ),
+            ],
+            binaryArtifactsManager: .init(
+                httpClient: httpClient,
+                archiver: archiver,
+                useCache: false
+            ),
+            checksumAlgorithm: checksumAlgorithm,
+            customHostTriple: try Triple("arm64-apple-macosx14.2")
+        )
+
+        try await workspace.checkPackageGraph(roots: ["Root"]) { _, diagnostics in
+            XCTAssertNoDiagnostics(diagnostics)
+            XCTAssertEqual(downloads.map(\.key.absoluteString), ["https://a.com/exact.zip"])
+        }
+    }
+
+    func testDownloadArchiveIndexRejectsMismatchedVersionedTriple() async throws {
+        let sandbox = AbsolutePath("/tmp/ws/")
+        let fs = InMemoryFileSystem()
+
+        let ari = """
+        {
+            "schemaVersion": "1.0",
+            "archives": [
+                {
+                    "fileName": "a14.zip",
+                    "checksum": "a1",
+                    "supportedTriples": ["arm64-apple-macosx14.0"]
+                },
+                {
+                    "fileName": "a15.zip",
+                    "checksum": "a2",
+                    "supportedTriples": ["arm64-apple-macosx15.0"]
+                }
+            ]
+        }
+        """
+        let checksumAlgorithm = MockHashAlgorithm()
+        let ariChecksum = checksumAlgorithm.hash(ari).hexadecimalRepresentation
+
+        let httpClient = HTTPClient { request, _ in
+            guard request.url.lastPathComponent == "a.artifactbundleindex" else {
+                throw StringError("unexpected url \(request.url)")
+            }
+            return .okay(body: ari)
+        }
+
+        let workspace = try await MockWorkspace(
+            sandbox: sandbox,
+            fileSystem: fs,
+            roots: [
+                MockPackage(
+                    name: "Root",
+                    targets: [
+                        MockTarget(
+                            name: "A",
+                            type: .binary,
+                            url: "https://a.com/a.artifactbundleindex",
+                            checksum: ariChecksum
+                        ),
+                    ]
+                ),
+            ],
+            binaryArtifactsManager: .init(
+                httpClient: httpClient
+            ),
+            checksumAlgorithm: checksumAlgorithm,
+            customHostTriple: try Triple("arm64-apple-macosx14.2")
+        )
+
+        await workspace.checkPackageGraphFailure(roots: ["Root"]) { diagnostics in
+            testDiagnostics(diagnostics) { result in
+                result.check(
+                    diagnostic: .contains(
+                        "failed retrieving 'https://a.com/a.artifactbundleindex': No supported archive was found for 'arm64-apple-macosx14.2'"
+                    ),
+                    severity: .error
+                )
+            }
+        }
+    }
+
+    func testArchiveIndexSupportedArchiveMatching() throws {
+        let decoder = JSONDecoder.makeWithDefaults()
+
+        func decode(_ json: String) throws -> Workspace.BinaryArtifactsManager.ArchiveIndexFile {
+            try decoder.decode(
+                Workspace.BinaryArtifactsManager.ArchiveIndexFile.self,
+                from: Data(json.utf8)
+            )
+        }
+
+        // FreeBSD versioned host matches versionless archive triple
+        do {
+            let index = try decode("""
+            {
+                "schemaVersion": "1.0",
+                "archives": [
+                    { "fileName": "freebsd.zip", "checksum": "1", "supportedTriples": ["x86_64-unknown-freebsd"] }
+                ]
+            }
+            """)
+            let match = try index.supportedArchive(for: Triple("x86_64-unknown-freebsd14.1"))
+            XCTAssertEqual(match?.fileName, "freebsd.zip")
+        }
+
+        // macos alias matches macosx with version
+        do {
+            let index = try decode("""
+            {
+                "schemaVersion": "1.0",
+                "archives": [
+                    { "fileName": "mac.zip", "checksum": "1", "supportedTriples": ["arm64-apple-macos"] }
+                ]
+            }
+            """)
+            let match = try index.supportedArchive(for: Triple("arm64-apple-macosx14.0"))
+            XCTAssertEqual(match?.fileName, "mac.zip")
+        }
+
+        // Unversioned host prefers exact unversioned archive over earlier versioned archive
+        do {
+            let index = try decode("""
+            {
+                "schemaVersion": "1.0",
+                "archives": [
+                    { "fileName": "versioned.zip", "checksum": "1", "supportedTriples": ["arm64-apple-macosx14.0"] },
+                    { "fileName": "exact.zip", "checksum": "2", "supportedTriples": ["arm64-apple-macosx"] }
+                ]
+            }
+            """)
+            let match = try index.supportedArchive(for: Triple("arm64-apple-macosx"))
+            XCTAssertEqual(match?.fileName, "exact.zip")
+        }
+
+        // Non-.zip archive with exact triple is skipped in favor of .zip archive with versionless triple
+        do {
+            let index = try decode("""
+            {
+                "schemaVersion": "1.0",
+                "archives": [
+                    { "fileName": "exact.tar.gz", "checksum": "1", "supportedTriples": ["arm64-apple-macosx14.0"] },
+                    { "fileName": "fallback.zip", "checksum": "2", "supportedTriples": ["arm64-apple-macosx"] }
+                ]
+            }
+            """)
+            let match = try index.supportedArchive(for: Triple("arm64-apple-macosx14.0"))
+            XCTAssertEqual(match?.fileName, "fallback.zip")
+        }
+
+        // Different architecture does not match
+        do {
+            let index = try decode("""
+            {
+                "schemaVersion": "1.0",
+                "archives": [
+                    { "fileName": "intel.zip", "checksum": "1", "supportedTriples": ["x86_64-apple-macosx"] }
+                ]
+            }
+            """)
+            XCTAssertNil(try index.supportedArchive(for: Triple("arm64-apple-macosx14.0")))
+        }
+
+        // Different Linux environment does not match
+        do {
+            let index = try decode("""
+            {
+                "schemaVersion": "1.0",
+                "archives": [
+                    { "fileName": "linux.zip", "checksum": "1", "supportedTriples": ["x86_64-unknown-linux"] }
+                ]
+            }
+            """)
+            XCTAssertNil(try index.supportedArchive(for: Triple("x86_64-unknown-linux-gnu")))
+        }
+    }
+
     func testDuplicateDependencyIdentityWithNameAtRoot() async throws {
         let sandbox = AbsolutePath("/tmp/ws/")
         let fs = InMemoryFileSystem()

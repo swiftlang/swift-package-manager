@@ -2479,18 +2479,6 @@ struct BuildCommandTestCases {
     }
 }
 
-extension Triple {
-    func withoutVersion() throws -> Triple {
-        if isDarwin() {
-            let stringWithoutVersion = tripleString(forPlatformVersion: "")
-            return try Triple(stringWithoutVersion)
-        } else {
-            return self
-        }
-    }
-}
-
-
 @Suite(
     .tags(
         .TestSize.large,
