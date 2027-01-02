@@ -475,4 +475,21 @@ struct TripleTests {
         let other = try Triple(secondTripleName)
         #expect(triple.isRuntimeCompatible(with: other) == isCompatible)
     }
+
+    @Test(
+        "withoutVersion strips OS version for Darwin and FreeBSD triples",
+        arguments: [
+            (tripleName: "arm64-apple-macosx14.0", expected: "arm64-apple-macosx"),
+            (tripleName: "x86_64-apple-macosx15.2", expected: "x86_64-apple-macosx"),
+            (tripleName: "arm64-apple-macosx", expected: "arm64-apple-macosx"),
+            (tripleName: "arm64-apple-ios17.0-simulator", expected: "arm64-apple-ios-simulator"),
+            (tripleName: "x86_64-unknown-freebsd14.1", expected: "x86_64-unknown-freebsd"),
+            (tripleName: "x86_64-unknown-linux-gnu", expected: "x86_64-unknown-linux-gnu"),
+            (tripleName: "x86_64-unknown-windows-msvc", expected: "x86_64-unknown-windows-msvc"),
+        ]
+    )
+    func withoutVersion(tripleName: String, expected: String) throws {
+        let triple = try Triple(tripleName)
+        #expect(try triple.withoutVersion().tripleString == expected)
+    }
 }

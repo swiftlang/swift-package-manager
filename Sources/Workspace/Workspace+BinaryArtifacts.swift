@@ -196,11 +196,7 @@ extension Workspace {
                                     )
                                 }
                                 let metadata = try jsonDecoder.decode(ArchiveIndexFile.self, from: body)
-                                // FIXME: this filter needs to become more sophisticated
-                                guard let supportedArchive = metadata.archives.first(where: {
-                                    $0.fileName.lowercased().hasSuffix(".zip") && $0.supportedTriples
-                                        .contains(self.hostToolchain.targetTriple)
-                                }) else {
+                                guard let supportedArchive = try metadata.supportedArchive(for: self.hostToolchain.targetTriple) else {
                                     throw StringError(
                                         "No supported archive was found for '\(self.hostToolchain.targetTriple.tripleString)'"
                                     )
@@ -755,6 +751,23 @@ extension Workspace.BinaryArtifactsManager {
                 self.checksum = try container.decode(String.self, forKey: .checksum)
                 self.supportedTriples = try container.decode([String].self, forKey: .supportedTriples).map(Triple.init)
             }
+        }
+        func supportedArchive(for targetTriple: Triple) throws -> Archive? {
+            let zipArchives = self.archives.filter { $0.fileName.lowercased().hasSuffix(".zip") }
+
+            if let exactMatch = zipArchives.first(where: { $0.supportedTriples.contains(targetTriple) }) {
+                return exactMatch
+            }
+
+            let versionlessTargetTriple = try targetTriple.withoutVersion()
+            return try zipArchives.first(where: { archive in
+                try archive.supportedTriples.contains { supportedTriple in
+                    guard targetTriple.osVersion == .zero || supportedTriple.osVersion == .zero else {
+                        return false
+                    }
+                    return try supportedTriple.withoutVersion() == versionlessTargetTriple
+                }
+            })
         }
     }
 }
