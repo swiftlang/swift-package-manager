@@ -24,6 +24,15 @@ extension BuildConfiguration {
 }
 
 extension BuildSubset {
+    var destination: BuildParameters.Destination? {
+        switch self {
+        case .allExcludingTests, .allIncludingTests:
+            nil
+        case .product(_, let destination), .target(_, let destination):
+            destination
+        }
+    }
+
     func pifTargetName(for graph: ModulesGraph) -> String {
         switch self {
         case .product(let name, _):

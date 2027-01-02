@@ -1076,6 +1076,93 @@ struct SwiftBuildSystemTests {
         }
     }
 
+    @Test
+    func hostSubsetUsesHostBuildParameters() async throws {
+        let fileSystem = Basics.localFileSystem
+        try await fixture(name: "PIFBuilder/Simple") { fixturePath in
+            try await withTemporaryDirectory { tmpDir in
+                let hostToolchain = try UserToolchain.default
+                let hostParameters = mockBuildParameters(
+                    destination: .host,
+                    buildPath: tmpDir.appending("build"),
+                    toolchain: hostToolchain,
+                    buildSystemKind: .swiftbuild,
+                )
+                let destinationParameters = mockBuildParameters(
+                    destination: .target,
+                    buildPath: tmpDir.appending("build"),
+                    toolchain: hostToolchain,
+                    buildSystemKind: .swiftbuild,
+                    triple: try Triple("aarch64-unknown-linux-gnu"),
+                )
+                let observabilitySystem = ObservabilitySystem.makeForTesting()
+                let workspace = try Workspace(
+                    fileSystem: fileSystem,
+                    forRootPackage: fixturePath,
+                    customManifestLoader: ManifestLoader(toolchain: hostToolchain),
+                )
+                let rootInput = PackageGraphRootInput(packages: [fixturePath], dependencies: [])
+                let pluginScriptRunner = try DefaultPluginScriptRunner(
+                    fileSystem: fileSystem,
+                    cacheDir: tmpDir.appending("plugin-script-cache"),
+                    toolchain: hostToolchain,
+                )
+                let swBuild = try SwiftBuildSystem(
+                    buildParameters: destinationParameters,
+                    hostBuildParameters: hostParameters,
+                    packageGraphLoader: {
+                        try await workspace.loadPackageGraph(
+                            rootInput: rootInput,
+                            observabilityScope: observabilitySystem.topScope
+                        )
+                    },
+                    packageManagerResourcesDirectory: nil,
+                    additionalFileRules: [],
+                    outputStream: TSCBasic.stderrStream,
+                    logLevel: .warning,
+                    fileSystem: fileSystem,
+                    observabilityScope: observabilitySystem.topScope,
+                    pluginConfiguration: PluginConfiguration(
+                        scriptRunner: pluginScriptRunner,
+                        workDirectory: tmpDir.appending("plugin-script-working-dir"),
+                        disableSandbox: true,
+                    ),
+                    delegate: nil,
+                    scratchDirectory: tmpDir.appending("scratch"),
+                    shouldDisableSandbox: true,
+                )
+
+                #expect(swBuild.buildParameters(for: .product("Foo", for: .host)).triple == hostParameters.triple)
+                #expect(swBuild.buildParameters(for: .target("Foo", for: .host)).triple == hostParameters.triple)
+                #expect(swBuild.buildParameters(for: .product("Foo", for: .target)).triple == destinationParameters.triple)
+                #expect(swBuild.buildParameters(for: .product("Foo")).triple == destinationParameters.triple)
+                #expect(swBuild.buildParameters(for: .allExcludingTests).triple == destinationParameters.triple)
+
+                try await withService(connectionMode: .inProcessStatic(swiftbuildServiceEntryPoint)) { service in
+                    try await withSession(
+                        service: service,
+                        name: "test-host-subset",
+                        toolchain: hostToolchain,
+                        packageManagerResourcesDirectory: nil,
+                    ) { session, _ in
+                        let buildSettings = try await swBuild.makeBuildParameters(
+                            service: service,
+                            session: session,
+                            symbolGraphOptions: nil,
+                            setToolchainSetting: false,
+                            shouldDisableSandbox: false,
+                            buildParameters: swBuild.buildParameters(for: .product("Foo", for: .host)),
+                        )
+                        let runDestination = try #require(buildSettings.activeRunDestination)
+                        let hostTargetInfo = try await session.buildTargetInfo(triple: hostParameters.triple.tripleString)
+                        #expect(runDestination.targetArchitecture == hostParameters.triple.archName)
+                        #expect(runDestination.platform == hostTargetInfo.platformName)
+                    }
+                }
+            }
+        }
+    }
+
     @Suite
     struct AdHocEntitlementsTests {
         private static let getTaskAllowKey = "com.apple.security.get-task-allow"
