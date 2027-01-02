@@ -113,6 +113,27 @@ struct TestCommandTests {
         )
     }
 
+    @Test(
+        .bug("https://github.com/swiftlang/swift-package-manager/issues/8174", "Misleading CLI help for swift test --parallel")
+    )
+    func parallelFlagHelpDescribesPerLibraryDefaults() throws {
+        let help = SwiftTestCommand.helpMessage()
+        let normalizedHelp = help.split(whereSeparator: \.isWhitespace).joined(separator: " ")
+
+        #expect(normalizedHelp.contains("--parallel/--no-parallel"))
+        #expect(!normalizedHelp.contains("(default: --no-parallel)"))
+        #expect(normalizedHelp.contains("Defaults to --no-parallel for XCTest and --parallel for Swift Testing."))
+    }
+
+    @Test
+    func parallelFlagParsing() throws {
+        #expect(try SwiftTestCommand.parse([]).options.shouldRunInParallel == nil)
+        #expect(try SwiftTestCommand.parse(["--parallel"]).options.shouldRunInParallel == true)
+        #expect(try SwiftTestCommand.parse(["--no-parallel"]).options.shouldRunInParallel == false)
+        #expect(try SwiftTestCommand.parse(["--parallel", "--no-parallel"]).options.shouldRunInParallel == false)
+        #expect(try SwiftTestCommand.parse(["--no-parallel", "--parallel"]).options.shouldRunInParallel == true)
+    }
+
     @Test( arguments: SupportedBuildSystemOnAllPlatforms,)
     func lastSubcommandStillRunsWhenInvokedDirectly(
         buildSystem: BuildSystemProvider.Kind,
